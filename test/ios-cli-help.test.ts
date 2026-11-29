@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 
@@ -72,7 +72,9 @@ describe("the XCTest authorization sheet is documented as a human gate", () => {
   const catalog = readFileSync(resolve(".agents/skills/interceptor-ios/references/command-catalog.md"), "utf8")
   const workflow = readFileSync(resolve(".agents/skills/interceptor-ios/workflows/drive-iphone-app.md"), "utf8")
   const help = readFileSync(resolve("cli/commands/ios.ts"), "utf8")
-  const manual = readFileSync(resolve("AGENTS.md"), "utf8")
+  // The agent manual is AGENTS.md plus the deeper notes it points to in docs/agents/.
+  const manual = ["AGENTS.md", ...readdirSync(resolve("docs/agents")).map(f => `docs/agents/${f}`)]
+    .map(f => readFileSync(resolve(f), "utf8")).join("\n")
 
   test("skill, catalog, workflow, help, and manual all carry the stop-and-ask rule", () => {
     for (const [name, text] of Object.entries({ skill, catalog, workflow, help, manual })) {
