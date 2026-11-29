@@ -12,7 +12,7 @@ import {
   STORE_EXTENSION_ID as NEW,
 } from "../shared/extension-identity"
 import identities from "../extension/store-identities.json"
-import { classifyProfile, findProblems, hadOldInstall, instancePid, manualStep, report, REPAIR_BROWSERS, takeLock, type Finding, type RepairBrowser } from "../cli/lib/extension-repair"
+import { classifyProfile, findCopies, findProblems, hadOldInstall, instancePid, manualStep, report, REPAIR_BROWSERS, takeLock, type Finding, type RepairBrowser } from "../cli/lib/extension-repair"
 import { legacyDevelopmentCopyLine } from "../cli/commands/diagnose"
 import { guidePage } from "../cli/lib/extension-welcome"
 import { dialogPage, rich } from "../cli/lib/hvm-window"
@@ -81,6 +81,23 @@ describe("classifyProfile: every state a user's profile can be in", () => {
   test("an entry whose folder is gone is not ours to fix", () => {
     expect(kinds({ [OLD]: unpacked("/gone") })).toEqual([])
   })
+
+  // Issue #348: after Remove, Chrome can leave `{}` for the ID. Chromium loads an
+  // entry only when it has an integer location (ExtensionPrefs::GetInstalledInfoHelper).
+  test("an empty entry left after Remove is not a copy (#348)", () => {
+    const on = (path: string) => ({ ...unpacked(path), disable_reasons: [] })
+    // The report: old ID removed, current copy loaded unpacked.
+    expect(kinds({ [OLD]: {}, [NEW]: on(SHARED) }, chrome)).toEqual([])
+    expect(kinds({ [OLD]: {}, [NEW]: { location: 1, path: STORE_DIR } })).toEqual([])
+    // The other way round: never tell the user to remove the only copy that works.
+    expect(kinds({ [NEW]: {}, [OLD]: on(LEGACY) })).toEqual([])
+    // An empty entry must not hide a real problem next to it.
+    expect(kinds({ [NEW]: {}, [OLD]: unpacked(SHARED) })).toEqual(["old-id-only:old:false"])
+    expect(kinds({ [OLD]: {}, [NEW]: commandLine(SHARED) })).toEqual(["session:new:false"])
+    expect(kinds({ [OLD]: {} })).toEqual([])
+    // Brave left this shape after the copy was gone: no location, so not a copy either.
+    expect(kinds({ [NEW]: { disable_reasons: [16777216] }, [OLD]: unpacked(SHARED) })).toEqual(["old-id-only:old:false"])
+  })
 })
 
 describe("findProblems reads real profile files", () => {
@@ -108,6 +125,30 @@ describe("findProblems reads real profile files", () => {
     try {
       const found = findProblems().map(f => `${f.profileDir}:${f.kind}:${f.autoFix}`).sort()
       expect(found).toEqual([`Default:both-ids:${process.platform === "darwin"}`, "Profile 1:both-ids:false"])
+    } finally {
+      process.env = env
+    }
+  })
+
+  test("the welcome window's copy check skips an empty entry left after Remove (#348)", () => {
+    const shared = join(root, "copies-extension")
+    mkdirSync(shared, { recursive: true })
+    writeFileSync(join(shared, "manifest.json"), JSON.stringify({ name: "Interceptor", key: identities.chrome.publicKey }))
+    const udd = join(root, "copies-chrome")
+    const profile = (dir: string, settings: object) => {
+      mkdirSync(join(udd, dir), { recursive: true })
+      writeFileSync(join(udd, dir, "Secure Preferences"), JSON.stringify({ extensions: { settings } }))
+    }
+    mkdirSync(udd, { recursive: true })
+    writeFileSync(join(udd, "Local State"), JSON.stringify({ profile: { info_cache: { Default: { name: "Empty" }, "Profile 1": { name: "Real" }, "Profile 2": { name: "Brave leftover" } } } }))
+    profile("Default", { [OLD]: {} })
+    profile("Profile 1", { [OLD]: {}, [NEW]: { location: 4, path: shared, disable_reasons: [] } })
+    profile("Profile 2", { [NEW]: { disable_reasons: [16777216] } })
+    const env = { ...process.env }
+    for (const b of REPAIR_BROWSERS) process.env[b.overrideEnv] = join(root, "none")
+    process.env.INTERCEPTOR_CHROME_USER_DATA = udd
+    try {
+      expect(findCopies().map(c => `${c.profileDir}:${c.extensionId === OLD ? "old" : "new"}:${c.on}`)).toEqual(["Profile 1:new:true"])
     } finally {
       process.env = env
     }

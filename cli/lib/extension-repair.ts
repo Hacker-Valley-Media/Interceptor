@@ -87,6 +87,10 @@ export const REPAIR_BROWSERS: RepairBrowser[] = [
 const OUR_IDS = [LEGACY_DEVELOPMENT_EXTENSION_ID, STORE_EXTENSION_ID]
 const UNPACKED = 4     // ManifestLocation::kUnpacked
 const COMMAND_LINE = 8 // ManifestLocation::kCommandLine: skipped at every start
+/** Chromium loads an entry only when it has an integer location
+ *  (ExtensionPrefs::GetInstalledInfoHelper). After Remove a profile can keep
+ *  `{}` for the ID; that is not a copy (issue #348). */
+const isInstallRecord = (e: any) => !!e && typeof e === "object" && Number.isInteger(e.location)
 const CHILD_ENV = "INTERCEPTOR_EXTENSION_REPAIR_CHILD"
 /** Set on the copy the bridge runs, so it does not hand itself to the bridge again. */
 const VIA_BRIDGE_ENV = "INTERCEPTOR_EXTENSION_REPAIR_VIA_BRIDGE"
@@ -166,7 +170,7 @@ export function classifyProfile(
   settings: Record<string, any>,
   opts: { idOf: (dir: string) => string | null; enhancedSafeBrowsing: boolean; legacyDir: string },
 ): Finding[] {
-  const ours = OUR_IDS.flatMap(id => (settings[id] && typeof settings[id] === "object" ? [{ id, e: settings[id] }] : []))
+  const ours = OUR_IDS.flatMap(id => (isInstallRecord(settings[id]) ? [{ id, e: settings[id] }] : []))
   const isUnpacked = (e: any) => e.location === UNPACKED && typeof e.path === "string"
   const dead = ours.filter(({ id, e }) => isUnpacked(e) && id === LEGACY_DEVELOPMENT_EXTENSION_ID && (() => { const a = opts.idOf(e.path); return a !== null && a !== id })())
   const poisoned = new Set(dead.map(({ e }) => norm(e.path)))
@@ -231,7 +235,7 @@ export function findCopies(only?: string, blocked: RepairBrowser[] = [], skipPro
   eachProfile(only, blocked, skipProtected, (browser, profileDir, profileName, settings) => {
     for (const id of OUR_IDS) {
       const e = settings[id]
-      if (!e || typeof e !== "object" || e.location === COMMAND_LINE) continue
+      if (!isInstallRecord(e) || e.location === COMMAND_LINE) continue
       if (e.location === UNPACKED && (typeof e.path !== "string" || manifestIdOf(idCache, e.path) !== id)) continue
       const on = !Array.isArray(e.disable_reasons) || e.disable_reasons.every((r: unknown) => r === 4)
       out.push({ browser, profileDir, profileName, extensionId: id, on })

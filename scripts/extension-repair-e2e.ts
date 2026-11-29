@@ -7,7 +7,7 @@
 //
 //   bun scripts/extension-repair-e2e.ts "<path to Chrome for Testing binary>"
 import { spawn, spawnSync } from "node:child_process"
-import { mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import identities from "../extension/store-identities.json"
 import { LEGACY_DEVELOPMENT_EXTENSION_ID as OLD, LEGACY_DEVELOPMENT_PUBLIC_KEY, STORE_EXTENSION_ID as NEW } from "../shared/extension-identity"
@@ -18,6 +18,7 @@ if (!CFT) throw new Error("usage: bun scripts/extension-repair-e2e.ts <Chrome fo
 const ROOT = "/tmp/interceptor-repair-e2e"
 const cft = REPAIR_BROWSERS.find(b => b.key === "cft")!
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
+const readJson = (file: string): any => { try { return JSON.parse(readFileSync(file, "utf8")) } catch { return null } }
 const COMMON = ["--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-component-update"]
 let failures = 0
 const check = (name: string, ok: boolean, detail = "") => { console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  (${detail})` : ""}`); if (!ok) failures++ }
@@ -175,6 +176,37 @@ try {
     const found = findProblems()
     check("E a one-session load is reported", found.length === 1 && found[0].kind === "session", JSON.stringify(found.map(f => f.kind)))
     check("E and it really is gone after a plain restart", (await pageLoads(udd, NEW)) === null)
+  }
+
+  // F. issue #348: Remove the old-ID copy, Load unpacked the current one, restart.
+  // Chrome can keep an empty entry for the removed ID; it is not a second copy.
+  {
+    const udd = join(ROOT, "removed"), oldDir = join(ROOT, "removed-old"), curDir = join(ROOT, "removed-current")
+    ext(oldDir, LEGACY_DEVELOPMENT_PUBLIC_KEY, "OLD")
+    ext(curDir, identities.chrome.publicKey, "CURRENT")
+    point(udd)
+    const b = await startCdp(udd); await devMode(b)
+    await b.send("Extensions.loadUnpacked", { path: oldDir }); await sleep(800)
+    await reload(b, OLD) // a CDP load persists only after one reload
+    await quit(udd)
+    const b2 = await startCdp(udd)
+    const ranOld = await worker(b2, OLD)
+    const removed = await b2.send("Extensions.uninstall", { id: OLD }); await sleep(1500)
+    await b2.send("Extensions.loadUnpacked", { path: curDir }); await sleep(800)
+    await reload(b2, NEW)
+    await quit(udd)
+    const entry = () => readJson(join(udd, "Default", "Secure Preferences"))?.extensions?.settings?.[OLD]
+    const leftAfterRemove = JSON.stringify(entry() ?? null)
+    // The CDP reply can time out headless while the removal itself completes; the profile file is the proof.
+    check("F the old copy ran, then Remove dropped its install record", ranOld === "OLD" && typeof entry()?.location !== "number", JSON.stringify({ ranOld, cdp: removed.error ?? "ok" }))
+    check("F after a plain restart the current copy loads", (await pageLoads(udd, NEW)) === "CURRENT")
+    console.log(`      old-ID entry Chrome kept: after Remove ${leftAfterRemove}, after the restart ${JSON.stringify(entry() ?? null)}`)
+    check("F nothing to report", findProblems().length === 0, JSON.stringify(findProblems().map(f => f.kind)))
+    // The state in the report, set by hand, in case this Chrome dropped the entry.
+    const prefs = join(udd, "Default", "Secure Preferences"), saved = readJson(prefs)
+    saved.extensions.settings[OLD] = {}
+    writeFileSync(prefs, JSON.stringify(saved))
+    check("F an empty old-ID entry next to the current copy is not a second copy", findProblems().length === 0, JSON.stringify(findProblems().map(f => f.kind)))
   }
 } finally {
   spawnSync("/usr/bin/pkill", ["-f", ROOT])
