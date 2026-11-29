@@ -22,4 +22,4 @@ The historical reflex of "site checks `isTrusted` → use `--os`" is no longer c
 
 - `eN` and framed refs like `e2_7` are short-lived. They survive transient layout flicker (CSS transitions, scroll, an ancestor briefly toggling `display`) but **not** navigation, rerender that recreates the node, or removal. If `act <ref>` returns "stale element," the element was removed from the DOM and nothing was clicked or typed — re-run `read` or `find` for a fresh ref. A ref is never re-bound to another element with the same label; `find "<name>"` is the verb for search.
 
-Deep mechanic notes (the `userActivation` override + `__interceptor_trust` marker, canvas-rendered editor input, blob export capture): [`.agents/skills/interceptor-browser/references/rich-editors.md`](.agents/skills/interceptor-browser/references/rich-editors.md).
+Deep mechanic notes (the `userActivation` override + `__interceptor_trust` marker, canvas-rendered editor input, blob export capture): [`.agents/skills/interceptor-browser/references/rich-editors.md`](../../.agents/skills/interceptor-browser/references/rich-editors.md).

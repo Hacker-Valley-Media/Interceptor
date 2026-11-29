@@ -17,4 +17,4 @@ One disclosed exception: when the default DOM-render screenshot fails outright o
 
 Safari's browser context is `safari`. Use `interceptor --context safari <verb>` for page content; use `interceptor macos` only for Safari's native chrome, menus, dialogs, or native fallback capabilities.
 
-Full contract + verb inventory + worked examples + pitfalls: [`.agents/skills/interceptor-macos/references/background-first.md`](.agents/skills/interceptor-macos/references/background-first.md).
+Full contract + verb inventory + worked examples + pitfalls: [`.agents/skills/interceptor-macos/references/background-first.md`](../../.agents/skills/interceptor-macos/references/background-first.md).
