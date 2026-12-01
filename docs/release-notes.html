@@ -26,6 +26,12 @@
 </head>
 <body>
 <main>
+  <section data-sparkle-version="2.1.17">
+    <h2>Interceptor 2.1.17</h2>
+    <time datetime="2026-12-01">December 1, 2026</time>
+    <p><code>interceptor net log</code> now records XHR responses whose <code>responseType</code> is <code>json</code>, <code>arraybuffer</code>, <code>blob</code> or <code>document</code>. They used to be dropped without a trace, so a page that loads its data that way, a LinkedIn company page for one, showed no entries at all. Binary bodies such as images, media and Office files are listed with their status and headers and an empty body.</p>
+    <p><code>interceptor net log</code> now returns a single large response in full when it is the newest entry and fits in 48 MiB as sent. Quotes, line breaks and other escaped characters in the body count toward that limit, as do the headers. It used to come back with an empty body marked truncated, even when you filtered for its exact URL.</p>
+  </section>
   <section data-sparkle-version="2.1.16">
     <h2>Interceptor 2.1.16</h2>
     <time datetime="2026-11-28">November 28, 2026</time>

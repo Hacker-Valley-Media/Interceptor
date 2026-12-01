@@ -123,3 +123,85 @@ test("xhr: a synchronous request is never held and gets its local answer before 
     assert.equal(xhrSent.length, 2, "the mocked request is not sent");
   `)
 })
+
+// A browser throws InvalidStateError on responseText unless responseType is "" or "text".
+// voyager-web (LinkedIn company pages) sets "json"; the capture used to drop those entries.
+test("xhr: responseType json/arraybuffer/blob responses are captured, not dropped", async () => {
+  await runInPage(`
+    const fire = (type, response, ct) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("GET", "https://api.test/" + type);
+      xhr.responseType = type;
+      xhr.send();
+      Object.defineProperty(xhr, "responseText", { get() { throw new DOMException("not text", "InvalidStateError") } });
+      Object.defineProperty(xhr, "response", { get: () => response });
+      Object.defineProperty(xhr, "status", { get: () => 200 });
+      xhr.getResponseHeader = (n) => n.toLowerCase() === "content-type" ? ct : null;
+      xhr.getAllResponseHeaders = () => "content-type: " + ct;
+      xhr.dispatchEvent(new Event("load"));
+    };
+    fire("json", { data: { elements: [1, 2] } }, "application/vnd.linkedin.normalized+json+2.1");
+    fire("arraybuffer", new TextEncoder().encode('{"a":1}').buffer, "application/json");
+    fire("blob", new Blob(["hello"], { type: "text/plain" }), "text/plain");
+    fire("arraybuffer", new Uint8Array([0xff, 0xd8]).buffer, "image/jpeg");
+    await until(() => nets.length >= 4);
+    const byUrl = Object.fromEntries(nets.map((n) => [n.url, n]));
+    assert.equal(byUrl["https://api.test/json"].body, '{"data":{"elements":[1,2]}}');
+    assert.equal(byUrl["https://api.test/json"].status, 200);
+    assert.equal(byUrl["https://api.test/arraybuffer"].body !== undefined, true);
+    assert.equal(nets.find((n) => n.body === '{"a":1}')?.contentType, "application/json");
+    assert.equal(byUrl["https://api.test/blob"].body, "hello");
+    assert.equal(nets.filter((n) => n.contentType === "image/jpeg")[0].body, "", "binary bodies are not decoded");
+  `)
+})
+
+test("xhr: an answered override keeps its exact text as the logged body for every responseType", async () => {
+  await runInPage(`
+    setRules([{ urlPattern: "*api.test/m*", status: 200, body: '{"a": 1}' }]);
+    for (const type of ["json", "arraybuffer", "blob", "document"]) {
+      const xhr = new XMLHttpRequest();
+      xhr.open("GET", "https://api.test/m-" + type);
+      xhr.responseType = type;
+      const loaded = new Promise((r) => { xhr.onload = r });
+      xhr.send();
+      await loaded;
+    }
+    await until(() => nets.length >= 4);
+    assert.equal(nets.length, 4);
+    for (const n of nets) assert.equal(n.body, '{"a": 1}', n.url);
+  `)
+})
+
+test("xhr: binary bodies are not decoded, and status and headers are read at load time", async () => {
+  await runInPage(`
+    const fire = (path, type, response, ct) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("GET", "https://api.test/" + path);
+      xhr.responseType = type;
+      xhr.send();
+      let live = true;
+      Object.defineProperty(xhr, "responseText", { get() { throw new DOMException("not text", "InvalidStateError") } });
+      Object.defineProperty(xhr, "response", { get: () => response });
+      Object.defineProperty(xhr, "status", { get: () => live ? 200 : 0 });
+      xhr.getResponseHeader = (n) => live && n.toLowerCase() === "content-type" ? ct : null;
+      xhr.getAllResponseHeaders = () => live ? "content-type: " + ct : "";
+      xhr.dispatchEvent(new Event("load"));
+      live = false; // the page aborts or reuses the request right after load
+    };
+    const zip = new Uint8Array([0x50, 0x4b, 0x03, 0x04]);
+    fire("xlsx", "blob", new Blob([zip]), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    fire("odt", "blob", new Blob([zip]), "application/vnd.oasis.opendocument.text");
+    fire("bin", "arraybuffer", zip.buffer, "application/octet-stream");
+    fire("named", "blob", new Blob([zip]), 'application/octet-stream; name="export.json"');
+    fire("svg", "blob", new Blob(["<svg/>"]), "image/svg+xml");
+    fire("late", "blob", new Blob(["later"]), "text/plain; charset=utf-8");
+    await until(() => nets.length >= 6);
+    const at = (path) => nets.find((n) => n.url === "https://api.test/" + path);
+    for (const path of ["xlsx", "odt", "bin", "named"]) assert.equal(at(path).body, "", path + " stays empty");
+    assert.equal(at("svg").body, "<svg/>");
+    assert.equal(at("late").body, "later");
+    assert.equal(at("late").status, 200, "status as it was when load fired");
+    assert.equal(at("late").contentType, "text/plain; charset=utf-8");
+    assert.equal(at("late").responseHeaders["content-type"], "text/plain; charset=utf-8");
+  `)
+})

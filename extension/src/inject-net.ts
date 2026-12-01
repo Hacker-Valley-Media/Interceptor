@@ -265,6 +265,27 @@ if ((window as any)[K_NET]) {
     try { return new TextEncoder().encode(text).byteLength } catch { return text.length }
   }
 
+  // An XHR body as text. `responseText` throws unless responseType is "" or "text";
+  // apps that set "json" (LinkedIn's voyager-web company pages) or a binary type used
+  // to lose the whole entry silently. Binary bodies are decoded only when textual.
+  function xhrBodyText(xhr: XMLHttpRequest): string | Promise<string> {
+    // Text types, and answers served by an override (those define responseText on the instance).
+    try { return xhr.responseText } catch {}
+    const type = xhr.responseType
+    const response: unknown = xhr.response
+    if (response == null) return ""
+    if (type === "json") { try { return JSON.stringify(response) } catch { return "" } }
+    if (type === "document") return (response as Document).documentElement?.outerHTML ?? ""
+    // Anchored on purpose: "xml" alone matches Office files (…openxmlformats…), "text" alone
+    // matches OpenDocument text, and octet-stream is the generic label for media and downloads.
+    // The media type only: a parameter such as name="export.json" says nothing about the body.
+    const ct = (xhr.getResponseHeader("content-type") || "").toLowerCase().split(";")[0]
+    if (!/^text\/|json|[/+]xml|javascript|graphql/.test(ct)) return ""
+    if (type === "arraybuffer") return new TextDecoder().decode(response as ArrayBuffer)
+    if (type === "blob") return (response as Blob).text()
+    return ""
+  }
+
   function bytesToBase64Preview(bytes: Uint8Array): { text: string; truncated: boolean } {
     const capped = bytes.byteLength > PAGE_COMM_PREVIEW_CAP
       ? bytes.slice(0, PAGE_COMM_PREVIEW_CAP)
@@ -639,40 +660,11 @@ if ((window as any)[K_NET]) {
     const local = answersLocally(mock)
 
     this.addEventListener("load", function (this: XHRWithInterceptor) {
-      try {
-        const responseText = this.responseText
-        const responseHeaders: Record<string, string> = {}
-        try {
-          const raw = this.getAllResponseHeaders() || ""
-          for (const line of raw.split(/\r?\n/)) {
-            const idx = line.indexOf(":")
-            if (idx > 0) {
-              const name = line.slice(0, idx).trim().toLowerCase()
-              const value = line.slice(idx + 1).trim()
-              if (name in responseHeaders) {
-                responseHeaders[name] = responseHeaders[name] + "\n" + value
-              } else {
-                responseHeaders[name] = value
-              }
-            }
-          }
-        } catch {}
-        document.dispatchEvent(new CustomEvent("__interceptor_net", {
-          detail: {
-            url: xhrUrl,
-            method: xhrMethod,
-            status: this.status,
-            body: responseText,
-            type: "xhr",
-            timestamp: Date.now(),
-            truncated: false,
-            contentType: (this.getResponseHeader("content-type") || "").toLowerCase(),
-            requestHeaders: xhrHeaders || {},
-            responseHeaders,
-            ...(local ? { mocked: true } : {})
-          }
-        }))
-      } catch {}
+      const emit = loadEmitter(this)
+      let text: string | Promise<string>
+      try { text = xhrBodyText(this) } catch { text = "" }
+      if (typeof text === "string") emit(text)
+      else text.then(emit, () => emit(""))
 
       if (xhrHeaders && Object.keys(xhrHeaders).length > 0) {
         try {
@@ -682,6 +674,50 @@ if ((window as any)[K_NET]) {
         } catch {}
       }
     })
+
+    // Status and headers are read now: a blob body resolves later, after the page may
+    // have aborted or reused the request, which resets both.
+    function loadEmitter(xhr: XHRWithInterceptor): (body: string) => void {
+      const responseHeaders: Record<string, string> = {}
+      let status = 0
+      let contentType = ""
+      try {
+        status = xhr.status
+        contentType = (xhr.getResponseHeader("content-type") || "").toLowerCase()
+        const raw = xhr.getAllResponseHeaders() || ""
+        for (const line of raw.split(/\r?\n/)) {
+          const idx = line.indexOf(":")
+          if (idx > 0) {
+            const name = line.slice(0, idx).trim().toLowerCase()
+            const value = line.slice(idx + 1).trim()
+            if (name in responseHeaders) {
+              responseHeaders[name] = responseHeaders[name] + "\n" + value
+            } else {
+              responseHeaders[name] = value
+            }
+          }
+        }
+      } catch {}
+      return (body) => {
+        try {
+          document.dispatchEvent(new CustomEvent("__interceptor_net", {
+            detail: {
+              url: xhrUrl,
+              method: xhrMethod,
+              status,
+              body,
+              type: "xhr",
+              timestamp: Date.now(),
+              truncated: false,
+              contentType,
+              requestHeaders: xhrHeaders || {},
+              responseHeaders,
+              ...(local ? { mocked: true } : {})
+            }
+          }))
+        } catch {}
+      }
+    }
 
     const failures = { error: "NetworkError", abort: "AbortError", timeout: "TimeoutError" } as const
     for (const [kind, error] of Object.entries(failures)) {
