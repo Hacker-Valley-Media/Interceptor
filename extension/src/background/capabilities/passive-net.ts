@@ -67,34 +67,51 @@ export function restorePageCommCaptureConfig(): void {
 // Budget the serialized UTF-8 bytes well under those caps: newest entries
 // keep their bodies, older ones past the budget are blanked with an honest
 // per-entry `truncated` marker (url/status/headers/meta stay intact, so counts
-// and shapes are stable). `--since` remains the way to page full bodies.
+// and shapes are stable unless the reply cap below is reached). `--since`
+// remains the way to page full bodies.
 export const NET_LOG_BODY_BUDGET_BYTES = 8 * 1024 * 1024
 // The newest entry keeps its body even when it alone is over the budget, up to
-// this hard cap (well under the 64 MiB hop caps). Without it a single large
-// response (a 7.4 MB RSC page JSON-escapes to ~9.6 MB) could never be read,
-// not even by filtering for its exact URL.
+// this hard cap on its serialized size (well under the 64 MiB hop caps). Without
+// it a single large response (a 7.4 MB RSC page JSON-escapes to ~9.6 MB) could
+// never be read, not even by filtering for its exact URL.
 export const NET_LOG_SINGLE_ENTRY_MAX_BYTES = 48 * 1024 * 1024
+// The whole reply stays under this, which leaves room for the envelope under the
+// hop caps. Blanking a body leaves the url and headers, and those are not small
+// on every page (a fetched data: URL is its own payload).
+export const NET_LOG_REPLY_MAX_BYTES = 56 * 1024 * 1024
 // The caps are byte caps; String.length counts UTF-16 code units, which
 // undercounts multibyte bodies by up to 3x.
 const utf8 = new TextEncoder()
 
-export function budgetNetLogEntries(entries: unknown[], budgetBytes = NET_LOG_BODY_BUDGET_BYTES): unknown[] {
+function serializedBytes(value: unknown): number {
+  try { return utf8.encode(JSON.stringify(value)).byteLength } catch { return 0 }
+}
+
+export function budgetNetLogEntries(entries: unknown[], budgetBytes = NET_LOG_BODY_BUDGET_BYTES, replyMaxBytes = NET_LOG_REPLY_MAX_BYTES): unknown[] {
   const out = new Array<unknown>(entries.length)
   let used = 0
+  let total = 0
   let over = false
   for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i] as Record<string, unknown>
+    let kept: unknown = entry
+    let size = -1
     if (!over) {
-      let size = 0
-      try { size = utf8.encode(JSON.stringify(entry)).byteLength } catch { size = 0 }
+      size = serializedBytes(entry)
       used += size
-      if (used <= budgetBytes) { out[i] = entry; continue }
-      over = true
-      if (i === entries.length - 1 && size <= NET_LOG_SINGLE_ENTRY_MAX_BYTES) { out[i] = entry; continue }
+      if (used > budgetBytes) {
+        over = true
+        if (i !== entries.length - 1 || size > NET_LOG_SINGLE_ENTRY_MAX_BYTES) size = -1
+      }
     }
-    out[i] = typeof entry.body === "string" && entry.body.length > 0
-      ? { ...entry, body: "", truncated: true }
-      : entry
+    if (size < 0) {
+      if (typeof entry.body === "string" && entry.body.length > 0) kept = { ...entry, body: "", truncated: true }
+      size = serializedBytes(kept)
+    }
+    total += size
+    // When even the blanked entries no longer fit, the reply holds the newest ones only.
+    if (total > replyMaxBytes) return out.slice(i + 1)
+    out[i] = kept
   }
   return out
 }

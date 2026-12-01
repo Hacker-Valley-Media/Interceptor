@@ -9,7 +9,7 @@
  */
 
 import { describe, expect, test } from "bun:test"
-import { budgetNetLogEntries, NET_LOG_SINGLE_ENTRY_MAX_BYTES } from "../extension/src/background/capabilities/passive-net"
+import { budgetNetLogEntries, NET_LOG_REPLY_MAX_BYTES, NET_LOG_SINGLE_ENTRY_MAX_BYTES } from "../extension/src/background/capabilities/passive-net"
 import { timeoutMessageConnected, isGenericBrowserAction } from "../cli/transport"
 import { MAX_UPLOAD_FRAME_BYTES } from "../shared/platform"
 
@@ -82,9 +82,23 @@ describe("budgetNetLogEntries (#161)", () => {
     expect(out[0].truncated).toBe(true)
   })
 
-  test("the single-entry cap leaves room under the frame cap every hop enforces", () => {
+  test("the caps nest: one entry inside the reply, the reply inside the frame cap every hop enforces", () => {
     // Extension to daemon (WebSocket, native relay, native stdin) and daemon to CLI all cap a frame here.
-    expect(NET_LOG_SINGLE_ENTRY_MAX_BYTES).toBeLessThanOrEqual(MAX_UPLOAD_FRAME_BYTES - 8 * 1024 * 1024)
+    expect(NET_LOG_SINGLE_ENTRY_MAX_BYTES).toBeLessThan(NET_LOG_REPLY_MAX_BYTES)
+    expect(NET_LOG_REPLY_MAX_BYTES).toBeLessThanOrEqual(MAX_UPLOAD_FRAME_BYTES - 8 * 1024 * 1024)
+  })
+
+  test("url and header bytes count toward the whole reply; older entries that no longer fit are dropped", () => {
+    // Blanking a body leaves the url and headers. A fetched data: URL makes those large.
+    const wide = (name: string) => ({ ...entry("data:text/plain," + name.repeat(400), 0), body: undefined })
+    const entries = [wide("a"), wide("b"), wide("c"), entry("newest", 100)]
+    const bytes = (v: unknown) => new TextEncoder().encode(JSON.stringify(v)).byteLength
+    const replyMax = bytes(entries[3]) + bytes(entries[2]) + 10
+    const out = budgetNetLogEntries(entries, 50, replyMax) as Array<Record<string, unknown>>
+    expect(out.map((e) => String(e.url).slice(0, 18))).toEqual(["data:text/plain,cc", "newest"])
+    expect(out[1].body).toHaveLength(100)
+    expect(bytes(out)).toBeLessThanOrEqual(replyMax + 3)
+    expect(budgetNetLogEntries(entries, 50)).toHaveLength(4)
   })
 
   test("bodyless entries never gain a truncated marker", () => {

@@ -278,7 +278,8 @@ if ((window as any)[K_NET]) {
     if (type === "document") return (response as Document).documentElement?.outerHTML ?? ""
     // Anchored on purpose: "xml" alone matches Office files (…openxmlformats…), "text" alone
     // matches OpenDocument text, and octet-stream is the generic label for media and downloads.
-    const ct = (xhr.getResponseHeader("content-type") || "").toLowerCase()
+    // The media type only: a parameter such as name="export.json" says nothing about the body.
+    const ct = (xhr.getResponseHeader("content-type") || "").toLowerCase().split(";")[0]
     if (!/^text\/|json|[/+]xml|javascript|graphql/.test(ct)) return ""
     if (type === "arraybuffer") return new TextDecoder().decode(response as ArrayBuffer)
     if (type === "blob") return (response as Blob).text()

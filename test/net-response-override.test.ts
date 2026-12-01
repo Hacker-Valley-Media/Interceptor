@@ -192,11 +192,12 @@ test("xhr: binary bodies are not decoded, and status and headers are read at loa
     fire("xlsx", "blob", new Blob([zip]), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
     fire("odt", "blob", new Blob([zip]), "application/vnd.oasis.opendocument.text");
     fire("bin", "arraybuffer", zip.buffer, "application/octet-stream");
+    fire("named", "blob", new Blob([zip]), 'application/octet-stream; name="export.json"');
     fire("svg", "blob", new Blob(["<svg/>"]), "image/svg+xml");
     fire("late", "blob", new Blob(["later"]), "text/plain; charset=utf-8");
-    await until(() => nets.length >= 5);
+    await until(() => nets.length >= 6);
     const at = (path) => nets.find((n) => n.url === "https://api.test/" + path);
-    for (const path of ["xlsx", "odt", "bin"]) assert.equal(at(path).body, "", path + " stays empty");
+    for (const path of ["xlsx", "odt", "bin", "named"]) assert.equal(at(path).body, "", path + " stays empty");
     assert.equal(at("svg").body, "<svg/>");
     assert.equal(at("late").body, "later");
     assert.equal(at("late").status, 200, "status as it was when load fired");
