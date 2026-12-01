@@ -1356,7 +1356,8 @@ let stdinBuffer = Buffer.alloc(0)
 function processStdinBuffer() {
   while (stdinBuffer.length >= 4) {
     const msgLen = stdinBuffer.readUInt32LE(0)
-    if (msgLen === 0 || msgLen > 10 * 1024 * 1024) {
+    // Same cap as the relay socket and as Chrome's own extension-to-host limit (64 MiB).
+    if (msgLen === 0 || msgLen > MAX_UPLOAD_FRAME_BYTES) {
       log(`invalid message length: ${msgLen}, discarding buffer`)
       stdinBuffer = Buffer.alloc(0)
       return

@@ -9,8 +9,9 @@
  */
 
 import { describe, expect, test } from "bun:test"
-import { budgetNetLogEntries } from "../extension/src/background/capabilities/passive-net"
+import { budgetNetLogEntries, NET_LOG_SINGLE_ENTRY_MAX_BYTES } from "../extension/src/background/capabilities/passive-net"
 import { timeoutMessageConnected, isGenericBrowserAction } from "../cli/transport"
+import { MAX_UPLOAD_FRAME_BYTES } from "../shared/platform"
 
 function entry(url: string, bodyBytes: number): Record<string, unknown> {
   return {
@@ -56,12 +57,34 @@ describe("budgetNetLogEntries (#161)", () => {
   test("budget is measured in UTF-8 bytes, not UTF-16 code units", () => {
     // 600 CJK code units = 1,800 UTF-8 bytes; a code-unit measure would
     // wave this through a 1,000-byte budget.
+    // Measured as an older entry: the newest entry is exempt from the budget (see below).
     const cjk = { ...entry("cjk", 0), body: "漢".repeat(600) }
-    const out = budgetNetLogEntries([cjk], 1_000) as Array<Record<string, unknown>>
+    const out = budgetNetLogEntries([cjk, entry("newest", 10)], 1_000) as Array<Record<string, unknown>>
     expect(out[0].body).toBe("")
     expect(out[0].truncated).toBe(true)
     const ascii = entry("ascii", 600)
-    expect((budgetNetLogEntries([ascii], 1_000) as Array<Record<string, unknown>>)[0].body).toHaveLength(600)
+    expect((budgetNetLogEntries([ascii, entry("newest", 10)], 1_000) as Array<Record<string, unknown>>)[0].body).toHaveLength(600)
+  })
+
+  test("the newest entry keeps its body even when it alone is over the budget", () => {
+    // A 7.4 MB LinkedIn RSC page JSON-escapes past 8 MiB; it must still be readable by exact URL.
+    const out = budgetNetLogEntries([entry("older", 900), entry("big", 5_000)], 1_000) as Array<Record<string, unknown>>
+    expect(out[1].body).toHaveLength(5_000)
+    expect(out[1].truncated).toBeUndefined()
+    expect(out[0].body).toBe("")
+    expect(out[0].truncated).toBe(true)
+  })
+
+  test("the newest-entry exemption stops at the single-entry hard cap", () => {
+    const huge = entry("huge", NET_LOG_SINGLE_ENTRY_MAX_BYTES + 1)
+    const out = budgetNetLogEntries([huge], 1_000) as Array<Record<string, unknown>>
+    expect(out[0].body).toBe("")
+    expect(out[0].truncated).toBe(true)
+  })
+
+  test("the single-entry cap leaves room under the frame cap every hop enforces", () => {
+    // Extension to daemon (WebSocket, native relay, native stdin) and daemon to CLI all cap a frame here.
+    expect(NET_LOG_SINGLE_ENTRY_MAX_BYTES).toBeLessThanOrEqual(MAX_UPLOAD_FRAME_BYTES - 8 * 1024 * 1024)
   })
 
   test("bodyless entries never gain a truncated marker", () => {

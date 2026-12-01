@@ -69,6 +69,11 @@ export function restorePageCommCaptureConfig(): void {
 // per-entry `truncated` marker (url/status/headers/meta stay intact, so counts
 // and shapes are stable). `--since` remains the way to page full bodies.
 export const NET_LOG_BODY_BUDGET_BYTES = 8 * 1024 * 1024
+// The newest entry keeps its body even when it alone is over the budget, up to
+// this hard cap (well under the 64 MiB hop caps). Without it a single large
+// response (a 7.4 MB RSC page JSON-escapes to ~9.6 MB) could never be read,
+// not even by filtering for its exact URL.
+export const NET_LOG_SINGLE_ENTRY_MAX_BYTES = 48 * 1024 * 1024
 // The caps are byte caps; String.length counts UTF-16 code units, which
 // undercounts multibyte bodies by up to 3x.
 const utf8 = new TextEncoder()
@@ -85,6 +90,7 @@ export function budgetNetLogEntries(entries: unknown[], budgetBytes = NET_LOG_BO
       used += size
       if (used <= budgetBytes) { out[i] = entry; continue }
       over = true
+      if (i === entries.length - 1 && size <= NET_LOG_SINGLE_ENTRY_MAX_BYTES) { out[i] = entry; continue }
     }
     out[i] = typeof entry.body === "string" && entry.body.length > 0
       ? { ...entry, body: "", truncated: true }
