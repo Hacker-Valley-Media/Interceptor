@@ -66,7 +66,7 @@ if (import.meta.main) {
     versions.rust = output(["rustc", "--version"])
     versions.xwin = output(["cargo", "xwin", "--version"])
     versions.clang = output([clang, "--version"]).split("\n")[0]
-    if (!versions.rust.startsWith("rustc 1.94.0 ") ||
+    if (!versions.rust.startsWith("rustc 1.100.1 ") ||
         versions.xwin !== "cargo-xwin-xwin 0.23.1" ||
         !versions.clang.startsWith("Apple clang version 17.0.0 ")) {
       throw Error("Mac Windows cross compiler differs from the qualified toolchain")

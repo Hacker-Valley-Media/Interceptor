@@ -3,8 +3,8 @@
   "runner": {
     "label": "windows-2025",
     "imageOS": "win25-vs2026",
-    "imageVersion": "20261123.321.1",
-    "releaseTag": "win25-vs2026/20261123.321",
+    "imageVersion": "20261129.326.1",
+    "releaseTag": "win25-vs2026/20261129.326",
     "osBuild": "10.0.26100.33828"
   },
   "bun": {
