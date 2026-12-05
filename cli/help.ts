@@ -966,10 +966,7 @@ export function fullHelp(surfaces: ListingSurfaces): string {
   const parts = [HELP_BROWSER]
   if (mac && surfaces.macos) parts.push(HELP_MACOS)
   if (mac && surfaces.ios) parts.push(HELP_IOS)
-  if (!mac) {
-    parts.push('  interceptor verify --app <name> --ax-text "<t>" | --window-title "<t>"   Requires the Mac bridge')
-    if (commands.some(c => c.name === "desktop")) parts.push(helpForCommand("desktop")!)
-  }
+  if (!mac && commands.some(c => c.name === "desktop")) parts.push(helpForCommand("desktop")!)
   if (!commands.some(c => c.name === "desktop")) parts.push(mac ? MAP_UPGRADE : "Install the Full package for native desktop control.")
   const curated = new Set([...parts.join("\n").matchAll(/^\s*interceptor ([\w-]+)/gm)].map(m => m[1]))
   parts.push(commands.filter(c => !curated.has(c.name)).map(c => `  ${c.usage}  ${c.summary}`).join("\n"))

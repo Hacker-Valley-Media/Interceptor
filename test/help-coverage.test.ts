@@ -6,7 +6,7 @@
 import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
-import { HELP, helpForCommand } from "../cli/help"
+import { helpForCommand } from "../cli/help"
 
 import { COMMAND_SPECS } from "../cli/manifest"
 
@@ -41,7 +41,7 @@ for (const platform of ["darwin", "win32", "linux"] as const) {
     const fixture = { macos: platform === "darwin" && full, ios: platform === "darwin" && full, desktop: full }
     const script = `
       Object.defineProperty(process, "platform", { value: ${JSON.stringify(platform)} })
-      const { shortHelp, fullHelp } = await import("./cli/help")
+      const { shortHelp, fullHelp, HELP } = await import("./cli/help")
       const { runManifestCommand } = await import("./cli/manifest")
       const { mock } = await import("bun:test")
       const mode = ${JSON.stringify(fixture)}
@@ -50,7 +50,7 @@ for (const platform of ["darwin", "win32", "linux"] as const) {
       let manifest
       console.log = json => { manifest = JSON.parse(json) }
       runManifestCommand([])
-      log(JSON.stringify({ short: shortHelp(mode), full: fullHelp(mode), commands: manifest.commands }))
+      log(JSON.stringify({ short: shortHelp(mode), full: fullHelp(mode), browser: HELP.split("macOS App Internals:")[0], commands: manifest.commands }))
     `
     const proc = Bun.spawnSync([process.execPath, "-e", script])
     expect(proc.exitCode, proc.stderr.toString()).toBe(0)
@@ -66,12 +66,13 @@ for (const platform of ["darwin", "win32", "linux"] as const) {
       expect(listing.full).not.toMatch(/^\s*interceptor (macos|ios)\b/m)
       expect(listing.short).not.toMatch(/^(?:MACOS|iOS) —/m)
     }
-    for (const usage of ["scene click <id> [--trusted]", "act <ref> --trusted", "verify --app <name>", "diagnose extension --fix"]) {
+    expect(listing.full.includes("interceptor verify --app")).toBe(platform === "darwin")
+    for (const usage of ["scene click <id> [--trusted]", "act <ref> --trusted", "diagnose extension --fix"]) {
       expect(listing.full).toContain("interceptor " + usage)
     }
     const invocations = (text: string) => text.split("\n").filter(line => line.startsWith("  interceptor ")).map(line => line.trim().split(/\s{2,}/)[0])
     const listed = new Set(invocations(listing.full))
-    for (const usage of invocations(HELP.split("macOS App Internals:")[0])) expect(listed.has(usage), usage).toBe(true)
+    for (const usage of invocations(listing.browser)) expect(listed.has(usage), usage).toBe(true)
     if (platform === "darwin" && full) expect(listing.short).toContain('"connected: false"')
   })
 }
