@@ -516,10 +516,12 @@ function simulatorProducts(dir: string): SimulatorRunner | undefined {
 
 /** Import only simulator products into a writable stage local to this simulator. */
 export function stageSimulatorRunner(udid: string, builtProducts?: string): SimulatorRunner | undefined {
-  const dir = join(homedir(), ".interceptor", "ios", "runner-simulator", safeUdidPath(udid.toUpperCase()))
+  const root = join(homedir(), ".interceptor", "ios", "runner-simulator", safeUdidPath(udid.toUpperCase()))
+  const builtDir = join(root, "built")
   const source = builtProducts ?? process.env.INTERCEPTOR_RUNNER_DIR
   const incoming = source && simulatorProducts(source)
-  if (!incoming) return builtProducts ? undefined : simulatorProducts(dir)
+  if (!incoming) return builtProducts ? undefined : simulatorProducts(builtDir)
+  const dir = builtProducts ? builtDir : join(root, "override")
   const info = join(incoming.appPath, "Info.plist")
   if (plistValue(info, "CFBundleSupportedPlatforms.0") !== "iPhoneSimulator" ||
       plistValue(info, "CFBundleIdentifier") !== RUNNER_BUNDLE_ID ||

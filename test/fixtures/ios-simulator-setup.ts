@@ -30,7 +30,10 @@ function fingerprint(dir: string): string {
 const app = products(deviceStage, "iphoneos")
 for (const name of [".source-sha256", ".setup-built", "InterceptorRunner-interceptor.xctestrun"]) writeFileSync(join(deviceStage,name), name)
 products(override,"iphoneos")
-if (scenario === "mixed" || scenario === "wrong-platform") products(override, "iphonesimulator")
+if (scenario === "setup" || scenario === "mixed" || scenario === "wrong-platform") {
+  products(override, "iphonesimulator")
+  writeFileSync(join(override, "Fixture_iphonesimulator1.0-arm64.xctestrun"), "override simulator")
+}
 const original = fingerprint(deviceStage)
 const commands: string[][] = []
 const runner = "com.interceptor.InterceptorRunner.xctrunner"
@@ -131,6 +134,21 @@ if (scenario === "device") {
   assert.deepEqual(state.getAppleAccount(),beforeAccount)
   assert.equal(fingerprint(deviceStage),original)
   assert.ok(existsSync(prepared))
-  assert.equal(readFileSync(prepared,"utf8"),"iphonesimulator")
+  assert.equal(readFileSync(prepared, "utf8"), scenario === "setup" ? "iphonesimulator" : "override simulator")
   assert.ok(launched.includes("platform=iOS Simulator,id="+sim))
+  if (scenario === "setup") {
+    const setupDescriptor = prepared
+    const later = await manager.launchRunner(descriptor, [])
+    assert.equal(later.ok, true, later.error)
+    assert.equal(readFileSync(prepared, "utf8"), "override simulator")
+    assert.equal(readFileSync(setupDescriptor, "utf8"), "iphonesimulator")
+    // Setup can arrive while an earlier drive command is still launching the override.
+    manager.contexts.clear()
+    const pending = Promise.withResolvers<{ ok: boolean }>()
+    manager.ensuring.set(descriptor.contextId, pending.promise.finally(() => manager.ensuring.delete(descriptor.contextId)))
+    const retry = manager.ensureRunner(sim, setupDescriptor)
+    pending.resolve({ ok: false })
+    assert.equal((await retry).ok, true)
+    assert.equal(prepared, setupDescriptor)
+  }
 }
