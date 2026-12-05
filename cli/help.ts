@@ -908,7 +908,7 @@ macOS Bridge (full install only):
   interceptor macos update [status|check]     Inspect or check for updates`
 
 const HELP_IOS = `  iOS — automate your iPhone (Xcode-signed device runner):
-  interceptor ios setup [<device>]           Build, sign, install, and launch (Xcode account required)
+  interceptor ios setup [<device>]           Build and launch on a phone or simulator UDID. Simulators need no signing team.
   interceptor ios install [<device>]         Reinstall a runner previously signed by setup
   interceptor ios devices                     Phones with the agent (+ names)
   interceptor ios name <device> <alias>       Rename a phone (then use --on <alias>)

@@ -29,7 +29,7 @@ import {
 import {
   detectToolchain, listDeviceApps, listPhysicalDevices, listSimulators,
   resizePngToBudget, runAsync, spawnLongLived, killChild,
-  prepareXctestrunWithEnv, stageRunner, findXctestrun, findRunnerApp, inspectRunnerIdentity,
+  prepareXctestrunWithEnv, stageRunner, stageSimulatorRunner, findXctestrun, findRunnerApp, inspectRunnerIdentity,
   installRunnerApp, isRunnerInstalled,
   RUNNER_BUNDLE_ID, preferNoXcodeIosPath, buildRunnerWithXcode,
 } from "./tools"
@@ -760,16 +760,18 @@ export class IosManager {
     const projectPath = typeof action.project === "string" ? action.project : undefined
     let built: Awaited<ReturnType<typeof buildRunnerWithXcode>>
     try {
-      built = await buildRunnerWithXcode(udid, { teamId, projectPath })
+      const simulator = (await this.resolveDescriptor(udid))?.kind === "simulator"
+      built = await buildRunnerWithXcode(udid, simulator ? { simulator, projectPath } : { teamId, projectPath })
     } catch (err) {
       return { success: false, error: (err as Error).message }
     }
 
-    const installed = await installRunnerApp(udid, built.bundleId, true)
-    if (!installed.ok) return { success: false, error: installed.error ?? "could not install the Xcode-built InterceptorRunner" }
-
-    setAppleAccount({ teamId: built.teamId, kind: built.kind, profilePath: built.profilePath, expiresAt: built.expiresAt })
-    markInstalled(udid, built.expiresAt, installed.bundleId ?? built.bundleId)
+    if (built.kind !== "simulator") {
+      const installed = await installRunnerApp(udid, built.bundleId, true)
+      if (!installed.ok) return { success: false, error: installed.error ?? "could not install the Xcode-built InterceptorRunner" }
+      setAppleAccount({ teamId: built.teamId, kind: built.kind, profilePath: built.profilePath, expiresAt: built.expiresAt })
+      markInstalled(udid, built.expiresAt, installed.bundleId ?? built.bundleId)
+    }
 
     const ensured = await this.ensureRunner(udid)
     const alias = aliasForUdid(udid)
@@ -778,9 +780,7 @@ export class IosManager {
       error: ensured.ok ? undefined : ensured.error,
       data: ensured.ok ? {
         udid,
-        teamId: built.teamId,
-        tier: built.kind,
-        expiresAt: built.expiresAt,
+        ...(built.kind === "simulator" ? {} : { teamId: built.teamId, tier: built.kind, expiresAt: built.expiresAt }),
         note: `ready — drive it: interceptor ios tree --on ${alias ?? udid}`,
       } : undefined,
     }
@@ -980,29 +980,36 @@ export class IosManager {
     descriptor: IosDeviceDescriptor, procs: Bun.Subprocess[],
   ): Promise<{ ok: true; channel: RunnerChannel; tunnel: IosTunnelState; dialBack: DialBack; token: string } | { ok: false; error: string }> {
     // The userspace testmanagerd path is an explicit diagnostic opt-in.
-    if (preferNoXcodeIosPath()) return this.launchRunnerNative(descriptor)
+    const simulator = descriptor.kind === "simulator"
+    if (!simulator && preferNoXcodeIosPath()) return this.launchRunnerNative(descriptor)
 
     const udid = descriptor.udid
     const token = crypto.randomUUID()
     const dialBack = await this.resolveDialBack(descriptor.kind, udid)
 
-    const staged = stageRunner()
-    if (staged.error || !staged.dir) return { ok: false, error: staged.error ?? "the Interceptor agent is not available" }
-    const app = findRunnerApp(staged.dir)
-    if (!app) return { ok: false, error: "the bundled agent is missing its .app — reinstall Interceptor" }
-    // Validate the signature BEFORE spawning. An unsigned or stale staged runner
-    // (a package upgrade used to restage the unsigned bundled build over the
-    // signed one; a bundled runner that was never set up still is unsigned)
-    // makes xcodebuild exit within seconds; without this check that death only
-    // surfaced two minutes later as a "did not register" network timeout.
-    if (descriptor.kind !== "simulator") {
-      try { inspectRunnerIdentity(app, { expectedBundleId: this.runnerBundleId(udid), udid }) }
-      catch (err) { return { ok: false, error: (err as Error).message } }
-    }
-    const xctestrun = findXctestrun(staged.dir)
+    const bundleId = simulator ? RUNNER_BUNDLE_ID : this.runnerBundleId(udid)
+    let xctestrun: string | undefined
+    try {
+      if (simulator) {
+        xctestrun = stageSimulatorRunner(udid)?.xctestrunPath
+        if (!xctestrun) return { ok: false, error: `no iOS Simulator runner is staged; run: interceptor ios setup ${udid}` }
+      } else {
+        const staged = stageRunner()
+        if (staged.error || !staged.dir) return { ok: false, error: staged.error ?? "the Interceptor agent is not available" }
+        const app = findRunnerApp(staged.dir)
+        if (!app) return { ok: false, error: "the bundled agent is missing its .app — reinstall Interceptor" }
+        // Validate the signature BEFORE spawning. An unsigned or stale staged runner
+        // (a package upgrade used to restage the unsigned bundled build over the
+        // signed one; a bundled runner that was never set up still is unsigned)
+        // makes xcodebuild exit within seconds; without this check that death only
+        // surfaced two minutes later as a "did not register" network timeout.
+        inspectRunnerIdentity(app, { expectedBundleId: bundleId, udid })
+        xctestrun = findXctestrun(staged.dir)
+      }
+    } catch (err) { return { ok: false, error: (err as Error).message } }
     if (!xctestrun) return { ok: false, error: "the bundled agent is missing its launch descriptor (.xctestrun) — reinstall Interceptor" }
     const env = this.runnerLaunchEnv(descriptor, dialBack, token)
-    const prepared = prepareXctestrunWithEnv(xctestrun, env as Record<string, string>, this.runnerBundleId(udid))
+    const prepared = prepareXctestrunWithEnv(xctestrun, env as Record<string, string>, bundleId)
     if (!prepared) return { ok: false, error: "could not prepare the agent launch descriptor" }
     // Last check before XCTest starts; signing and staging problems are reported first.
     const unreachable = await this.dialBackUnreachable(dialBack)

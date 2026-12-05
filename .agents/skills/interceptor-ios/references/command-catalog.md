@@ -8,7 +8,7 @@ phone is set up. Phones auto-connect on the first drive verb.
 
 | Command | What it does |
 |---|---|
-| `interceptor ios setup [<device>] [--team <id>]` | Xcode self-service: build + sign + install + launch the runner using the Apple ID signed into Xcode. |
+| `interceptor ios setup [<device>] [--team <id>]` | Xcode builds and launches the runner. A phone uses the Apple ID signed into Xcode. A simulator UDID uses a separate build and needs no signing team. |
 | `interceptor ios login` | Unsupported compatibility command. Fails before password input and points to `ios setup`. |
 | `interceptor ios logout` | Remove legacy stored Apple-ID data. |
 | `interceptor ios refresh [<device>]` | Re-sign the installed runner now (also automatic before certificate expiry). |
