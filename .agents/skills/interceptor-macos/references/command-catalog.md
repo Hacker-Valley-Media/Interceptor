@@ -4,6 +4,8 @@ Full surface for `interceptor macos *`. Reference doc — load when you need fla
 
 ## Compound
 
+Run `interceptor help macos` for the full list of first-level commands, including health, privacy permissions, sensitive-content checks and updates.
+
 ```bash
 interceptor macos open "Finder"                # Tree + windows (background-first)
 interceptor macos open "Finder" --activate     # Explicit foregrounding

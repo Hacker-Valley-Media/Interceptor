@@ -4,6 +4,8 @@ Full surface for `interceptor` (no prefix). Reference doc — load when you need
 
 ## Open + Read
 
+For the commands available on this install, use `interceptor --help`. Use `interceptor help --all` for the full reference and `interceptor manifest` for JSON with usage and return values.
+
 ```bash
 interceptor open <url>                             # Open + wait + tree + text
 interceptor open <url> --full | --tree-only | --text-only

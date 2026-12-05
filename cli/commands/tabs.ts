@@ -210,8 +210,10 @@ export async function parseTabsCommand(filtered: string[]): Promise<Action | nul
           }
         }
         case "list":
-        default:
+        case undefined:
           return { type: "window_list" }
+        default:
+          die(`unknown window verb '${filtered[1]}'. Use new, close, focus, resize or list.`)
       }
 
     case "frames":

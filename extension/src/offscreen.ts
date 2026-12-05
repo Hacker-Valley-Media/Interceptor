@@ -28,8 +28,19 @@ async function getOcrWorker(): Promise<TesseractWorker> {
 
 async function ocrImage(dataUrl: string) {
   try {
+    if (!/^data:image\//i.test(dataUrl)) throw new Error("expected an image data URL")
+    const img = await loadImage(dataUrl)
+    const canvas = document.createElement("canvas")
+    canvas.width = img.naturalWidth
+    canvas.height = img.naturalHeight
+    const ctx = canvas.getContext("2d")
+    if (!ctx) throw new Error("2d context unavailable")
+    ctx.drawImage(img, 0, 0)
+    // The bundled worker's codecs only receive bytes written by the browser.
+    const png = canvas.toDataURL("image/png")
+    if (!png.startsWith("data:image/png;base64,")) throw new Error("PNG encoding failed")
     const worker = await getOcrWorker()
-    const { data } = await worker.recognize(dataUrl)
+    const { data } = await worker.recognize(png)
     return {
       success: true,
       data: {

@@ -1030,8 +1030,8 @@ export class IosManager {
    */
   private watchLaunchProcess(udid: string, proc: Bun.Subprocess, dialBack?: DialBack): void {
     const stderr = proc.stderr
-    const tail: Promise<string> = stderr && typeof stderr !== "number"
-      ? new Response(stderr as ReadableStream).text().then((t) => t.trim().split("\n").slice(-6).join("\n")).catch(() => "")
+    const stderrText: Promise<string> = stderr && typeof stderr !== "number"
+      ? new Response(stderr as ReadableStream).text().catch(() => "")
       : Promise.resolve("")
     // xcodebuild prints the runner's XCTFail on stdout. Keep only that line: the
     // stream runs for the whole session and must be drained, never buffered.
@@ -1040,7 +1040,7 @@ export class IosManager {
       ? lastRunnerFailure(stdout as ReadableStream<Uint8Array>)
       : Promise.resolve(undefined)
     void proc.exited.then(async (code) => {
-      const [detail, runnerSaid] = await Promise.all([tail, failure])
+      const [detail, runnerSaid] = await Promise.all([stderrText, failure])
       const err = new Error(launchExitMessage(code, detail, runnerSaid, dialBack))
       if (this.failPendingRunner(udid, err)) return
       const ctx = this.contexts.get(iosContextId(udid))
@@ -1555,14 +1555,27 @@ export async function lastRunnerFailure(stream: ReadableStream<Uint8Array>): Pro
 }
 
 /** Why the launch process ended before the runner registered. */
-export function launchExitMessage(code: number | null, stderrTail: string, runnerSaid: string | undefined, dialBack?: DialBack): string {
+export function launchExitMessage(code: number | null, stderr: string, runnerSaid: string | undefined, dialBack?: DialBack): string {
   // The hint follows a full stop here, so it starts a sentence.
   const hint = dialBack ? ` ${runnerDialHint(dialBack).replace(/^./, (c) => c.toUpperCase())}` : ""
   if (runnerSaid) return `${runnerSaid}.${hint}`
   if (code === 0 && dialBack) {
     return `InterceptorRunner started but ended without reaching this Mac at ${dialBack.url} (${dialBack.via}); a runner built before 2.1.6 does not report why. Run 'interceptor ios refresh' for one that does.${hint}`
   }
-  return `xcodebuild exited with code ${code} before the runner registered${stderrTail ? `:\n${stderrTail}` : ""}`
+  const lines = stderr.trim().split(/\r?\n/)
+  const tail = lines.slice(-6)
+  const start = lines.findIndex(line => line.startsWith("xcodebuild: error:"))
+  let detail = tail.join("\n")
+  let reachability = ""
+  if (code !== 0 && start >= 0) {
+    const diagnostic = (line: string) => line.trim() && !/^\s*(?:\{\s*platform:|(?:Available |Ineligible )?destinations (?:compatible|for)\b)/i.test(line)
+    const reason = lines.slice(start + 1).filter(diagnostic).slice(0, 3)
+    detail = [...new Set([lines[start], ...reason, ...tail.filter(diagnostic)])].join("\n")
+    if (/unable to find a (?:device|destination) matching.*specifier/i.test(lines[start])) {
+      reachability = "\nXcode on this Mac cannot see that iPhone, so connect it by USB or put it on this Mac's network (pair it if needed), then retry."
+    }
+  }
+  return `xcodebuild exited with code ${code} before the runner registered${detail ? `:\n${detail}` : ""}${reachability}`
 }
 
 export function registrationFailure(err: Error, dialBack: DialBack): string {

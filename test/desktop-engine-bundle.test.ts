@@ -24,7 +24,7 @@ test('engine bindings reject missing licenses, traversal, aliases, byte budgets 
   for(const path of ['models/eng.traineddata','MODELS/ENG.TRAINEDDATA']){const f=fixture();f.files.push({...f.files[0],path});expect(()=>desktopEngineManifest(f,identity)).toThrow()}
   // A versioned asset must carry the exact version the spec selects (the llama.cpp build).
   const wrong=fixture();wrong.files[0]={...wrong.files[0],variable:'INTERCEPTOR_LLAMA_SERVER',kind:'executable',version:'b11556'};expect(()=>desktopEngineManifest(wrong,identity)).toThrow()
-  const right=fixture();right.files[0]={...right.files[0],variable:'INTERCEPTOR_LLAMA_SERVER',kind:'executable',version:'b11557'};expect(()=>desktopEngineManifest(right,identity)).not.toThrow()
+  const right=fixture();right.files[0]={...right.files[0],variable:'INTERCEPTOR_LLAMA_SERVER',kind:'executable',version:'b13004'};expect(()=>desktopEngineManifest(right,identity)).not.toThrow()
   // The vendor-library entries are gone: the provider runs the models itself.
   for(const variable of ['INTERCEPTOR_VISION_LIBRARY','INTERCEPTOR_TFLITE_LIBRARY','INTERCEPTOR_SAMPLERATE_LIBRARY','INTERCEPTOR_YAMNET_MODEL']){const gone=fixture();gone.files[0]={...gone.files[0],variable};expect(()=>desktopEngineManifest(gone,identity)).toThrow(/undeclared/)}
   for(const variable of ['INTERCEPTOR_VISION_PALM_MODEL','INTERCEPTOR_SOUND_MODEL','INTERCEPTOR_EMBED_MODEL']){const model=fixture();model.files[0]={...model.files[0],variable};expect(()=>desktopEngineManifest(model,identity)).not.toThrow()}

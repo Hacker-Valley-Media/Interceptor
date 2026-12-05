@@ -400,7 +400,16 @@ function trace(line: string): void {
   if (traceEnabled()) process.stderr.write(line)
 }
 
-export function sendCommand(rawAction: Action, tabId?: number, contextId?: string): Promise<DaemonResponse> {
+let beforeFirstSend: (() => Promise<void>) | undefined
+
+/** Let a dispatcher reject invalid input before starting or probing a daemon. */
+export function deferDaemonStartup(start: () => Promise<void>): void {
+  let ready: Promise<void> | undefined
+  beforeFirstSend = () => ready ??= start()
+}
+
+export async function sendCommand(rawAction: Action, tabId?: number, contextId?: string): Promise<DaemonResponse> {
+  if (beforeFirstSend) await beforeFirstSend()
   const action = withGroup(rawAction)
   if (process.platform !== "darwin" && isDesktopActionType(action.type) && !CDP_ACTION_TYPES.has(action.type) && !isSecretBearing(action)) {
     const id = crypto.randomUUID()

@@ -232,7 +232,8 @@ export async function runIosWebCommand(
     }
 
     default:
-      console.log(WEB_HELP)
+      console.error(`error: unknown ios web verb '${sub}'. Run 'interceptor ios web --help' for the valid choices.`)
+      process.exit(1)
   }
 }
 

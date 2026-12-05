@@ -148,14 +148,14 @@ if (host === "linux") {
 // llama.cpp server for the local AI model, MIT. The model itself is not bundled:
 // the provider downloads it on first use (interceptor-desktop/src/local_ai.rs).
 {
-  const BUILD = "b11557", asset = { "linux-arm64": "bin-ubuntu-arm64.tar.gz", "linux-x64": "bin-ubuntu-x64.tar.gz", "win32-arm64": "bin-win-cpu-arm64.zip", "win32-x64": "bin-win-cpu-x64.zip" }[target]
+  const BUILD = "b13004", asset = { "linux-arm64": "bin-ubuntu-arm64.tar.gz", "linux-x64": "bin-ubuntu-x64.tar.gz", "win32-arm64": "bin-win-cpu-arm64.zip", "win32-x64": "bin-win-cpu-x64.zip" }[target]
   const url = `https://github.com/ggml-org/llama.cpp/releases/download/${BUILD}/llama-${BUILD}-${asset}`
-  const unpacked = await unpack(url, { "linux-arm64": "8b1bb544b523a9774807f83bf8ba580d375d71600644cd03a8e44a733f6865bd", "linux-x64": "421fef77e12d5a97202ed838d5f6a509c76737dcd8fa7a5afed7688d05a699c0", "win32-arm64": "1cf166deac86daf034d740768837a0ccaf3a772273a4e1eb0ff5aebe12e99c43", "win32-x64": "bcfca9c8198899d4268e4e6b586113905280dec372a82c7106ebe78bc0eacb5b" }[target])
+  const unpacked = await unpack(url, { "linux-arm64": "b20921ad1766873dd9f8b9bf36228aa134a4c00c926dc8db8b2dea9de4b0bb23", "linux-x64": "610f8ee108c2220f767e59a6a24a5c244ccba93f3f55d0ee8f1c4cd4faf7b940", "win32-arm64": "9c742bd7730aea92b08cfcab25e8f0bfd71b56c53d169bc98e99d6245a62978a", "win32-x64": "b77d931d78768aa0647e55a594d1fe3edb94f515d57c753e6e7e7c7d85820b94" }[target])
   const folder = host === "linux" ? join(unpacked, `llama-${BUILD}`) : unpacked
   const meta: Meta = { component: "llama.cpp", version: BUILD, source: url, license: "MIT" }
   const license = "https://raw.githubusercontent.com/ggml-org/llama.cpp/5c8854fd88319125125dc4b836c98b1b215b0f23/LICENSE"
   if (host === "linux") {
-    await program(folder, "llama", "INTERCEPTOR_LLAMA_SERVER", "llama-server", ["libllama-server-impl.so", "libllama-common.so.0", "libllama.so.0", "libmtmd.so.0", "libggml.so.0", "libggml-base.so.0", ...backends(folder)], meta, ["llama/LICENSE.txt"])
+    await program(folder, "llama", "INTERCEPTOR_LLAMA_SERVER", "llama-server", ["libllama-server-impl.so", "libllama-common.so.1", "libllama.so.1", "libmtmd.so.1", "libggml.so.1", "libggml-base.so.1", ...backends(folder)], meta, ["llama/LICENSE.txt"])
   } else {
     await program(folder, "llama", "INTERCEPTOR_LLAMA_SERVER", "llama-server.exe", ["llama-server-impl.dll", "llama-common.dll", "llama.dll", "mtmd.dll", "ggml.dll", "ggml-base.dll", "libomp.dll", ...backends(folder)], meta, ["llama/LICENSE.txt", "llama/LICENSE-LLVM-OpenMP.txt"])
     await add("llama/LICENSE-LLVM-OpenMP.txt", await readFile(join(folder, "LICENSE-LLVM-OpenMP")), "license", { ...meta, component: "llvm-openmp", license: "Apache-2.0 WITH LLVM-exception" })

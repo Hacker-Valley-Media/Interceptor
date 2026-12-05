@@ -14,9 +14,10 @@
  */
 
 import { existsSync } from "node:fs"
+import { desktopProviderBinary } from "../../shared/desktop-provider"
 import { bridgeSocketPathForDetection } from "../../shared/bridge-paths"
 
-export type Surfaces = { browser: true; macos: boolean; ios: boolean }
+export type Surfaces = { browser: true; macos: boolean; ios: boolean; desktop: boolean }
 
 const LAUNCH_AGENT_SYSTEM = "/Library/LaunchAgents/com.interceptor.bridge.plist"
 
@@ -26,12 +27,13 @@ function launchAgentUser(): string {
 
 export function detectSurfaces(argv: string[] = [], env: Record<string, string | undefined> = process.env): Surfaces {
   if (argv.includes("--all-surfaces") || env.INTERCEPTOR_ALL_SURFACES) {
-    return { browser: true, macos: true, ios: true }
+    const mac = process.platform === "darwin"
+    return { browser: true, macos: mac, ios: mac, desktop: true }
   }
   const full = process.platform === "darwin" &&
     (existsSync(LAUNCH_AGENT_SYSTEM) || existsSync(launchAgentUser()) ||
      existsSync(bridgeSocketPathForDetection(env)))
-  return { browser: true, macos: full, ios: full }
+  return { browser: true, macos: full, ios: full, desktop: process.platform === "darwin" ? full : Boolean(desktopProviderBinary()) }
 }
 
 export const SURFACE_UPGRADE_HINT =
