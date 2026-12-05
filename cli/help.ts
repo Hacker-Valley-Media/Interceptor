@@ -159,7 +159,8 @@ export function helpForCommand(cmd: string, sub?: string): string | null {
 // Tier 1: `interceptor help <cmd>` / `interceptor <cmd> --help` (helpForCommand).
 // Tier 2 (`help --all`): the exhaustive per-flag dump, filtered to installed surfaces.
 
-const MAP_HEADER = `interceptor: ${process.platform === "darwin" ? "drive a real browser, macOS, and iPhone" : "drive a real browser and the installed desktop provider"}
+const MAP_HEADER = `interceptor: ${process.platform === "darwin" ? "drive a real browser, macOS, and iPhone" : "drive a real browser and supported desktop apps"}
+  All installed commands are listed below. Read trees and text, then act on element refs.
   interceptor help <command>     Usage, flags and results
   interceptor help --all         Full command reference
   interceptor manifest           Machine-readable command list (JSON)
@@ -199,15 +200,21 @@ const MAP_IOS = `iOS — automate a physical iPhone over WiFi (on-device XCUITes
   Input      ios click · type · keys · scroll · drag · press · gesture   trusted XCUITest input (gesture = multi-touch)
   Apps       ios screenshot · stream · frame · apps · app launch|activate|terminate · devices · name
   Setup      ios install | login | setup     one-time: put the InterceptorRunner on the phone
-  Keep the paired Developer Mode phone unlocked and awake. 'ios tree --on <name>' auto-connects.
-  'ios unlock' needs a connected runner. See 'interceptor help ios' and 'interceptor ios help'.`
+  Use an owned, unlocked Developer Mode phone paired to this Mac over WiFi.
+  'ios devices' showing "connected: false" means the runner has not dialed in, not that it is broken.
+  'ios tree --on <name>' auto-connects. 'ios unlock' needs a connected runner. Keep the phone awake:
+  auto-lock drops the runner. See 'interceptor help ios' / 'ios help' for setup and troubleshooting.`
+
+const MAP_DESKTOP = `NATIVE: desktop apps through the installed provider
+  interceptor desktop capabilities    Check available operations and permissions first
+  interceptor help desktop            App windows, accessibility trees, input, capture and files`
 
 const MAP_UPGRADE = `macOS + iPhone control are NOT enabled on this browser-only install:
   interceptor upgrade --full     Add native macOS + iPhone control (macOS host only)`
 
 const MAP_FOOTER = `LOCAL (no browser needed):
   status · init · daemon stop · skills (adopt packs into Claude Code / Codex / ~/.agents) · manifest · research · upgrade · help
-  update: check Interceptor releases; a newer release opens the update window; 'update status' shows retained state and schedule
+  update: Full checks for releases and opens the update window; 'update status' shows state and schedule
 
 GLOBAL FLAGS (any command, any position — flag order never changes meaning):
   --json  --context <id>  --tab <id>  --group <label>  --frame <id>  --all-surfaces
@@ -221,14 +228,14 @@ Docs & issues: https://github.com/Hacker-Valley-Media/Interceptor`
 
 /** Tier-0 capability map, gated to the surfaces this install actually has. */
 export function shortHelp(surfaces: ListingSurfaces): string {
-  const parts = [MAP_HEADER, MAP_BROWSER]
   const commands = visibleCommands(surfaces)
   const names = commands.map(c => c.name)
+  const parts = [MAP_HEADER, MAP_BROWSER]
   if (names.includes("macos")) parts.push(MAP_MACOS)
   if (names.includes("ios")) parts.push(MAP_IOS)
+  if (names.includes("desktop") && process.platform !== "darwin") parts.push(MAP_DESKTOP)
   if (!names.includes("desktop")) parts.push(process.platform === "darwin" ? MAP_UPGRADE : "Install the Full package for native desktop control.")
-  parts.push(MAP_FOOTER)
-  parts.push("Commands: " + names.sort().join(" "))
+  parts.push(MAP_FOOTER, "Commands: " + names.sort().join(" "))
   return parts.join("\n\n")
 }
 
@@ -956,10 +963,13 @@ export const HELP = [HELP_BROWSER, HELP_MACOS, HELP_IOS].join("\n\n")
 export function fullHelp(surfaces: ListingSurfaces): string {
   const mac = process.platform === "darwin"
   const commands = visibleCommands(surfaces)
-  const browser = mac ? HELP_BROWSER : HELP_BROWSER.split("\n").filter(line => !/--trusted|Safari|macOS/.test(line)).join("\n")
-  const parts = [browser]
+  const parts = [HELP_BROWSER]
   if (mac && surfaces.macos) parts.push(HELP_MACOS)
   if (mac && surfaces.ios) parts.push(HELP_IOS)
+  if (!mac) {
+    parts.push('  interceptor verify --app <name> --ax-text "<t>" | --window-title "<t>"   Requires the Mac bridge')
+    if (commands.some(c => c.name === "desktop")) parts.push(helpForCommand("desktop")!)
+  }
   if (!commands.some(c => c.name === "desktop")) parts.push(mac ? MAP_UPGRADE : "Install the Full package for native desktop control.")
   const curated = new Set([...parts.join("\n").matchAll(/^\s*interceptor ([\w-]+)/gm)].map(m => m[1]))
   parts.push(commands.filter(c => !curated.has(c.name)).map(c => `  ${c.usage}  ${c.summary}`).join("\n"))

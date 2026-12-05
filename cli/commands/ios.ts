@@ -99,10 +99,13 @@ export function buildIosScrollAction(args: string[]): Action {
   const direction = /^(up|down|left|right)$/i
   const positionalDir = origin && direction.test(origin) ? origin.toLowerCase() : undefined
   const flaggedDir = flagValue(args, "--dir")?.toLowerCase()
-  if (tokens.length > 1 || (origin && !ref && !positionalDir) ||
-      (args.includes("--dir") && !direction.test(flaggedDir ?? "")) ||
-      (positionalDir && flaggedDir && positionalDir !== flaggedDir)) {
-    console.error("error: use ios scroll [up|down|left|right] or ios scroll [eN ref] [--dir up|down|left|right]. Directions must agree.")
+  let error: string | undefined
+  if (tokens.length > 1) error = "expected one positional direction or ref, received " + tokens.join(" ")
+  else if (origin && !ref && !positionalDir) error = `'${origin}' is neither a direction nor an element ref (eN)`
+  else if (args.includes("--dir") && !direction.test(flaggedDir ?? "")) error = `--dir requires a direction, received '${flagValue(args, "--dir") ?? ""}'`
+  else if (positionalDir && flaggedDir && positionalDir !== flaggedDir) error = `direction given twice: '${origin}' and --dir ${flaggedDir}`
+  if (error) {
+    console.error(`error: ios scroll: ${error}. Use ios scroll <up|down|left|right> or ios scroll <eN ref> --dir <up|down|left|right>.`)
     process.exit(1)
   }
   const x = numFlag(args, "--x"), y = numFlag(args, "--y")

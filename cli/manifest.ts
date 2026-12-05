@@ -239,48 +239,48 @@ export const COMMAND_SPECS: CommandSpec[] = [
   { name: "init", surface: "local", usage: "interceptor init [--verbose]", summary: "Bootstrap the daemon and report status", returns: "Status report." },
   { name: "research", surface: "local", usage: "interceptor research [init|log|status|…]", summary: "Deep-research methodology + on-disk source ledger", returns: "Playbook guidance / ledger state." },
   { name: "upgrade", surface: "local", usage: "interceptor upgrade --full", summary: "Promote browser-only install to full computer-use mode (macOS)", returns: "Installer output." },
-  // ── other surfaces (verbs enumerated via their own --help) ──────────────────
   { name: "back", surface: "browser", usage: "interceptor back", summary: "Go back in tab history", returns: "Navigation result." },
   { name: "batch", surface: "browser", usage: "interceptor batch '<json-array>' [--stop-on-error] [--timeout <ms>]", summary: "Execute a list of actions", returns: "Per-action results in order." },
   { name: "blur", surface: "browser", usage: "interceptor blur", summary: "Remove focus from the active element", returns: "Focus action result." },
-  { name: "bookmarks", surface: "browser", usage: "interceptor bookmarks <query> | bookmarks tree|add|delete ...", summary: "Search or manage bookmarks", returns: "Matching bookmarks, the tree, or an edit result." },
+  { name: "bookmarks", surface: "browser", usage: "interceptor bookmarks <query> | bookmarks tree | bookmarks add <title> <url> | bookmarks delete <id>", summary: "Search or manage bookmarks", returns: "Matching bookmarks, the tree, or an edit result." },
   { name: "brand", surface: "browser", usage: "interceptor brand tab-group --title <label> [--color <color>]", summary: "Set the managed tab group appearance", returns: "Group branding result." },
   { name: "browser", surface: "browser", usage: "interceptor browser creds list|status [--host <host>] [--browser <key>]", summary: "Inspect saved-login metadata", returns: "Browser status or matching account metadata. Passwords are excluded." },
-  { name: "canvas", surface: "browser", usage: "interceptor canvas list|info|read|ocr|diff ...", summary: "Inspect page canvases", returns: "Canvas descriptors, image data, text or a comparison." },
+  { name: "canvas", surface: "browser", usage: "interceptor canvas list|status|model|routes | canvas log|objects [N] [--kind <kind>] | canvas ocr N | canvas read N [--format png] [--region X,Y,W,H] [--webgl] | canvas diff <url1> <url2> [--threshold <n>] [--image]", summary: "Inspect page canvases", returns: "Canvas descriptors, image data, text or a comparison." },
   { name: "capabilities", surface: "browser", usage: "interceptor capabilities", summary: "Inspect available browser capabilities", returns: "Feature availability and input support." },
   { name: "capture", surface: "browser", usage: "interceptor capture start|frame|stop", summary: "Capture the active tab", returns: "Capture state or the requested frame." },
   { name: "check", surface: "browser", usage: "interceptor check <ref|role:name> [true|false]", summary: "Set the checked state", returns: "Checkbox or switch action result." },
   { name: "clear", surface: "browser", usage: "interceptor clear <type...> [--since <ms>]", summary: "Clear selected browsing data", returns: "Removal result." },
   { name: "clipboard", surface: "browser", usage: "interceptor clipboard [write <text...>]", summary: "Read or write the clipboard", returns: "Clipboard text or write confirmation." },
-  { name: "contexts", surface: "local", usage: "interceptor contexts [--verbose] | contexts default|rename ...", summary: "List or manage connected contexts", returns: "Context IDs and optional connection details, or configuration status." },
-  { name: "dblclick", surface: "browser", usage: "interceptor dblclick <ref> [--at X,Y]", summary: "Double-click an element", returns: "Pointer action result." },
-  { name: "downloads", surface: "browser", usage: "interceptor downloads [<query>] | downloads start|cancel ...", summary: "List or manage browser downloads", returns: "Download records or the requested action result." },
+  { name: "contexts", surface: "local", usage: "interceptor contexts [--verbose] | contexts default [<name>|--clear] | contexts rename <name>", summary: "List or manage connected contexts", returns: "Context IDs and optional connection details, or configuration status." },
+  { name: "dblclick", surface: "browser", usage: "interceptor dblclick <index|ref> [--at X,Y]", summary: "Double-click an element", returns: "Pointer action result." },
+  { name: "downloads", surface: "browser", usage: "interceptor downloads [<query>] | downloads start <url> [name] | downloads cancel <id>", summary: "List or manage browser downloads", returns: "Download records or the requested action result." },
   { name: "events", surface: "local", usage: "interceptor events [--tail] [--since <ms>]", summary: "Read the daemon event log", returns: "Timestamped event records." },
   { name: "extensions", surface: "local", usage: "interceptor extensions list|sync", summary: "List or synchronize Interceptor capability packs", returns: "Installed packs or sync status." },
-  { name: "focus", surface: "browser", usage: "interceptor focus <ref>", summary: "Focus a page element", returns: "Focus action result." },
+  { name: "focus", surface: "browser", usage: "interceptor focus <index|ref>", summary: "Focus a page element", returns: "Focus action result." },
   { name: "forward", surface: "browser", usage: "interceptor forward", summary: "Go forward in tab history", returns: "Navigation result." },
   { name: "frames", surface: "browser", usage: "interceptor frames", summary: "List frames in the current tab", returns: "Frame identifiers for --frame." },
-  { name: "group", surface: "browser", usage: "interceptor group list|close|prune ...", summary: "Inspect or manage tab groups", returns: "Group records or the result of the requested operation." },
+  { name: "group", surface: "browser", usage: "interceptor group list | group close [<label>] | group prune [<label>...] [--dry-run] [--app <name>] [--brand <title>] [--allow-frontmost]", summary: "Inspect or manage tab groups", returns: "Group records or the result of the requested operation." },
   { name: "help", surface: "local", usage: "interceptor help [<command> [<topic>]|--all]", summary: "Read the installed CLI reference", returns: "Command map, topic page or full reference." },
   { name: "history", surface: "browser", usage: "interceptor history <query> [max] | history delete <url>", summary: "Search or remove browser history", returns: "Matching visits or deletion result." },
   { name: "mcp", surface: "local", usage: "interceptor mcp install|status|uninstall|serve", summary: "Manage the MCP integration", returns: "Runtime registration status or the stdio server." },
   { name: "meta", surface: "browser", usage: "interceptor meta", summary: "Read page metadata", returns: "Meta tags from the current page." },
   { name: "modals", surface: "browser", usage: "interceptor modals", summary: "Find open dialogs", returns: "Visible dialogs on the page." },
-  { name: "net", surface: "browser", usage: "interceptor net [log|clear|monitor|page-comm|headers] ...", summary: "Inspect the tab's network captures", returns: "Captured traffic, export status or capture settings." },
+  { name: "net", surface: "browser", usage: "interceptor net [log] [--filter <pattern>] [--since <time>] [--limit <n>] [--format json|har|pcapng --out <path>] [--redact-auth] | net clear | net monitor on [--reload] | net monitor off|status | net page-comm log [--type <type>] | net page-comm clear | net headers [--filter <pattern>]", summary: "Inspect the tab's network captures", returns: "Captured traffic, export status or capture settings." },
   { name: "notify", surface: "browser", usage: "interceptor notify <title> <message...>", summary: "Post a browser notification", returns: "Notification creation result." },
-  { name: "ocr", surface: "browser", usage: "interceptor ocr <css-selector>", summary: "Read text from a rendered page region", returns: "Recognized text and OCR source." },
+  { name: "ocr", surface: "browser", usage: "interceptor ocr <css-selector> | ocr --region X,Y,W,H | ocr --element <ref>", summary: "Read text from a rendered page region", returns: "Recognized text and OCR source." },
   { name: "page_info", aliases: [{ name: "info" }], surface: "browser", usage: "interceptor page_info", summary: "Inspect the current page", returns: "Page title, URL and document metadata." },
   { name: "panels", surface: "browser", usage: "interceptor panels", summary: "Find side panels and drawers", returns: "Panel elements on the page." },
   { name: "raw", surface: "browser", usage: "interceptor raw '<json-action>'", summary: "Submit a single action object", returns: "The action's response." },
   { name: "regions", surface: "browser", usage: "interceptor regions", summary: "Find landmark regions", returns: "Landmark roles, names and refs." },
   { name: "reload", surface: "browser", usage: "interceptor reload", summary: "Reload the targeted extension", returns: "Reload or store update status." },
-  { name: "rightclick", surface: "browser", usage: "interceptor rightclick <ref> [--at X,Y]", summary: "Right-click an element", returns: "Pointer action result." },
+  { name: "rightclick", surface: "browser", usage: "interceptor rightclick <index|ref> [--at X,Y]", summary: "Right-click an element", returns: "Pointer action result." },
   { name: "session", surface: "local", usage: "interceptor session start|end", summary: "Mark the start or end of a CLI session", returns: "Session status." },
-  { name: "sessions", surface: "browser", usage: "interceptor sessions [count] | sessions restore <id>", summary: "List or restore closed tabs and windows", returns: "Recently closed records or the restored session." },
-  { name: "sse", surface: "browser", usage: "interceptor sse log|streams|tail [--filter <pattern>]", summary: "Inspect server-sent events", returns: "Stream records or delivered chunks." },
+  { name: "sessions", surface: "browser", usage: "interceptor sessions [count] | sessions restore <id> [--activate]", summary: "List or restore closed tabs and windows", returns: "Recently closed records or the restored session." },
+  { name: "sse", surface: "browser", usage: "interceptor sse log [--filter <pattern>] [--limit N] | sse streams | sse tail [--filter <pattern>] [--timeout <ms>]", summary: "Inspect server-sent events", returns: "Stream records or delivered chunks." },
   { name: "wait_for", surface: "browser", usage: "interceptor wait_for <css> [timeout-ms]", summary: "Wait for a matching element", returns: "Match result or a timeout." },
   { name: "what-at", surface: "browser", usage: "interceptor what-at <x,y>", summary: "Inspect the element at viewport coordinates", returns: "Element ref, role, name and bounds." },
-  { name: "window", surface: "browser", usage: "interceptor window [list|new|close|focus|resize] ...", summary: "List or manage browser windows", returns: "Window records or the requested operation result." },
+  { name: "window", surface: "browser", usage: "interceptor window [list] | window new [url|--tab <id>] [--activate] | window close|focus <id> | window resize [<id>] [<w> <h> | --left N --top N --width N --height N | --state <state>]", summary: "List or manage browser windows", returns: "Window records or the requested operation result." },
+  // ── other surfaces (verbs enumerated via their own --help) ──────────────────
   { name: "desktop", surface: "desktop", usage: "interceptor desktop <verb> …", summary: "Shared desktop commands backed by the host native provider", returns: "Per operation. desktop capabilities reports current provider, permissions, limits and availability." },
   { name: "macos", surface: "macos", usage: "interceptor macos <verb> … (see: interceptor help macos)", summary: "Native macOS control: AX trees, background input, windows, screenshots, Apple Events, Electron CDP, app runtime", returns: "Per-verb; background-first — only 'app activate'/'open --activate' move focus." },
   { name: "ios", surface: "ios", usage: "interceptor ios <verb> … (see: interceptor help ios)", summary: "iPhone automation via on-device XCUITest runner over WiFi", returns: "Per-verb: element trees, taps, typing, screenshots, app lifecycle. NOTE: 'ios devices' → connected:false means the runner is not dialed in; the next drive verb auto-connects ('ios unlock' needs it already connected). Keep the phone unlocked & awake." },
@@ -295,18 +295,8 @@ export function visibleCommands(surfaces: ListingSurfaces, platform: NodeJS.Plat
     if (spec.surface === "macos" || spec.surface === "ios") return mac && surfaces[spec.surface]
     return true
   }).flatMap(spec => {
-    let visible = spec
-    if (!mac && spec.name === "act") {
-      visible = { ...spec, usage: spec.usage.replace(" [--trusted]", ""), flags: spec.flags?.filter(f => f.name !== "--trusted") }
-    } else if (!mac && spec.name === "diagnose") {
-      visible = { ...spec, usage: "interceptor diagnose [--context <id>] [--json]", returns: "Daemon and extension connection diagnostics." }
-    } else if (!mac && spec.name === "upgrade") {
-      visible = { ...spec, summary: "Show installation guidance for the Full package.", returns: "Host-specific installation guidance." }
-    } else if (!mac && spec.name === "update") {
-      visible = { ...spec, summary: "Check for updates or show installer guidance." }
-    }
-    return [visible, ...(spec.aliases ?? []).map(alias => ({
-      ...visible, aliases: undefined, name: alias.name, usage: visible.usage.replace("interceptor " + spec.name, "interceptor " + alias.name),
+    return [spec, ...(spec.aliases ?? []).map(alias => ({
+      ...spec, aliases: undefined, name: alias.name, usage: spec.usage.replace("interceptor " + spec.name, "interceptor " + alias.name),
       summary: (alias.deprecated ? "Deprecated alias for " : "Alias for ") + spec.name + ".",
     }))]
   })

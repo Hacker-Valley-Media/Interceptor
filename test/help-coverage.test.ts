@@ -6,7 +6,7 @@
 import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
-import { helpForCommand } from "../cli/help"
+import { HELP, helpForCommand } from "../cli/help"
 
 import { COMMAND_SPECS } from "../cli/manifest"
 
@@ -60,9 +60,19 @@ for (const platform of ["darwin", "win32", "linux"] as const) {
     const rows = [...listing.full.matchAll(/^\s*interceptor ([a-z][\w-]*)(?=\s|$)/gm)].map(m => m[1])
     expect([...new Set(rows)].sort()).toEqual(expected)
     expect(listing.short.length).toBeLessThan(6000)
-    if (platform !== "darwin") {
-      expect([listing.short, listing.full, JSON.stringify(listing.commands)].join("\n")).not.toMatch(/\b(?:macos|ios|Safari)\b|--trusted/i)
+    expect(listing.short.includes("NATIVE:")).toBe(platform !== "darwin" && full)
+    expect(listing.full.includes("interceptor desktop status|capabilities|providers")).toBe(platform !== "darwin" && full)
+    if (platform !== "darwin" || !full) {
+      expect(listing.full).not.toMatch(/^\s*interceptor (macos|ios)\b/m)
+      expect(listing.short).not.toMatch(/^(?:MACOS|iOS) —/m)
     }
+    for (const usage of ["scene click <id> [--trusted]", "act <ref> --trusted", "verify --app <name>", "diagnose extension --fix"]) {
+      expect(listing.full).toContain("interceptor " + usage)
+    }
+    const invocations = (text: string) => text.split("\n").filter(line => line.startsWith("  interceptor ")).map(line => line.trim().split(/\s{2,}/)[0])
+    const listed = new Set(invocations(listing.full))
+    for (const usage of invocations(HELP.split("macOS App Internals:")[0])) expect(listed.has(usage), usage).toBe(true)
+    if (platform === "darwin" && full) expect(listing.short).toContain('"connected: false"')
   })
 }
 

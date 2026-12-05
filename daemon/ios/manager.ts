@@ -1012,7 +1012,7 @@ export class IosManager {
     const destination = descriptor.kind === "simulator" ? `platform=iOS Simulator,id=${udid}` : `id=${udid}`
     const proc = spawnLongLived("/usr/bin/xcrun", ["xcodebuild", "test-without-building", "-xctestrun", prepared, "-destination", destination], undefined, { stderr: "pipe", stdout: "pipe" })
     procs.push(proc)
-    this.watchLaunchProcess(udid, proc, dialBack)
+    this.watchLaunchProcess(udid, proc, dialBack, descriptor.kind)
 
     try {
       const channel = await this.awaitRunner(udid, token, this.registerTimeoutMs, Boolean(env.INTERCEPTOR_DEVICE_SECRET))
@@ -1028,7 +1028,7 @@ export class IosManager {
    * of the registration timeout. During a reconnect grace window: the runner is
    * gone for good, so end the window without waiting for it to lapse.
    */
-  private watchLaunchProcess(udid: string, proc: Bun.Subprocess, dialBack?: DialBack): void {
+  private watchLaunchProcess(udid: string, proc: Bun.Subprocess, dialBack?: DialBack, kind?: IosDeviceKind): void {
     const stderr = proc.stderr
     const stderrText: Promise<string> = stderr && typeof stderr !== "number"
       ? new Response(stderr as ReadableStream).text().catch(() => "")
@@ -1041,7 +1041,7 @@ export class IosManager {
       : Promise.resolve(undefined)
     void proc.exited.then(async (code) => {
       const [detail, runnerSaid] = await Promise.all([stderrText, failure])
-      const err = new Error(launchExitMessage(code, detail, runnerSaid, dialBack))
+      const err = new Error(launchExitMessage(code, detail, runnerSaid, dialBack, kind))
       if (this.failPendingRunner(udid, err)) return
       const ctx = this.contexts.get(iosContextId(udid))
       if (ctx?.grace && ctx.procs.includes(proc)) this.settleGrace(ctx, false)
@@ -1555,7 +1555,7 @@ export async function lastRunnerFailure(stream: ReadableStream<Uint8Array>): Pro
 }
 
 /** Why the launch process ended before the runner registered. */
-export function launchExitMessage(code: number | null, stderr: string, runnerSaid: string | undefined, dialBack?: DialBack): string {
+export function launchExitMessage(code: number | null, stderr: string, runnerSaid: string | undefined, dialBack?: DialBack, kind: IosDeviceKind = "device"): string {
   // The hint follows a full stop here, so it starts a sentence.
   const hint = dialBack ? ` ${runnerDialHint(dialBack).replace(/^./, (c) => c.toUpperCase())}` : ""
   if (runnerSaid) return `${runnerSaid}.${hint}`
@@ -1568,11 +1568,16 @@ export function launchExitMessage(code: number | null, stderr: string, runnerSai
   let detail = tail.join("\n")
   let reachability = ""
   if (code !== 0 && start >= 0) {
-    const diagnostic = (line: string) => line.trim() && !/^\s*(?:\{\s*platform:|(?:Available |Ineligible )?destinations (?:compatible|for)\b)/i.test(line)
+    const diagnostic = (line: string) => {
+      if (/^\s*\{\s*platform:/i.test(line)) return /\berror:/i.test(line)
+      return line.trim() !== "" && !/^\s*(?:Available |Ineligible )?destinations (?:compatible|for)\b/i.test(line)
+    }
     const reason = lines.slice(start + 1).filter(diagnostic).slice(0, 3)
     detail = [...new Set([lines[start], ...reason, ...tail.filter(diagnostic)])].join("\n")
     if (/unable to find a (?:device|destination) matching.*specifier/i.test(lines[start])) {
-      reachability = "\nXcode on this Mac cannot see that iPhone, so connect it by USB or put it on this Mac's network (pair it if needed), then retry."
+      reachability = kind === "simulator"
+        ? "\nXcode cannot find that simulator. Check its runtime and selected destination, then retry."
+        : "\nXcode on this Mac cannot see that device, so connect it by USB or put it on this Mac's network (pair it if needed), then retry."
     }
   }
   return `xcodebuild exited with code ${code} before the runner registered${detail ? `:\n${detail}` : ""}${reachability}`
