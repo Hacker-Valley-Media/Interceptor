@@ -241,6 +241,7 @@ const SETUP_HELP = `interceptor ios — automate your iPhone
 
 Get started (requires Xcode signed in with your Apple ID) —   setup [<device>] [--team <id>] [--project <xcodeproj>]
                             build/sign + install + launch on your phone. Idempotent.
+                            Simulator: pass its UDID instead; no signing team or Apple ID is needed.
                             One-time Apple-mandated steps it will prompt for:
                               • plug in over USB, tap "Trust This Computer" (+ passcode)
                               • enable Developer Mode (Settings > Privacy & Security), reboot
@@ -261,7 +262,7 @@ Once installed, run 'interceptor ios' again to see the automation commands.`
 const FULL_HELP = `interceptor ios — automate your iPhone
 
 Setup:
-  setup [<device>] [--team <id>]             Xcode self-service build/sign + install + launch
+  setup [<device>] [--team <id>]             Build and launch on a phone or simulator UDID. Simulators need no signing team.
   refresh [<device>] [--team <id>]           re-sign now (also automatic before expiry)
   login                                      unavailable; fails before password input and points to setup
   logout                                     remove legacy stored Apple-ID data

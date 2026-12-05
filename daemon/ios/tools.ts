@@ -16,9 +16,9 @@
  * (scripts/audit-capability-blind.sh).
  */
 
-import { mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync, readdirSync, cpSync, mkdirSync, statSync } from "node:fs"
+import { mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync, readdirSync, cpSync, mkdirSync, renameSync, statSync } from "node:fs"
 import { tmpdir, homedir } from "node:os"
-import { join, delimiter, dirname } from "node:path"
+import { join, delimiter, dirname, basename } from "node:path"
 import { createHash } from "node:crypto"
 import { captureSubprocess } from "../subprocess"
 
@@ -281,9 +281,9 @@ export function findRunnerApp(dir: string): string | undefined {
 }
 
 /** Find the launch `.xctestrun` in a Products dir (skip our injected copy). */
-export function findXctestrun(dir: string): string | undefined {
+export function findXctestrun(dir: string, sdk?: "iphonesimulator"): string | undefined {
   try {
-    const xs = readdirSync(dir).filter((f) => f.endsWith(".xctestrun") && !f.includes("-interceptor"))
+    const xs = readdirSync(dir).filter((f) => f.endsWith(".xctestrun") && !f.includes("-interceptor") && (!sdk || f.includes(sdk)))
     if (xs.length) return join(dir, xs[0])
   } catch {}
   return undefined
@@ -392,6 +392,7 @@ export function readMobileProvisionSummary(profilePath: string): MobileProvision
 }
 
 export type XcodeRunnerBuildOptions = {
+  simulator?: boolean
   teamId?: string
   projectPath?: string
   derivedDataPath?: string
@@ -446,7 +447,7 @@ export function inspectRunnerIdentity(
   const verified = run("/usr/bin/codesign", ["--verify", "--deep", "--strict", appPath])
   if (!verified.ok) return fail("runner is not fully code signed")
   const signature = run("/usr/bin/codesign", ["-dvvv", appPath])
-  const teamId = /TeamIdentifier=([^\s]+)/.exec(`${signature.stdout}\n${signature.stderr}`)?.[1]
+  const teamId = /^TeamIdentifier=([^\r\n]*)/m.exec(`${signature.stdout}\n${signature.stderr}`)?.[1].trim()
   if (!signature.ok || !teamId || teamId === "not set") return fail("runner signing team is missing")
   if (opts.expectedTeamId && teamId !== opts.expectedTeamId) {
     fail(`runner signing team '${teamId}' does not match selected team '${opts.expectedTeamId}'`)
@@ -504,18 +505,59 @@ export function useDeviceXCTest(app: string): void {
   if (!signed.ok) throw new Error(`could not re-sign the runner after removing Xcode's XCTest: ${(signed.stderr || signed.stdout).trim()}`)
 }
 
-export async function buildRunnerWithXcode(udid: string, opts: XcodeRunnerBuildOptions = {}): Promise<XcodeRunnerBuildResult> {
-  if (!(await detectToolchain()).xcodebuild) throw new Error("Xcode command-line tools are not available; install Xcode and run `sudo xcode-select -s /Applications/Xcode.app`.")
+type SimulatorRunner = { dir: string; appPath: string; xctestrunPath: string }
+
+function simulatorProducts(dir: string): SimulatorRunner | undefined {
+  const xctestrunPath = findXctestrun(dir, "iphonesimulator")
+  if (!xctestrunPath) return
+  const appPath = findRunnerApp(join(dir, "Debug-iphonesimulator"))
+  if (appPath) return { dir, appPath, xctestrunPath }
+}
+
+/** Import only simulator products into a writable stage local to this simulator. */
+export function stageSimulatorRunner(udid: string, builtProducts?: string): SimulatorRunner | undefined {
+  const root = join(homedir(), ".interceptor", "ios", "runner-simulator", safeUdidPath(udid.toUpperCase()))
+  const builtDir = join(root, "built")
+  const source = builtProducts ?? process.env.INTERCEPTOR_RUNNER_DIR
+  const incoming = source && simulatorProducts(source)
+  if (!incoming) return builtProducts ? undefined : simulatorProducts(builtDir)
+  const dir = builtProducts ? builtDir : join(root, "override")
+  const info = join(incoming.appPath, "Info.plist")
+  if (plistValue(info, "CFBundleSupportedPlatforms.0") !== "iPhoneSimulator" ||
+      plistValue(info, "CFBundleIdentifier") !== RUNNER_BUNDLE_ID ||
+      !run("/usr/bin/codesign", ["--verify", "--deep", "--strict", incoming.appPath]).ok) {
+    throw new Error("the simulator runner has an invalid platform, bundle id, or code signature")
+  }
+  mkdirSync(dirname(dir), { recursive: true, mode: 0o700 })
+  const next = mkdtempSync(join(dirname(dir), ".stage-"))
+  try {
+    cpSync(join(incoming.dir, "Debug-iphonesimulator"), join(next, "Debug-iphonesimulator"), { recursive: true, verbatimSymlinks: true })
+    cpSync(incoming.xctestrunPath, join(next, basename(incoming.xctestrunPath)))
+    rmSync(dir, { recursive: true, force: true })
+    renameSync(next, dir)
+  } finally { rmSync(next, { recursive: true, force: true }) }
+  return simulatorProducts(dir)
+}
+
+export async function buildRunnerWithXcode(udid: string, opts: XcodeRunnerBuildOptions = {}): Promise<XcodeRunnerBuildResult | (SimulatorRunner & { kind: "simulator" })> {
+  if (!(await runAsync("/usr/bin/xcrun", ["--find", "xcodebuild"])).ok) throw new Error("Xcode command-line tools are not available; install Xcode and run `sudo xcode-select -s /Applications/Xcode.app`.")
   const projectPath = resolveRunnerProject(opts.projectPath)
   if (!projectPath) {
     throw new Error(
       "InterceptorRunner.xcodeproj was not found. Reinstall Interceptor or pass --project /path/to/InterceptorRunner.xcodeproj.",
     )
   }
-  const selected = chooseXcodeTeam(listXcodeTeams(), opts.teamId ?? process.env.INTERCEPTOR_IOS_TEAM ?? process.env.DEVELOPMENT_TEAM)
-  if (!selected.teamId) throw new Error(selected.error ?? "could not choose an Xcode team")
-  const productBundleId = runnerProductBundleId(selected.teamId)
-  const expectedBundleId = `${productBundleId}.xctrunner`
+  let teamId: string | undefined
+  let expectedBundleId: string | undefined
+  const signing: string[] = []
+  if (!opts.simulator) {
+    const selected = chooseXcodeTeam(listXcodeTeams(), opts.teamId ?? process.env.INTERCEPTOR_IOS_TEAM ?? process.env.DEVELOPMENT_TEAM)
+    if (!selected.teamId) throw new Error(selected.error ?? "could not choose an Xcode team")
+    teamId = selected.teamId
+    const productBundleId = runnerProductBundleId(teamId)
+    expectedBundleId = `${productBundleId}.xctrunner`
+    signing.push("-allowProvisioningUpdates", `DEVELOPMENT_TEAM=${teamId}`, `PRODUCT_BUNDLE_IDENTIFIER=${productBundleId}`)
+  }
 
   const derived = opts.derivedDataPath ?? join(RUNNER_XCODE_DERIVED_ROOT, safeUdidPath(udid))
   try {
@@ -527,10 +569,8 @@ export async function buildRunnerWithXcode(udid: string, opts: XcodeRunnerBuildO
     "xcodebuild", "build-for-testing",
     "-project", projectPath,
     "-scheme", "InterceptorRunner",
-    "-destination", `id=${udid}`,
-    "-allowProvisioningUpdates",
-    `DEVELOPMENT_TEAM=${selected.teamId}`,
-    `PRODUCT_BUNDLE_IDENTIFIER=${productBundleId}`,
+    "-destination", opts.simulator ? `platform=iOS Simulator,id=${udid}` : `id=${udid}`,
+    ...signing,
     "-derivedDataPath", derived,
   ], { timeoutMs: opts.timeoutMs ?? 10 * 60_000 })
   if (!r.ok) {
@@ -539,9 +579,15 @@ export async function buildRunnerWithXcode(udid: string, opts: XcodeRunnerBuildO
   }
 
   const products = join(derived, "Build", "Products")
+  if (opts.simulator) {
+    const staged = stageSimulatorRunner(udid, products)
+    if (!staged) throw new Error("xcodebuild did not produce an iOS Simulator runner and launch descriptor")
+    return { ...staged, kind: "simulator" }
+  }
   const app = findRunnerApp(products)
   const xctestrun = findXctestrun(products)
   if (!app || !xctestrun) throw new Error("xcodebuild succeeded but did not produce InterceptorRunner-Runner.app and .xctestrun")
+  if (basename(dirname(app)) === "Debug-iphonesimulator") throw new Error("Xcode produced simulator products for a device setup")
   if (app.includes("Debug-iphoneos")) useDeviceXCTest(app)
 
   try {
@@ -562,7 +608,7 @@ export async function buildRunnerWithXcode(udid: string, opts: XcodeRunnerBuildO
 
   const identity = inspectRunnerIdentity(stagedApp, {
     expectedBundleId,
-    expectedTeamId: selected.teamId,
+    expectedTeamId: teamId,
     udid,
   })
   const expiresAt = identity.expiresAt
