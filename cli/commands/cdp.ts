@@ -183,7 +183,8 @@ async function runCdp(sub: string, args: string[], contextId: string | undefined
       return
     }
     default:
-      console.log(CDP_HELP)
+      console.error(`error: unknown cdp verb '${sub}'. Use connect, targets, attach, detach, status, raw, discover, launch or app.`)
+      process.exit(1)
   }
 }
 
@@ -244,7 +245,8 @@ async function runApp(sub: string, args: string[], contextId: string | undefined
       return
     }
     default:
-      console.log(APP_HELP)
+      console.error(`error: unknown cdp app verb '${sub}'. Use attach, detach, status or discover.`)
+      process.exit(1)
   }
 }
 

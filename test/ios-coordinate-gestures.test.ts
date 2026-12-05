@@ -118,6 +118,20 @@ describe("ios gesture argument parsing", () => {
     expect(buildIosScrollAction(["ios", "scroll", "--dir", "left"])).toMatchObject({ ref: undefined, x: undefined, y: undefined })
   })
 
+  test.each(["up", "down", "left", "right"])("scroll %s is a direction, including after a flag operand", dir => {
+    const action = buildIosScrollAction(["ios", "scroll", "--dir", dir])
+    expect(buildIosScrollAction(["ios", "scroll", "--on", "phone", dir.toUpperCase()])).toEqual(action)
+    expect(buildIosScrollAction(["ios", "scroll", dir, "--dir", dir])).toEqual(action)
+    expect(buildIosScrollAction(["ios", "scroll", "--dir", dir, "e3"])).toMatchObject({ dir, ref: "e3" })
+  })
+
+  test.each(["sideways", "--dir back", "left --dir right", "--dir", "e1 left"])("rejects invalid scroll arguments: %s", input => {
+    const result = exits(() => buildIosScrollAction(["ios", "scroll", ...input.split(" ")]))
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain("up|down|left|right")
+    expect(result.stderr).toContain("ref")
+  })
+
   test("scroll with one of --x/--y exits 1", () => {
     for (const args of [["--x", "200"], ["--y", "500"], ["--x", "200", "--y"]]) {
       const { code, stderr } = exits(() => buildIosScrollAction(["ios", "scroll", ...args, "--dir", "down"]))

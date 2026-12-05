@@ -35,7 +35,7 @@ paired and the runner is installed (`interceptor ios devices` lists it).
    - Enter text: `interceptor ios type <ref> "text" --on phone` — this focuses the
      field then types, which survives handle staleness. Append with
      `interceptor ios keys " more" --on phone`.
-   - Scroll: `interceptor ios scroll --dir down --on phone`.
+   - Scroll: `interceptor ios scroll down --on phone`.
 
 6. **Verify.** Re-read with `interceptor ios tree` (refs change after navigation) or
    `interceptor ios screenshot --on phone` and inspect the image. Never assume an

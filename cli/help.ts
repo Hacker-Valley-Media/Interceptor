@@ -3,7 +3,7 @@
 // runs `interceptor <cmd> --help` mid-task — often without the skill reference
 // loaded — so this block carries everything needed to form a correct invocation
 // in one shot (flags, accepted inputs, response shape, an example).
-import { COMMAND_SPECS } from "./manifest"
+import { COMMAND_SPECS, visibleCommands, type ListingSurfaces } from "./manifest"
 import { filterDesktopHelp, hostDesktopOs } from "../shared/desktop-support"
 
 const COMMAND_HELP: Record<string, string> = {
@@ -85,7 +85,9 @@ export function helpForCommand(cmd: string, sub?: string): string | null {
       "Open returns files/count/partial/scope and coverage counts (default 100), with a five-second deadline. Accessible current-user paths only; Windows/Linux also require the current graphical login. Coverage is partial.",
       "Unsupported filters, extra selectors, unknown flags and malformed integers refuse before native calls. Read-only recent/open and mutating watch/unwatch retain the same MCP policy.",
     ].join("\n")
-    const page = ["interceptor desktop status|capabilities|providers", "Available operations depend on the installed native provider and target. Inspect capabilities before acting.", helpForCommand("macos", sub)?.replaceAll("interceptor macos", "interceptor desktop") ?? ""].join("\n")
+    const native = helpForCommand("macos", sub)
+    if (sub && !native) return null
+    const page = ["interceptor desktop status|capabilities|providers", "Available operations depend on the installed native provider and target. Inspect capabilities before acting.", native?.replaceAll("interceptor macos", "interceptor desktop") ?? ""].join("\n")
     // Windows and Linux leave out the commands their provider does not have (shared/desktop-support.json).
     const os = hostDesktopOs()
     return os ? filterDesktopHelp(page, os) : page
@@ -157,16 +159,12 @@ export function helpForCommand(cmd: string, sub?: string): string | null {
 // Tier 1: `interceptor help <cmd>` / `interceptor <cmd> --help` (helpForCommand).
 // Tier 2 (`help --all`): the exhaustive per-flag dump, filtered to installed surfaces.
 
-const MAP_HEADER = `interceptor — drive a real browser, macOS, and iPhone from one CLI (built for AI agents)
-
-You operate a signed-in browser session — and, on the full install, native macOS
-apps and a physical iPhone — by reading accessibility trees + text and acting on
-element refs (not blind pixel taps). Everything below works now; no skill pack
-needed. Go deeper on any verb:
-  interceptor help <command>     One command's full contract: flags, inputs, what it returns
-  interceptor manifest           Machine-readable JSON — every verb + its exact return shape
-  interceptor help --all         Exhaustive per-flag reference for every installed surface
-  interceptor skills adopt       Install the deep skill-pack playbooks into your AI runtime`
+const MAP_HEADER = `interceptor: ${process.platform === "darwin" ? "drive a real browser, macOS, and iPhone" : "drive a real browser and supported desktop apps"}
+  All installed commands are listed below. Read trees and text, then act on element refs.
+  interceptor help <command>     Usage, flags and results
+  interceptor help --all         Full command reference
+  interceptor manifest           Machine-readable command list (JSON)
+  interceptor skills adopt       Install playbooks for your AI runtime`
 
 const MAP_BROWSER = `BROWSER — a signed-in Chrome/Brave profile, background tabs by default:
   Compound   open <url> · read [ref] · act <ref> ["text"] · inspect     one-call open / read / act / debug
@@ -202,20 +200,21 @@ const MAP_IOS = `iOS — automate a physical iPhone over WiFi (on-device XCUITes
   Input      ios click · type · keys · scroll · drag · press · gesture   trusted XCUITest input (gesture = multi-touch)
   Apps       ios screenshot · stream · frame · apps · app launch|activate|terminate · devices · name
   Setup      ios install | login | setup     one-time: put the InterceptorRunner on the phone
-  Connection model (read this before you panic about 'connected: false'):
-    • Phone must be owned, unlocked, in Developer Mode, and WiFi-paired to this Mac.
-    • 'ios devices' showing "connected: false" means the runner is not dialed in right now
-      — run a drive verb (e.g. 'ios tree --on <name>') and it auto-connects; 'ios unlock' needs it
-      already connected. Not "broken".
-    • Keep the phone unlocked and awake while driving — auto-lock drops the runner.
-    • 'interceptor help ios' / 'ios help' has the full setup + troubleshooting flow.`
+  Use an owned, unlocked Developer Mode phone paired to this Mac over WiFi.
+  'ios devices' showing "connected: false" means the runner has not dialed in, not that it is broken.
+  'ios tree --on <name>' auto-connects. 'ios unlock' needs a connected runner. Keep the phone awake:
+  auto-lock drops the runner. See 'interceptor help ios' / 'ios help' for setup and troubleshooting.`
+
+const MAP_DESKTOP = `NATIVE: desktop apps through the installed provider
+  interceptor desktop capabilities    Check available operations and permissions first
+  interceptor help desktop            App windows, accessibility trees, input, capture and files`
 
 const MAP_UPGRADE = `macOS + iPhone control are NOT enabled on this browser-only install:
   interceptor upgrade --full     Add native macOS + iPhone control (macOS host only)`
 
 const MAP_FOOTER = `LOCAL (no browser needed):
   status · init · daemon stop · skills (adopt packs into Claude Code / Codex / ~/.agents) · manifest · research · upgrade · help
-  update: check Interceptor releases; a newer release opens the update window; 'update status' shows retained state and schedule
+  update: Full checks for releases and opens the update window; 'update status' shows state and schedule
 
 GLOBAL FLAGS (any command, any position — flag order never changes meaning):
   --json  --context <id>  --tab <id>  --group <label>  --frame <id>  --all-surfaces
@@ -228,12 +227,15 @@ GLOBAL FLAGS (any command, any position — flag order never changes meaning):
 Docs & issues: https://github.com/Hacker-Valley-Media/Interceptor`
 
 /** Tier-0 capability map, gated to the surfaces this install actually has. */
-export function shortHelp(surfaces: { macos: boolean; ios: boolean }): string {
+export function shortHelp(surfaces: ListingSurfaces): string {
+  const commands = visibleCommands(surfaces)
+  const names = commands.map(c => c.name)
   const parts = [MAP_HEADER, MAP_BROWSER]
-  if (surfaces.macos) parts.push(MAP_MACOS)
-  if (surfaces.ios) parts.push(MAP_IOS)
-  if (!surfaces.macos && !surfaces.ios) parts.push(MAP_UPGRADE)
-  parts.push(MAP_FOOTER)
+  if (names.includes("macos")) parts.push(MAP_MACOS)
+  if (names.includes("ios")) parts.push(MAP_IOS)
+  if (names.includes("desktop") && process.platform !== "darwin") parts.push(MAP_DESKTOP)
+  if (!names.includes("desktop")) parts.push(process.platform === "darwin" ? MAP_UPGRADE : "Install the Full package for native desktop control.")
+  parts.push(MAP_FOOTER, "Commands: " + names.sort().join(" "))
   return parts.join("\n\n")
 }
 
@@ -326,7 +328,16 @@ State:
 
 Page meta and data (one call each):
   interceptor info                           Page URL, title, viewport, readyState
-  interceptor page_info                      Same as info
+  interceptor page_info                      Page metadata (info is an alias)
+  interceptor upload e<ref> <path> [--dropzone] [--picker]   Attach a local file (up to 100 MB)
+  interceptor click-at <x,y>                 Click viewport coordinates
+  interceptor count <css-selector>           Count matching elements
+  interceptor delegate log [--since <ms>] [--follow]   Read delegation events
+  interceptor idle state [--interval <sec>]  Query idle state
+  interceptor keepawake on|off [--display]   Set the wake lock
+  interceptor storage [key] | storage set <key> <value> | storage delete <key> [--session]   Read or change browser storage
+  interceptor update [status|check]          Check for updates or inspect update status
+  interceptor upgrade --full                 Show or run the host's Full installation path
   interceptor meta                           <meta> tags of the current page
   interceptor capabilities                   What this extension can do here: userScripts (eval --main), debugger, OS input layer
   interceptor modals                         Open dialogs / modals on the page
@@ -890,7 +901,11 @@ macOS Bridge (full install only):
   Notifications (UN extension to existing notifications domain):
   interceptor macos notifications status|request|settings|post|schedule-after|schedule-at|schedule-cron|cancel|cancel-all|pending|delivered|dismiss|dismiss-all
   interceptor macos notifications post --title "..." --body "..." [--sound default] [--badge N] [--category <id>]
-  interceptor macos notifications categories list|register|clear`
+  interceptor macos notifications categories list|register|clear
+  interceptor macos health                   Inspect device health
+  interceptor macos sensitive check|monitor   Check content sensitivity
+  interceptor macos tcc status               Inspect privacy permission status
+  interceptor macos update [status|check]     Inspect or check for updates`
 
 const HELP_IOS = `  iOS — automate your iPhone (Xcode-signed device runner):
   interceptor ios setup [<device>]           Build, sign, install, and launch (Xcode account required)
@@ -898,7 +913,8 @@ const HELP_IOS = `  iOS — automate your iPhone (Xcode-signed device runner):
   interceptor ios devices                     Phones with the agent (+ names)
   interceptor ios name <device> <alias>       Rename a phone (then use --on <alias>)
   interceptor ios tree|find|inspect [--on <name>]                   On-screen elements (auto-connects)
-  interceptor ios click|type|keys|scroll|drag|press [--on <name>]   Trusted XCUITest input
+  interceptor ios scroll [up|down|left|right] [--x N --y N] | ios scroll [<ref>] [--dir up|down|left|right]
+  interceptor ios click|type|keys|drag|press [--on <name>]   Trusted XCUITest input
   interceptor ios gesture <finger> [<finger>...] [--hold ms]        Multi-touch: x,y[@ms][>x,y@ms...] per finger
   interceptor ios stream start|stop|status [--fps N] [--out <path>] Continuous JPEG frames from the phone
   interceptor ios frame [--out <path>]                              Save the newest streamed frame
@@ -913,7 +929,7 @@ const HELP_IOS = `  iOS — automate your iPhone (Xcode-signed device runner):
   interceptor ios voiceover status|enable|disable|next|previous|in|out|speech  iOS 27+ only
   interceptor ios apps [--on <name>]                                Installed apps
   interceptor ios app launch|activate|terminate <bundle-id> [--on <name>]   App lifecycle
-  interceptor ios status                                            Live device contexts and the runner's dial-back address (dialBack, dialBackVia, dialBackReachable)
+  interceptor ios status                                            Live device contexts and the runner's dial-back address (dialBack, dialBackVia). dialBackReachable checks whether this Mac's own listener answers.
   interceptor ios discover                                          Phones this Mac can see
   interceptor ios refresh [<device>] [--team <id>]                  Re-sign the runner now (also automatic before expiry)
   interceptor ios login|logout                                      login is unavailable (use setup); logout removes legacy stored Apple-ID data
@@ -925,19 +941,34 @@ const HELP_IOS = `  iOS — automate your iPhone (Xcode-signed device runner):
   interceptor ios location set <lat> <lon> | location clear         Simulate or clear GPS
   interceptor ios shot|screen [<out.png>] | [--out <dir>] [--seconds N] [--fps F]   One screenshot, or live frames from the runner
   interceptor ios backup|axtree [--on <name>]                       mobilebackup2 handshake info, or the runner-free accessibility probe
-  Run 'interceptor ios help' for the full iOS surface.`
+  interceptor ios diag [battery|gestalt|ioreg|all] [--key <k>]  Device diagnostics
+  interceptor ios logs [--filter <re>] [--follow]  Device log stream
+  interceptor ios fs ls|pull|push ...         Device file operations
+  interceptor ios crash list|pull ...         Inspect crash reports
+  interceptor ios profiles                   Installed provisioning profiles
+  interceptor ios notify observe|post <name>  Device notification service
+  interceptor ios springboard icons|wallpaper Inspect the home screen
+  interceptor ios ps                         Process list (alias of proc)
+  interceptor ios enable [<device>]           Connect a device runner
+  interceptor ios disable [<device>]          Disconnect a device runner
+  interceptor ios fgdebug                    Foreground application diagnostics
+  interceptor ios tunnel                     Device tunnel diagnostics
+  interceptor ios help                       Device setup and driving playbook`
 
 // Back-compat: the complete dump (all surfaces), used by helpForCommand's
 // line-grep and by `help --all` on full installs.
 export const HELP = [HELP_BROWSER, HELP_MACOS, HELP_IOS].join("\n\n")
 
 /** Tier-2 help filtered to the surfaces present on this install. */
-export function fullHelp(surfaces: { macos: boolean; ios: boolean }): string {
+export function fullHelp(surfaces: ListingSurfaces): string {
+  const mac = process.platform === "darwin"
+  const commands = visibleCommands(surfaces)
   const parts = [HELP_BROWSER]
-  if (surfaces.macos) parts.push(HELP_MACOS)
-  if (surfaces.ios) parts.push(HELP_IOS)
-  if (!surfaces.macos || !surfaces.ios) {
-    parts.push("macos/ios: not available in this install — 'interceptor upgrade --full' adds computer-use mode (macOS only).")
-  }
+  if (mac && surfaces.macos) parts.push(HELP_MACOS)
+  if (mac && surfaces.ios) parts.push(HELP_IOS)
+  if (!mac && commands.some(c => c.name === "desktop")) parts.push(helpForCommand("desktop")!)
+  if (!commands.some(c => c.name === "desktop")) parts.push(mac ? MAP_UPGRADE : "Install the Full package for native desktop control.")
+  const curated = new Set([...parts.join("\n").matchAll(/^\s*interceptor ([\w-]+)/gm)].map(m => m[1]))
+  parts.push(commands.filter(c => !curated.has(c.name)).map(c => `  ${c.usage}  ${c.summary}`).join("\n"))
   return parts.join("\n\n")
 }

@@ -1,6 +1,6 @@
 [package]
 name = "interceptor-desktop"
-version = "2.1.17"
+version = "2.1.18"
 edition = "2024"
 license = "Elastic-2.0"
 default-run = "interceptor-desktop"
@@ -31,7 +31,7 @@ rquickjs = { version = "=0.14.0", default-features = false, features = ["std"] }
 pdfium-render = { version = "=0.9.4", default-features = false, features = ["pdfium_7881", "thread_safe", "image_025"] }
 image = { version = "=0.25.9", default-features = false, features = ["png", "jpeg", "webp"] }
 reqwest = { version = "=0.12.28", default-features = false, features = ["blocking", "rustls-tls", "cookies", "gzip", "brotli", "deflate"] }
-url = "=2.5.8"
+url = "=2.5.9"
 # Ed25519 for the signed update feed (update.rs); already in the tree through rustls.
 ring = "=0.17.14"
 regex = "=1.13.1"

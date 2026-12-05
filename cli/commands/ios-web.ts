@@ -232,7 +232,8 @@ export async function runIosWebCommand(
     }
 
     default:
-      console.log(WEB_HELP)
+      console.error(`error: unknown ios web verb '${sub}'. Use targets, attach, detach, status, explain, read, text, find, inspect, eval, call, click, type, keys, scroll, calibrate, console, network, screenshot or help.`)
+      process.exit(1)
   }
 }
 

@@ -298,6 +298,10 @@ export async function parseMetaCommand(filtered: string[], jsonMode = false, con
         return { type: "session_restore", sessionId, ...(filtered.includes("--activate") ? { active: true } : {}) }
       } else {
         const max = filtered.slice(1).find(a => !a.startsWith("-"))
+        if (max && (!/^\d+$/.test(max) || !Number.isSafeInteger(Number(max)))) {
+          console.error(`error: invalid sessions count '${max}'. Use sessions [count] or sessions restore <id>.`)
+          process.exit(1)
+        }
         return { type: "session_list", maxResults: max ? parseInt(max) : 10 }
       }
 

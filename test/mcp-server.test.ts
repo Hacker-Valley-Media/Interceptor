@@ -8,6 +8,37 @@ import { buildServer } from "../cli/mcp/server"
 import { withGlobalFlags } from "../cli/mcp/adapter"
 
 describe("buildServer", () => {
+  test("new manifest entries do not expand typed menus or browser steps", async () => {
+    const expectedBrowser = "open read act inspect text html tree find websearch state diff table links images forms query exists count attr style click type select keys scroll hover drag upload keepawake idle delegate click-at navigate wait verify wait-stable tabs tab network headers screenshot eval save cookies storage override monitor scene".split(" ")
+    const expectedLocal = "status manifest diagnose init skills research upgrade extensions contexts capabilities".split(" ")
+    const extra = { ...COMMAND_SPECS[0], name: "fixture-new-verb" }
+    COMMAND_SPECS.push(extra)
+    try {
+      const isolated = "../cli/mcp/server.ts?menu-fixture"
+      const { buildServer: fresh } = await import(isolated) as typeof import("../cli/mcp/server")
+      for (const [platform, count] of [["darwin", 7], ["linux", 5], ["win32", 5]] as const) {
+        const server = fresh(platform)
+        const client = new Client({ name: "menu-fixture", version: "1" })
+        const [a, b] = InMemoryTransport.createLinkedPair()
+        try {
+          await server.connect(a)
+          await client.connect(b)
+          const { tools } = await client.listTools()
+          expect(tools.length).toBe(count)
+          const props = (name: string) => tools.find(t => t.name === name)!.inputSchema.properties as Record<string, any>
+          expect(props("interceptor_browser").verb.enum).toEqual(expectedBrowser)
+          expect(props("interceptor_browser").steps.items.properties.verb.enum).toEqual(expectedBrowser)
+          expect(props("interceptor_local").verb.enum).toEqual(expectedLocal)
+        } finally {
+          await client.close()
+          await server.close()
+        }
+      }
+    } finally {
+      COMMAND_SPECS.splice(COMMAND_SPECS.indexOf(extra), 1)
+    }
+  })
+
   test("local installations require operator allowance and explicit confirmation", async () => {
     const previousAllow = process.env.INTERCEPTOR_MCP_ALLOW
     const spawn = spyOn(Bun, "spawn").mockImplementation(() => ({

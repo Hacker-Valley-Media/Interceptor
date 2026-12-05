@@ -8,18 +8,77 @@ import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { helpForCommand } from "../cli/help"
 
+import { COMMAND_SPECS } from "../cli/manifest"
+
 const INDEX = readFileSync(resolve(import.meta.dir, "../cli/index.ts"), "utf-8")
 
-function commandSetNames(): string[] {
-  const names = new Set<string>()
-  for (const m of INDEX.matchAll(/^const [A-Z_]+_CMDS = new Set\(\[([^\]]+)\]\)/gm)) {
-    for (const n of m[1].matchAll(/"([^"]+)"/g)) names.add(n[1])
-  }
-  return [...names]
+function dispatchNames(source: string): string[] {
+  const groups = new Map([...source.matchAll(/^const (\w+_CMDS) = new Set\(\[([^\]]+)\]\)/gm)].map(m => [m[1], [...m[2].matchAll(/"([^"]+)"/g)].map(n => n[1])]))
+  const entries = source.match(/const ALL_KNOWN_CMDS = new Set<string>\(\[([^\]]+)\]/)![1]
+  return entries.split(",").map(s => s.trim()).filter(Boolean).flatMap(s => {
+    if (s.startsWith('"')) return JSON.parse(s) as string
+    const group = groups.get(s.slice(3))
+    if (!group) throw new Error("Unrecognized dispatcher entry " + s)
+    return group
+  }).sort()
+}
+
+test("registry equals the dispatcher including aliases and literal entries", () => {
+  const registry = COMMAND_SPECS.flatMap(c => [c.name, ...(c.aliases ?? []).map(a => a.name)]).sort()
+  expect(dispatchNames(INDEX)).toEqual(registry)
+  const synthetic = INDEX.replace('const ALL_KNOWN_CMDS = new Set<string>([', 'const ALL_KNOWN_CMDS = new Set<string>(["synthetic-fixture",')
+  expect(dispatchNames(synthetic).filter(n => !registry.includes(n))).toEqual(["synthetic-fixture"])
+  expect(helpForCommand("synthetic-fixture")).toBeNull()
+})
+
+for (const platform of ["darwin", "win32", "linux"] as const) {
+  test.each([true, false])(`${platform} full=%s lists precisely the supported commands`, async full => {
+    const expected = dispatchNames(INDEX).filter(n => {
+      if (n === "desktop") return full
+      if (n === "ios" || n === "macos") return platform === "darwin" && full
+      return true
+    })
+    const fixture = { macos: platform === "darwin" && full, ios: platform === "darwin" && full, desktop: full }
+    const script = `
+      Object.defineProperty(process, "platform", { value: ${JSON.stringify(platform)} })
+      const { shortHelp, fullHelp, HELP } = await import("./cli/help")
+      const { runManifestCommand } = await import("./cli/manifest")
+      const { mock } = await import("bun:test")
+      const mode = ${JSON.stringify(fixture)}
+      mock.module("./cli/lib/surfaces", () => ({ detectSurfaces: () => mode }))
+      const log = console.log
+      let manifest
+      console.log = json => { manifest = JSON.parse(json) }
+      runManifestCommand([])
+      log(JSON.stringify({ short: shortHelp(mode), full: fullHelp(mode), browser: HELP.split("macOS App Internals:")[0], commands: manifest.commands }))
+    `
+    const proc = Bun.spawnSync([process.execPath, "-e", script])
+    expect(proc.exitCode, proc.stderr.toString()).toBe(0)
+    const listing = JSON.parse(proc.stdout.toString())
+    expect(listing.commands.map((c: {name: string}) => c.name).sort()).toEqual(expected)
+    expect(listing.short.match(/^Commands: (.+)$/m)?.[1].split(" ").sort()).toEqual(expected)
+    const rows = [...listing.full.matchAll(/^\s*interceptor ([a-z][\w-]*)(?=\s|$)/gm)].map(m => m[1])
+    expect([...new Set(rows)].sort()).toEqual(expected)
+    expect(listing.short.length).toBeLessThan(6000)
+    expect(listing.short.includes("NATIVE:")).toBe(platform !== "darwin" && full)
+    expect(listing.full.includes("interceptor desktop status|capabilities|providers")).toBe(platform !== "darwin" && full)
+    if (platform !== "darwin" || !full) {
+      expect(listing.full).not.toMatch(/^\s*interceptor (macos|ios)\b/m)
+      expect(listing.short).not.toMatch(/^(?:MACOS|iOS) —/m)
+    }
+    expect(listing.full.includes("interceptor verify --app")).toBe(platform === "darwin")
+    for (const usage of ["scene click <id> [--trusted]", "act <ref> --trusted", "diagnose extension --fix"]) {
+      expect(listing.full).toContain("interceptor " + usage)
+    }
+    const invocations = (text: string) => text.split("\n").filter(line => line.startsWith("  interceptor ")).map(line => line.trim().split(/\s{2,}/)[0])
+    const listed = new Set(invocations(listing.full))
+    for (const usage of invocations(listing.browser)) expect(listed.has(usage), usage).toBe(true)
+    if (platform === "darwin" && full) expect(listing.short).toContain('"connected: false"')
+  })
 }
 
 describe("help coverage", () => {
-  const names = commandSetNames()
+  const names = dispatchNames(INDEX)
 
   test("the command sets were found", () => {
     expect(names.length).toBeGreaterThan(60)

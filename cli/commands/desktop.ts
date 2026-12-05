@@ -1,10 +1,14 @@
-import { runMacosCommand } from "./macos"
+import { parseMacosCommand, runMacosCommand } from "./macos"
 import { sendCommand } from "../transport"
 import type { DesktopResult, DesktopHello } from "../../shared/desktop-contract"
 import { BunSecretsVault } from "../../daemon/secrets"
 import { existsSync } from "node:fs"
 
 export async function runDesktopCommand(args: string[], opts: { jsonMode?: boolean; useWs?: boolean; globalTabId?: number; contextId?: string }): Promise<void> {
+  if (!args[1]) {
+    parseMacosCommand(args, undefined, true)
+    return
+  }
   if (args[1] === "cdp") {
     await runMacosCommand(["macos", ...args.slice(1)], { ...opts, desktop: true })
     return

@@ -434,11 +434,9 @@ export function formatAppRows(rows: { pid?: unknown; name?: unknown; bundleId?: 
 export function parseMacosCommand(filtered: string[], extensionPrefixes?: Set<string>, desktop = false, stdinText?: string): Action | null {
   const sub = filtered[1]
   if (!sub) {
-    console.error("error: interceptor macos requires a subcommand. Examples:")
-    console.error("  interceptor macos tree")
-    console.error("  interceptor macos apps")
-    console.error("  interceptor macos click e5")
-    console.error("  interceptor macos trust")
+    const surface = desktop ? "desktop" : "macos"
+    console.error(`error: interceptor ${surface} requires a subcommand. Examples:`)
+    for (const example of ["tree", "apps", "click e5", "trust"]) console.error(`  interceptor ${surface} ${example}`)
     process.exit(1)
   }
 

@@ -21,8 +21,16 @@ import { desktopFamilyUnavailable, hostDesktopOs } from "../../shared/desktop-su
 const CALL_TIMEOUT_MS = 660_000 // backstop above the CLI's own 600s ios_setup ceiling
 
 // ── Verb menus ────────────────────────────────────────────────────────────────
-// browser + local come from the authoritative manifest (auto-tracks the binary).
-const BROWSER_VERBS = COMMAND_SPECS.filter(c => c.surface === "browser").map(c => ({ v: c.name, s: c.summary }))
+// Listing a CLI command in the manifest must never grant MCP access to it.
+const browserMenu = new Set([
+  "open", "read", "act", "inspect", "text", "html", "tree", "find",
+  "websearch", "state", "diff", "table", "links", "images", "forms", "query",
+  "exists", "count", "attr", "style", "click", "type", "select", "keys",
+  "scroll", "hover", "drag", "upload", "keepawake", "idle", "delegate", "click-at",
+  "navigate", "wait", "verify", "wait-stable", "tabs", "tab", "network", "headers",
+  "screenshot", "eval", "save", "cookies", "storage", "override", "monitor", "scene",
+])
+const BROWSER_VERBS = COMMAND_SPECS.filter(c => browserMenu.has(c.name)).map(c => ({ v: c.name, s: c.summary }))
 const LOCAL_VERBS: { v: string; s: string }[] = [
   { v: "status", s: "daemon/bridge/extension health" },
   { v: "manifest", s: "machine-readable capability manifest" },
@@ -327,7 +335,7 @@ export function buildServer(platform: string = process.platform): McpServer {
     if (args[0] === "macos") { surface = "macos"; verb = args[1] || ""; rest = args.slice(2) }
     else if (args[0] === "desktop") { surface = "desktop"; verb = args[1] || ""; rest = args.slice(2) }
     else if (args[0] === "ios") { surface = "ios"; verb = args[1] || ""; rest = args.slice(2) }
-    else if (LOCAL_VERBS.some(item => item.v === verb) || COMMAND_SPECS.some(item => item.name === verb && item.surface === "local")) surface = "local"
+    else if (LOCAL_VERBS.some(item => item.v === verb) || ["run", "update", "daemon"].includes(verb)) surface = "local"
     return runVerb(surface, verb, rest, session, { group: gid(), confirm: a.confirm }, a.args)
   })
 

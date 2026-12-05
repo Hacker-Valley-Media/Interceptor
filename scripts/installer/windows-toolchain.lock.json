@@ -9,18 +9,18 @@
   },
   "bun": {
     "versionFile": ".bun-version",
-    "version": "1.4.4"
+    "version": "1.4.5"
   },
   "bunCompileTargets": [
     {
-      "seedFile": "bun-windows-x64-baseline-v1.4.4",
-      "url": "https://registry.npmjs.org/@oven/bun-windows-x64-baseline/-/bun-windows-x64-baseline-1.4.4.tgz",
-      "sha256": "ad1576a7c9a524b1dc377608c0bc16529c3f121f59c21aba981c019a528ff4fc"
+      "seedFile": "bun-windows-x64-baseline-v1.4.5",
+      "url": "https://registry.npmjs.org/@oven/bun-windows-x64-baseline/-/bun-windows-x64-baseline-1.4.5.tgz",
+      "sha256": "a1ff85b3016f55d7bf28cc12284fc7d445f3e2601211a898d7c6b33e07b2e0e8"
     },
     {
-      "seedFile": "bun-windows-aarch64-v1.4.4",
-      "url": "https://registry.npmjs.org/@oven/bun-windows-aarch64/-/bun-windows-aarch64-1.4.4.tgz",
-      "sha256": "8cb207c5a3ed94289f46edcb36e640ed174d2117d14855dd9c4f45a4c4475677"
+      "seedFile": "bun-windows-aarch64-v1.4.5",
+      "url": "https://registry.npmjs.org/@oven/bun-windows-aarch64/-/bun-windows-aarch64-1.4.5.tgz",
+      "sha256": "716455e0c0b14f499f32a433175a8e0cc931312d51033621f60ed95e0ade3d6b"
     }
   ],
   "innoSetup": {

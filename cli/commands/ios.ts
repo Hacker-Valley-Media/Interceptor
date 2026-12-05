@@ -93,12 +93,26 @@ export function iosKeysText(text: string): string {
 }
 
 export function buildIosScrollAction(args: string[]): Action {
-  const ref = args[2] && !args[2].startsWith("--") ? args[2] : undefined
+  const tokens = positionalsExcept(args, 2, ["--dir", "--on", "--context", "--x", "--y"])
+  const [origin] = tokens
+  const ref = origin && /^e\d+$/.test(origin) ? origin : undefined
+  const direction = /^(up|down|left|right)$/i
+  const positionalDir = origin && direction.test(origin) ? origin.toLowerCase() : undefined
+  const flaggedDir = flagValue(args, "--dir")?.toLowerCase()
+  let error: string | undefined
+  if (tokens.length > 1) error = "expected one positional direction or ref, received " + tokens.join(" ")
+  else if (origin && !ref && !positionalDir) error = `'${origin}' is neither a direction nor an element ref (eN)`
+  else if (args.includes("--dir") && !direction.test(flaggedDir ?? "")) error = `--dir requires a direction, received '${flagValue(args, "--dir") ?? ""}'`
+  else if (positionalDir && flaggedDir && positionalDir !== flaggedDir) error = `direction given twice: '${origin}' and --dir ${flaggedDir}`
+  if (error) {
+    console.error(`error: ios scroll: ${error}. Use ios scroll <up|down|left|right> or ios scroll <eN ref> --dir <up|down|left|right>.`)
+    process.exit(1)
+  }
   const x = numFlag(args, "--x"), y = numFlag(args, "--y")
   if ((args.includes("--x") || args.includes("--y")) && (x === undefined || y === undefined)) {
     console.error("error: ios scroll needs both --x <n> and --y <n>"); process.exit(1)
   }
-  return { type: "ios_scroll", ref, x, y, dir: flagValue(args, "--dir") ?? "down" }
+  return { type: "ios_scroll", ref, x, y, dir: positionalDir ?? flaggedDir ?? "down" }
 }
 
 /** `ios click [<ref> | --x N --y N]`: a ref, or a screen point with fractions kept. */
@@ -253,7 +267,10 @@ Setup:
   logout                                     remove legacy stored Apple-ID data
   install [<device>]                         reinstall a runner previously signed by setup
   devices                                    phones with the agent (+ names)
+  status                                     device contexts; dialBackReachable checks this Mac's own listener
   name <device> <alias>                      rename a phone (use it with --on <alias>)
+
+For the complete verb list, run 'interceptor help ios'.
 
 Drive a phone (add --on <name>, or it uses your only phone):
   capabilities                              runtime OS, native operations, and guarded private APIs
@@ -276,7 +293,7 @@ Drive a phone (add --on <name>, or it uses your only phone):
   type    <ref> "text" | --secret <name>     focus + type (a vault secret by name never shows the value)
   keys    "text"|Enter|Tab | --secret <name>  type into the focused field; Enter/Return/Tab press that key
   unlock  --secret <name> | --probe          lock screen: wake, swipe up, type the passcode (runner must be resident)
-  scroll  [<ref> | --x N --y N] [--dir up|down|left|right]
+  scroll  [up|down|left|right] [--x N --y N] | scroll [<ref>] [--dir up|down|left|right]
                                              swipe from a ref, a point, or (bare) the screen center; --dir defaults to down
   drag    <from> <to> [--duration s]         each end is a ref or x,y (120,330); the same point twice is a long press
   press   home|lock|volume-up|volume-down|action|camera    hardware button (checks device support)
@@ -658,6 +675,8 @@ export async function runIosCommand(
     }
 
     default:
-      console.log(FULL_HELP)
+      const hint = sub === "launch" ? " Did you mean 'interceptor ios app launch <bundleId>'?" : ""
+      console.error(`error: unknown ios verb '${sub}'. Run 'interceptor help ios' for the verb list.${hint}`)
+      process.exit(1)
   }
 }

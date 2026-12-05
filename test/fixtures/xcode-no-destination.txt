@@ -1,0 +1,54 @@
+xcodebuild: Writing error result bundle to Fixture.xcresult
+xcodebuild: error: Unable to find a device matching the provided destination specifier:
+		{ id:FIXTURE }
+
+	The requested device could not be found because no available devices matched the request.
+
+	Destinations compatible with the "InterceptorRunner" scheme:
+		{ platform:macOS, arch:arm64e, id:FIXTURE, name:Fixture}
+		{ platform:macOS, arch:arm64, id:FIXTURE, name:Fixture}
+		{ platform:macOS, arch:x86_64, id:FIXTURE, name:Fixture}
+		{ platform:macOS, arch:arm64e, variant:Mac Catalyst, id:FIXTURE, name:Fixture}
+		{ platform:macOS, arch:arm64, variant:Mac Catalyst, id:FIXTURE, name:Fixture}
+		{ platform:macOS, arch:x86_64, variant:Mac Catalyst, id:FIXTURE, name:Fixture}
+		{ platform:macOS, arch:arm64e, variant:DriverKit, id:FIXTURE, name:Fixture}
+		{ platform:macOS, arch:arm64, variant:DriverKit, id:FIXTURE, name:Fixture}
+		{ platform:macOS, arch:arm64e, variant:Designed for [iPad,iPhone], id:FIXTURE, name:Fixture}
+		{ platform:macOS, arch:arm64, variant:Designed for [iPad,iPhone], id:FIXTURE, name:Fixture}
+		{ platform:watchOS, arch:arm64_32, id:FIXTURE, name:Fixture}
+		{ platform:DriverKit, name:Fixture}
+		{ platform:iOS, id:FIXTURE, name:Fixture}
+		{ platform:iOS Simulator, id:FIXTURE, name:Fixture}
+		{ platform:macOS, name:Fixture}
+		{ platform:macOS, variant:Mac Catalyst, name:Fixture}
+		{ platform:tvOS, id:FIXTURE, name:Fixture}
+		{ platform:tvOS Simulator, id:FIXTURE, name:Fixture}
+		{ platform:visionOS, id:FIXTURE, name:Fixture}
+		{ platform:visionOS Simulator, id:FIXTURE, name:Fixture}
+		{ platform:watchOS, id:FIXTURE, name:Fixture}
+		{ platform:watchOS Simulator, id:FIXTURE, name:Fixture}
+		{ platform:iOS Simulator, arch:arm64, id:FIXTURE, OS:27.0, name:Fixture}
+		{ platform:iOS Simulator, arch:arm64, id:FIXTURE, OS:27.0, name:Fixture}
+		{ platform:iOS Simulator, arch:arm64, id:FIXTURE, OS:26.1, name:Fixture}
+		{ platform:iOS Simulator, arch:arm64, id:FIXTURE, OS:27.0, name:Fixture}
+		{ platform:iOS Simulator, arch:arm64, id:FIXTURE, OS:26.1, name:Fixture}
+		{ platform:iOS Simulator, arch:arm64, id:FIXTURE, OS:27.0, name:Fixture}
+		{ platform:iOS Simulator, arch:arm64, id:FIXTURE, OS:26.1, name:Fixture}
+		{ platform:iOS Simulator, arch:arm64, id:FIXTURE, OS:27.0, name:Fixture}
+		{ platform:iOS Simulator, arch:arm64, id:FIXTURE, OS:26.1, name:Fixture}
+		{ platform:iOS Simulator, arch:arm64, id:FIXTURE, OS:27.0, name:Fixture}
+		{ platform:iOS Simulator, arch:arm64, id:FIXTURE, OS:26.1, name:Fixture}
+		{ platform:iOS Simulator, arch:arm64, id:FIXTURE, OS:27.0, name:Fixture}
+		{ platform:iOS Simulator, arch:arm64, id:FIXTURE, OS:26.1, name:Fixture}
+		{ platform:iOS Simulator, arch:arm64, id:FIXTURE, OS:27.0, name:Fixture}
+		{ platform:iOS Simulator, arch:arm64, id:FIXTURE, OS:26.1, name:Fixture}
+		{ platform:iOS Simulator, arch:arm64, id:FIXTURE, OS:26.1, name:Fixture}
+		{ platform:iOS Simulator, arch:arm64, id:FIXTURE, OS:27.0, name:Fixture}
+		{ platform:iOS Simulator, arch:arm64, id:FIXTURE, OS:26.1, name:Fixture}
+		{ platform:iOS Simulator, arch:arm64, id:FIXTURE, OS:26.1, name:Fixture}
+		{ platform:iOS Simulator, arch:arm64, id:FIXTURE, OS:27.0, name:Fixture}
+		{ platform:iOS Simulator, arch:arm64, id:FIXTURE, OS:27.0, name:Fixture}
+		{ platform:iOS Simulator, arch:arm64, id:FIXTURE, OS:27.0, name:Fixture}
+		{ platform:iOS Simulator, arch:arm64, id:FIXTURE, OS:26.1, name:Fixture}
+		{ platform:iOS Simulator, arch:arm64, id:FIXTURE, OS:27.0, name:Fixture}
+		{ platform:iOS Simulator, arch:arm64, id:FIXTURE, OS:27.1, name:Fixture}

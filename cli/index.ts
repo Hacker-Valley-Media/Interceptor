@@ -5,7 +5,7 @@ import { runSkillsCommand, maybeEmitSkillsHint } from "./commands/skills"
 import { runManifestCommand } from "./manifest"
 import { parseTabFlag, resolveContextId, resolveGroupScope, parseGroupColorFlag } from "./parse"
 import { formatState, formatTabs, formatCookies, formatFind, formatResult, printResult } from "./format"
-import { sendCommand, sendCommandWs, setGlobalGroup, setGlobalFrame, type DaemonResult, type DaemonResponse, type Action } from "./transport"
+import { sendCommand, sendCommandWs, setGlobalGroup, setGlobalFrame, deferDaemonStartup, type DaemonResult, type DaemonResponse, type Action } from "./transport"
 import { UPLOAD_CHUNK_B64_BYTES } from "../shared/platform"
 import { readDefaultContext, setDefaultContext, userConfigPath } from "../shared/user-config"
 import { writeFileSync } from "node:fs"
@@ -315,7 +315,9 @@ async function main() {
   }
 
   if (needsDaemon && !useWs) {
-    await ensureDaemon()
+    const cdp = (cmd === "macos" || cmd === "desktop") && filtered[1] === "cdp"
+    if (cdp || ["ios", "window", "contexts", "sessions"].includes(cmd)) deferDaemonStartup(ensureDaemon)
+    else await ensureDaemon()
   }
 
   if (VERIFY_CMDS.has(cmd)) {
@@ -467,6 +469,11 @@ async function main() {
           ? JSON.stringify(response.result.data)
           : `context renamed to '${name}'; it re-registers under that name within a second (verify: interceptor contexts)`)
         return
+      }
+      const unknown = filtered.slice(1).find(word => !word.startsWith("-"))
+      if (unknown) {
+        console.error(`error: unknown contexts verb '${unknown}'. Use contexts [--verbose], default or rename.`)
+        process.exit(1)
       }
       const verbose = filtered.includes("--verbose")
       const response = await sendCommand({ type: "contexts", ...(verbose ? { verbose: true } : {}) }, undefined, undefined)

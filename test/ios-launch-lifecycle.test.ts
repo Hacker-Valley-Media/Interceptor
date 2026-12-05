@@ -122,6 +122,38 @@ describe("launchRunner validates identity before spawning and reports an early e
 
 // ── R4: reconnect grace (in-process; no tools involved) ─────────────────────
 
+test("watcher preserves the Xcode reason and late diagnostics without the destination list", async () => {
+  const manager = new IosManager({ emit() {}, wsPort: 0 }) as any
+  const stderr = await Bun.file(join(import.meta.dir, "fixtures/xcode-no-destination.txt")).text()
+  async function report(code: number, detail: string, kind: "device" | "simulator" = "device") {
+    const failure = new Promise<Error>(resolve => {
+      manager.failPendingRunner = (_id: string, err: Error) => { resolve(err); return true }
+    })
+    manager.watchLaunchProcess("fixture", { exited: Promise.resolve(code), stderr: new Response(detail).body }, undefined, kind)
+    return (await failure).message
+  }
+  const message = await report(70, stderr)
+  expect(message).toStartWith("xcodebuild exited with code 70")
+  expect(message.match(/xcodebuild: error:/g)).toHaveLength(1)
+  expect(message).toContain("no available devices matched")
+  expect(message).toContain("USB")
+  expect(message).not.toMatch(/Simulator|platform:|Destinations compatible/)
+  const simulator = await report(70, stderr, "simulator")
+  expect(simulator).toContain("Check its runtime")
+  expect(simulator).not.toContain("USB")
+  const late = await report(66, [
+    "xcodebuild: error: missing project", "loading", "second line", "third line", "skip this middle line",
+    "Ineligible destinations for the scheme:",
+    "{ platform:iOS, error:Installed runtime is incompatible }", "{ platform:iOS Simulator, name:Fixture }",
+    "Check the project path.", "", "End of diagnostics.",
+  ].join("\n"))
+  expect(late).toContain("xcodebuild: error: missing project")
+  expect(late).toContain("Check the project path.")
+  expect(late).toContain("error:Installed runtime is incompatible")
+  expect(late).not.toMatch(/skip this middle line|iOS Simulator|Ineligible destinations/)
+  expect(late).not.toContain("USB")
+})
+
 type FakeWs = { send: (s: string) => void; close: () => void; sent: string[]; closed: number }
 function fakeWs(): FakeWs {
   const ws: FakeWs = { sent: [], closed: 0, send(s) { ws.sent.push(s) }, close() { ws.closed++ } }
