@@ -14,6 +14,8 @@ describe("macOS release contract", () => {
     for (const script of ["scripts/release.sh", "scripts/publish-sparkle.sh"]) {
       expect(read(script)).toContain('SPARKLE_VERSION="${INTERCEPTOR_SPARKLE_VERSION:-2.9.6}"')
     }
+    // The Windows/Linux feed signer finds the same cached tools publish-sparkle.sh installs.
+    expect(read("scripts/publish-desktop-updates.ts")).toContain('process.env.INTERCEPTOR_SPARKLE_VERSION ?? "2.9.6"')
   })
 
   test("the source lock uses the audited Hono release", () => {
