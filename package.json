@@ -1,6 +1,6 @@
 {
   "name": "interceptor",
-  "version": "2.1.18",
+  "version": "2.1.19",
   "type": "module",
   "license": "Elastic-2.0",
   "bin": {

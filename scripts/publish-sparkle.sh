@@ -17,7 +17,7 @@
 #   5. optionally deploy the host and tag the release
 #
 # Env overrides (same defaults as release.sh):
-#   INTERCEPTOR_SPARKLE_VERSION       Sparkle tool version (default 2.9.2)
+#   INTERCEPTOR_SPARKLE_VERSION       Sparkle tool version (default 2.9.6)
 #   INTERCEPTOR_SPARKLE_TOOLS_DIR     cached sign_update install
 #   INTERCEPTOR_SPARKLE_HOST_DIR      checkout of Interceptor-Updates-Sparkle
 #   INTERCEPTOR_DOWNLOAD_URL_PREFIX   base URL the appcast embeds (default
@@ -36,7 +36,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$REPO_ROOT"
 
 # ── Defaults ──────────────────────────────────────────────────────────────────
-SPARKLE_VERSION="${INTERCEPTOR_SPARKLE_VERSION:-2.9.2}"
+SPARKLE_VERSION="${INTERCEPTOR_SPARKLE_VERSION:-2.9.6}"
 SPARKLE_TOOLS_DIR="${INTERCEPTOR_SPARKLE_TOOLS_DIR:-$HOME/.cache/interceptor-sparkle/$SPARKLE_VERSION}"
 SPARKLE_HOST_DIR="${INTERCEPTOR_SPARKLE_HOST_DIR:-$REPO_ROOT/../Interceptor-Updates-Sparkle}"
 DOWNLOAD_URL_PREFIX="${INTERCEPTOR_DOWNLOAD_URL_PREFIX:-https://updates.hackervalley.media/}"
@@ -467,6 +467,13 @@ PY
 echo "==> Step 5: Per-mode publish"
 (( PUBLISH_BROWSER )) && publish_to_sparkle "browser-only" "$SIGNED_BROWSER_PKG"
 (( PUBLISH_FULL    )) && publish_to_sparkle "full"         "$SIGNED_FULL_PKG"
+
+if (( DRY_RUN )); then
+  echo "    DRY: sign and verify the final appcast.xml"
+else
+  "$SPARKLE_TOOLS_DIR/bin/sign_update" "$HOST_PUBLIC/appcast.xml"
+  "$SPARKLE_TOOLS_DIR/bin/sign_update" --verify "$HOST_PUBLIC/appcast.xml"
+fi
 
 # The host's /latest/Interceptor-{Browser,Full,Safari}.pkg links redirect to the
 # GitHub release this file names. Republishing an older version leaves it alone.

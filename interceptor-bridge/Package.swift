@@ -2,11 +2,12 @@
 import PackageDescription
 
 // VM management dependency layer. The Containerization Swift
-// package (apple/containerization, exact 0.31.0) provides the in-process
+// package (apple/containerization, exact 0.53.0) provides the in-process
 // LinuxContainer + VZVirtualMachineManager primitives that VmDomain uses
-// for Linux guests. Pinned to the same exact version Apple's `container`
-// project uses (research/container/Package.swift:26), so we tail their
-// validated build. macOS-on-macOS guests use raw Virtualization.framework
+// for Linux guests. Pinned exact: scripts/patch-containerization-vm.ts
+// patches this revision's source and refuses any other. 0.53.0 is the first
+// release past the published advisories against 0.31.0 that also satisfies
+// both fields of the 0.52.1 advisory. macOS-on-macOS guests use raw Virtualization.framework
 // (VZMacOSInstaller etc.) and do not need this package — but we link it
 // once regardless because the VmDomain handler dispatches both kinds.
 //
@@ -19,10 +20,10 @@ let package = Package(
         // Sparkle for in-app auto-update. The bridge polls the appcast,
         // prompts the user when a new pkg is available, and hands the
         // download off to the macOS installer.
-        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.9.2"),
+        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.9.6"),
         // : Containerization (Linux guest runtime). Pinned exact
         // to the version Apple's container project uses.
-        .package(url: "https://github.com/apple/containerization.git", exact: Version(stringLiteral: "0.31.0")),
+        .package(url: "https://github.com/apple/containerization.git", exact: Version(stringLiteral: "0.53.0")),
     ],
     targets: [
         .target(name: "GuestWire", dependencies: ["NativeAX"], path: "GuestWire"),

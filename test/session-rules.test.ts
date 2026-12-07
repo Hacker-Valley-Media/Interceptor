@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 
 import { CSP_BYPASS_RULE_ID, installCspBypassForTab } from "../extension/src/background/capabilities/evaluate"
+import { installScreenshotCorsRule, uninstallScreenshotCorsRule } from "../extension/src/background/capabilities/screenshot-cors"
 import { planSessionRulePrune, pruneClosedTab, pruneSessionRulesForClosedTabs, registerSessionRuleCleanup } from "../extension/src/background/session-rules"
 
 type Rule = chrome.declarativeNetRequest.Rule
@@ -16,7 +17,8 @@ let removedListeners: Array<(tabId: number) => void>
 
 const stripCsp = { type: "modifyHeaders", responseHeaders: [{ header: "content-security-policy", operation: "remove" }] }
 const legacyCsp = (tabId: number): Rule => ({ id: 910_000 + tabId, priority: 10, action: stripCsp, condition: { tabIds: [tabId], resourceTypes: ["main_frame"] } } as unknown as Rule)
-const cors = (tabId: number): Rule => ({ id: 920_000 + tabId, priority: 10, action: { type: "modifyHeaders" }, condition: { tabIds: [tabId] } } as unknown as Rule)
+// The per-tab screenshot CORS rule 2.1.18 and earlier wrote (issue #357 moved it to one rule, id 920_000).
+const cors = (tabId: number): Rule => ({ id: 920_000 + tabId, priority: 10, action: { type: "modifyHeaders", responseHeaders: [{ header: "access-control-allow-origin", operation: "set", value: "*" }] }, condition: { tabIds: [tabId] } } as unknown as Rule)
 
 function fakeChrome(overrides: Record<string, unknown> = {}) {
   return {
@@ -91,21 +93,33 @@ describe("closed-tab pruning", () => {
     expect(rules.map(rule => rule.id)).toEqual([910_104])
   })
 
-  test("the sweep leaves a screenshot CORS rule installed while it runs, for a tab newer than its tab read", async () => {
+  test("the startup sweep removes abandoned screenshot CORS rules even on open tabs, and keeps lookalikes", async () => {
+    rules = [cors(301), { ...cors(302), id: 920_000 }, legacyCsp(10_303), legacyCsp(304)]
+    openTabs = [301, 302, 10_303, 304]
+    await pruneSessionRulesForClosedTabs()
+    // 920_303 is an old CSP rule (910_000 + 10_303) on a number a screenshot rule could have had.
+    expect(rules.map(rule => rule.id)).toEqual([920_303, 910_304])
+  })
+
+  test("a capture that starts during the sweep waits for it, and its rule survives", async () => {
     rules = [legacyCsp(301)]
     openTabs = []
+    let capture: Promise<void> | undefined
     g.chrome = fakeChrome({
       tabs: {
         async query() {
-          // A new tab's screenshot installs its CORS rule during the sweep (that path does not use the queue).
-          rules.push(cors(999))
+          // A new tab's screenshot starts while the sweep is mid-read; it queues behind it.
+          capture = installScreenshotCorsRule(999)
           return openTabs.map(id => ({ id }))
         },
         onRemoved: { addListener() {} },
       },
     })
     await pruneSessionRulesForClosedTabs()
-    expect(rules.map(rule => rule.id)).toEqual([920_999])
+    await capture
+    expect(rules.map(rule => [rule.id, rule.condition.tabIds])).toEqual([[920_000, [999]]])
+    await uninstallScreenshotCorsRule(999)
+    expect(rules).toEqual([])
   })
 
   test("registration wires tab close and runs the sweep", async () => {

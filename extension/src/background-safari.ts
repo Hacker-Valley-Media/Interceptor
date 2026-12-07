@@ -18,6 +18,7 @@ import {
 } from "./background/transport"
 import { registerDelegationListeners } from "./background/delegation"
 import { initializeActionRouter } from "./background/router"
+import { disableTabScopedSessionRules } from "./background/session-rules"
 
 function runOptionalStartupStep(name: string, step: () => void): void {
   try {
@@ -39,6 +40,8 @@ function addOptionalRuntimeListener(
 // before the body of an ES module, so globals assigned above imports cannot
 // reliably govern imported-module startup behavior.
 configureTransport({ contextId: "safari", safariNativeRelay: true })
+// Safari does not honor condition.tabIds, so no tab-scoped DNR rule is written.
+disableTabScopedSessionRules()
 
 // Establish the control-plane channel before optional capability listeners.
 // A Safari API mismatch may degrade one capability, but must never hide the

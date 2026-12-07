@@ -7,6 +7,21 @@ const root = resolve(import.meta.dir, "..")
 const read = (path: string) => readFileSync(resolve(root, path), "utf-8")
 
 describe("macOS release contract", () => {
+  test("the bridge, publisher and installer build use the audited Sparkle release", () => {
+    expect(read("interceptor-bridge/Package.swift")).toMatch(/sparkle-project\/Sparkle", from: "2\.9\.6"/)
+    const lock = JSON.parse(read("interceptor-bridge/Package.resolved"))
+    expect(lock.pins.find((pin: { identity: string }) => pin.identity === "sparkle")?.state.version).toBe("2.9.6")
+    for (const script of ["scripts/release.sh", "scripts/publish-sparkle.sh"]) {
+      expect(read(script)).toContain('SPARKLE_VERSION="${INTERCEPTOR_SPARKLE_VERSION:-2.9.6}"')
+    }
+    // The Windows/Linux feed signer finds the same cached tools publish-sparkle.sh installs.
+    expect(read("scripts/publish-desktop-updates.ts")).toContain('process.env.INTERCEPTOR_SPARKLE_VERSION ?? "2.9.6"')
+  })
+
+  test("the source lock uses the audited Hono release", () => {
+    expect(read("bun.lock")).toMatch(/"hono":\s*\["hono@4\.13\.23"/)
+  })
+
   test("a Mac build rejects a compiler that differs from the pin before it starts compiling", () => {
     const dir = mkdtempSync(resolve(tmpdir(), "interceptor-compiler-"))
     try {
@@ -53,6 +68,7 @@ describe("macOS release contract", () => {
   test("the Browser Sparkle item advertises the package's deployment target", () => {
     expect(read("scripts/publish-sparkle.sh")).toMatch(/browser-only\)\s+echo "13\.0"/)
   })
+
 
   // release.sh runs build.sh for the release host, and the macOS packages are
   // built on Apple silicon, so the CLI, daemon, and bridge they install are
