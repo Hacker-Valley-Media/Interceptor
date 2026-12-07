@@ -19,8 +19,9 @@ let queue: Promise<unknown> = Promise.resolve()
 
 // WebKit (Safari) echoes `condition.tabIds` back from getSessionRules but does
 // not enforce it, and it accepts response-header edits without applying them
-// (PRD-206). A rule meant for one tab is either inert or acts on every tab, so
-// the Safari worker turns tab-scoped session rules off at startup.
+// (measured on macOS 27 WebKit). A rule meant for one tab is either inert or
+// acts on every tab, so the Safari worker turns tab-scoped session rules off
+// at startup.
 let tabScopedRules = true
 
 /** Called by the Safari worker before the action router starts. */

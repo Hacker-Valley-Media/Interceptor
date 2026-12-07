@@ -4,9 +4,10 @@ import PackageDescription
 // VM management dependency layer. The Containerization Swift
 // package (apple/containerization, exact 0.53.0) provides the in-process
 // LinuxContainer + VZVirtualMachineManager primitives that VmDomain uses
-// for Linux guests. Pinned to the same exact version Apple's `container`
-// project uses (research/container/Package.swift:26), so we tail their
-// validated build. macOS-on-macOS guests use raw Virtualization.framework
+// for Linux guests. Pinned exact: scripts/patch-containerization-vm.ts
+// patches this revision's source and refuses any other. 0.53.0 is the first
+// release past the published advisories against 0.31.0 that also satisfies
+// both fields of the 0.52.1 advisory. macOS-on-macOS guests use raw Virtualization.framework
 // (VZMacOSInstaller etc.) and do not need this package — but we link it
 // once regardless because the VmDomain handler dispatches both kinds.
 //
