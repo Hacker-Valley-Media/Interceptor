@@ -1,13 +1,11 @@
 import { IK_TT_POLICY, TT_POLICY_NAME } from "../../inject-keys"
 import { waitForTabLoad } from "../content-bridge"
-import { withSessionRules } from "../session-rules"
+import { tabScopedSessionRulesSupported, withSessionRules } from "../session-rules"
 
 type ActionResult = { success: boolean; error?: string; warning?: string; data?: unknown; tabId?: number }
 
-// One session rule lists every tab that needs the bypass (issue #317): a rule
-// per tab reached the 5,000 session-rule limit, and `910_000 + tabId` shared ids
-// with the screenshot CORS rules (`920_000 + tabId`) for tabs 10,000 apart.
-// session-rules.ts drops closed tabs from it.
+// On Chromium, one session rule lists tabs that need the retry (issue #317).
+// Closed tabs are pruned. Safari cannot scope this rule to the requesting tab.
 export const CSP_BYPASS_RULE_ID = 910_000
 
 export function isTrustedTypesError(error: string | undefined): boolean {
@@ -241,6 +239,10 @@ export async function runWithCspStripBypass(
 
   if (!isCspUnsafeEvalError(first.error) && !isTrustedTypesError(first.error)) {
     return first
+  }
+
+  if (!tabScopedSessionRulesSupported()) {
+    return { ...first, error: `${first.error} The CSP retry is unavailable in Safari.` }
   }
 
   try {

@@ -1,4 +1,4 @@
-// Linux VM integration uses the exact Containerization0.31.0 dependency.
+// Linux VM integration uses the pinned Containerization dependency.
 // LinuxRuntime.prepare creates an owned facade; create checks pinned boot
 // assets, resolves actual OCI content and retains the machine before native
 // setup. Lifecycle and exec use typed SDK calls without a host shell.
@@ -68,7 +68,7 @@ public struct LinuxRuntime: Sendable {
 }
 
 #if canImport(Containerization)
-/// Exact Containerization 0.31.0 integration. The native machine is retained
+/// The native machine is retained
 /// separately because container setup can fail after the machine has booted.
 actor LinuxRuntimeImpl: LinuxRuntimeHandle {
     private let spec: VMSpec
@@ -120,7 +120,7 @@ actor LinuxRuntimeImpl: LinuxRuntimeHandle {
                 address = interface.ipv4Address.address.description
                 config.interfaces = [interface]
             } else {
-                throw LinuxRuntimeError.prepareFailed("Containerization 0.31.0 NAT requires macOS 26; use --network none on older supported hosts")
+                throw LinuxRuntimeError.prepareFailed("Containerization NAT requires macOS 26; use --network none on older supported hosts")
             }
         }
         for share in spec.shares {
@@ -159,7 +159,7 @@ actor LinuxRuntimeImpl: LinuxRuntimeHandle {
 
     func kill(signal: Int32) async throws {
         guard let container else { throw LinuxRuntimeError.lifecycleFailed("kill: container not created") }
-        try await container.kill(signal)
+        try await container.kill(Signal(rawValue: signal))
     }
 
     func wait() async throws -> Int32 {
@@ -219,7 +219,7 @@ actor LinuxRuntimeImpl: LinuxRuntimeHandle {
             throw LinuxRuntimeError.prepareFailed("existing Disk.img is not an EXT4 root filesystem; it was preserved without replacement")
         }
         let next = bundle.bundlePath.appendingPathComponent("rootfs-" + UUID().uuidString + ".ext4")
-        _ = try await EXT4Unpacker(blockSizeInBytes: spec.diskSize).unpack(image, for: platform, at: next)
+        _ = try await EXT4Unpacker(capacityInBytes: spec.diskSize).unpack(image, for: platform, at: next)
         if fm.fileExists(atPath: bundle.diskPath.path) {
             throw LinuxRuntimeError.prepareFailed("Disk.img appeared during root filesystem preparation; both existing and staged files were preserved")
         }

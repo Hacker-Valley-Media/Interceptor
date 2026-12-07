@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { spawnSync } from "node:child_process"
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
+import { randomBytes } from "node:crypto"
 import { join, resolve } from "node:path"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 
@@ -33,12 +34,12 @@ function visibleVersions(document: Document): string[] {
 
 describe("cumulative Sparkle release notes", () => {
   test("one-version-behind shows only the target release", () => {
-    expect(visibleVersions(releaseDocument("2.1.17"))).toEqual(["2.1.18"])
+    expect(visibleVersions(releaseDocument("2.1.18"))).toEqual(["2.1.19"])
   })
 
   test("older install shows every newer release", () => {
     expect(visibleVersions(releaseDocument("1.0.3"))).toEqual([
-      "2.1.18", "2.1.17", "2.1.16", "2.1.15", "2.1.14", "2.1.13", "2.1.12", "2.1.11", "2.1.10", "2.1.8", "2.1.6", "2.1.5", "2.1.3", "2.1.2", "2.1.1", "2.1.0", "2.0.0", "1.0.24", "1.0.21", "1.0.19", "1.0.17", "1.0.15", "1.0.13", "1.0.11", "1.0.9",
+      "2.1.19", "2.1.18", "2.1.17", "2.1.16", "2.1.15", "2.1.14", "2.1.13", "2.1.12", "2.1.11", "2.1.10", "2.1.8", "2.1.6", "2.1.5", "2.1.3", "2.1.2", "2.1.1", "2.1.0", "2.0.0", "1.0.24", "1.0.21", "1.0.19", "1.0.17", "1.0.15", "1.0.13", "1.0.11", "1.0.9",
     ])
   })
 
@@ -67,7 +68,7 @@ type PublishFixture = {
   root: string
   host: string
   signLog: string
-  run: (version: string, env?: Record<string, string>) => ReturnType<typeof spawnSync>
+  run: (version: string, env?: Record<string, string>, flags?: string[]) => ReturnType<typeof spawnSync>
 }
 
 function writeExecutable(path: string, source: string): void {
@@ -104,7 +105,7 @@ function makePublishFixture(versions: string[], retainedVersion = "1.0.0"): Publ
   // files do, so the publisher has to read the attribute on <options>.
   writeExecutable(join(fakeBin, "pkgutil"), "#!/bin/sh\nif [ \"$1\" = \"--expand-full\" ]; then mkdir -p \"$3/Interceptor-Bridge.pkg/Payload/Applications/interceptor-bridge.app/Contents\"; : > \"$3/Interceptor-Bridge.pkg/Payload/Applications/interceptor-bridge.app/Contents/Info.plist\"; fi\nif [ \"$1\" = \"--expand\" ]; then mkdir -p \"$3\"; printf '<installer-gui-script><!-- hostArchitectures=\"arm64\" --><options hostArchitectures=\"%s\"/></installer-gui-script>\\n' \"${FAKE_HOST_ARCHITECTURES:-arm64}\" > \"$3/Distribution\"; fi\nexit 0\n")
   writeExecutable(join(fakeBin, "plutil"), "#!/bin/sh\necho 13.0\n")
-  writeExecutable(join(tools, "bin/sign_update"), "#!/bin/sh\nprintf '%s\\n' \"$(basename \"$1\")\" >> \"$SIGN_LOG\"\nsize=$(wc -c < \"$1\" | tr -d ' ')\nlength=length\ncase \"$1\" in *.html) length=sparkle:length ;; esac\nprintf 'sparkle:edSignature=\"sig-%s\" %s=\"%s\"\\n' \"$(basename \"$1\")\" \"$length\" \"$size\"\n")
+  writeExecutable(join(tools, "bin/sign_update"), "#!/bin/sh\nif [ \"$1\" = --verify ]; then printf 'verify %s\\n' \"$(basename \"$2\")\" >> \"$SIGN_LOG\"; exit 0; fi\nprintf '%s\\n' \"$(basename \"$1\")\" >> \"$SIGN_LOG\"\nsize=$(wc -c < \"$1\" | tr -d ' ')\nlength=length\ncase \"$1\" in *.html) length=sparkle:length ;; esac\nprintf 'sparkle:edSignature=\"sig-%s\" %s=\"%s\"\\n' \"$(basename \"$1\")\" \"$length\" \"$size\"\n")
 
   const addPackages = (version: string): void => {
     for (const mode of ["Browser", "Full"]) writeFileSync(join(root, `dist/release/Interceptor-${mode}-${version}.pkg`), `${mode}-${version}`)
@@ -115,7 +116,7 @@ function makePublishFixture(versions: string[], retainedVersion = "1.0.0"): Publ
     root,
     host,
     signLog,
-    run: (version: string, env: Record<string, string> = {}) => spawnSync("bash", ["scripts/publish-sparkle.sh", `--version=${version}`, "--no-deploy", "--no-tag"], {
+    run: (version: string, env: Record<string, string> = {}, flags: string[] = []) => spawnSync("bash", ["scripts/publish-sparkle.sh", `--version=${version}`, "--no-deploy", "--no-tag", ...flags], {
       cwd: root,
       encoding: "utf8",
       env: {
@@ -134,6 +135,34 @@ function makePublishFixture(versions: string[], retainedVersion = "1.0.0"): Publ
 const output = (result: ReturnType<typeof spawnSync>): string => `${result.stdout ?? ""}${result.stderr ?? ""}`
 
 describe("Sparkle release-note publisher", () => {
+  test("the final two signing calls sign and verify the finished feed", () => {
+    const fixture = makePublishFixture(["2.0.0", "1.0.0"])
+    const result = fixture.run("2.0.0")
+    expect(result.status, output(result)).toBe(0)
+    expect(readFileSync(fixture.signLog, "utf8").trim().split("\n").slice(-2)).toEqual(["appcast.xml", "verify appcast.xml"])
+  })
+
+  const signer = process.env.INTERCEPTOR_TEST_SPARKLE_SIGNER
+  test.skipIf(!signer)("a signed feed survives dry run and rejects a same-length edit", () => {
+    const fixture = makePublishFixture(["2.0.0", "1.0.0"])
+    const key = join(fixture.root, "fixture-key")
+    writeFileSync(key, randomBytes(32).toString("base64"), { mode: 0o600 })
+    writeExecutable(join(fixture.root, "tools/bin/sign_update"), '#!/bin/sh\nexec "$FIXTURE_SIGNER" --ed-key-file "$FIXTURE_KEY" "$@"\n')
+    const env = { FIXTURE_SIGNER: signer!, FIXTURE_KEY: key }
+    const publish = fixture.run("2.0.0", env)
+    expect(publish.status, output(publish)).toBe(0)
+    const feed = join(fixture.host, "public/appcast.xml")
+    const verify = () => spawnSync(signer!, ["--ed-key-file", key, "--verify", feed]).status
+    expect(verify()).toBe(0)
+    const signed = readFileSync(feed, "utf8")
+    const dryRun = fixture.run("2.0.0", env, ["--dry-run"])
+    expect(dryRun.status, output(dryRun)).toBe(0)
+    expect(readFileSync(feed, "utf8")).toBe(signed)
+    expect(signed).toContain("<language>en</language>")
+    writeFileSync(feed, signed.replace("<language>en</language>", "<language>fr</language>"))
+    expect(verify()).toBe(1)
+  })
+
   test("creates a new feed with one Sparkle namespace and can publish it again", () => {
     const fixture = makePublishFixture(["2.0.0", "1.0.0"])
     const feedPath = join(fixture.host, "public/appcast.xml")

@@ -99,7 +99,9 @@ Only when no built-in surface exposes what you need. Examples that justify it:
 - Reading ad hoc page state that is not exposed through DOM, network, scene, or
   page-communication capture
 
-On strict-CSP sites, the first `eval --main` may trigger an automatic reload/retry path. Expect that on the first attempt against a CSP-locked page.
+On Chromium, a page's CSP can cause the first `eval --main` to reload the tab.
+
+On Safari, the command returns the page's CSP error and preserves the tab's state. <!-- os:darwin -->
 
 ## Output format
 
