@@ -1,23 +1,30 @@
 // screenshot-cors.ts
 //
-// Per-tab session DNR rule that grants CORS clearance to subresource fetches
-// during the lifetime of a single screenshot operation. Mirrors the lifecycle
-// pattern used by `evaluate.ts`'s buildCspBypassRule / installCspBypassForTab,
-// just with a different rule-ID base and different header set.
+// Session DNR rule that grants CORS clearance to subresource fetches while a
+// DOM-render screenshot is in flight. Same shape as the CSP bypass rule in
+// evaluate.ts: ONE rule with a fixed id whose `condition.tabIds` lists every
+// tab with a capture in progress (issue #357). The old per-tab id
+// `920_000 + tabId` left the signed 32-bit range Chrome accepts once tab ids
+// passed 2,146,563,647, and Chromium tab ids start at a random point and only
+// grow, so some users crossed it for good.
 //
 // Lifecycle:
-//   const installed = await installScreenshotCorsRule(tabId)
+//   await installScreenshotCorsRule(tabId)
 //   try { ... do the screenshot ... }
 //   finally { await uninstallScreenshotCorsRule(tabId) }
 //
 // Blast radius:
-//   - tabIds: [tabId] — only the tab being screenshotted is affected.
+//   - tabIds: only the tabs being screenshotted are affected, only while
+//     their capture runs.
 //   - resourceTypes: image, font, media, stylesheet, xmlhttprequest — only
 //     subresources the screenshot library re-fetches. main_frame and sub_frame
 //     are intentionally excluded so the page's own CSP / COEP / frame-options
 //     behavior is not modified.
-//   - Session rule (not dynamic): the rule is in-memory only and does not
-//     persist across browser restarts.
+//   - Session rule (not dynamic): in memory only, gone when the browser quits.
+//     session-rules.ts removes it (and per-tab rules from 2.1.18 and earlier)
+//     at service-worker start and drops closed tabs from it.
+//   - Safari: no rule at all. WebKit does not enforce tabIds and does not
+//     apply response-header edits (tabScopedSessionRulesSupported()).
 //
 // Tradeoff:
 //   - `Access-Control-Allow-Credentials` is removed (not set to "false")
@@ -26,11 +33,13 @@
 //     during the screenshot will see those requests behave as Origin-
 //     restricted for the duration of the capture.
 
-const SCREENSHOT_CORS_RULE_ID_BASE = 920_000
+import { SCREENSHOT_CORS_RULE_ID, tabScopedSessionRulesSupported, withSessionRules } from "../session-rules"
 
-export function buildScreenshotCorsRule(tabId: number): chrome.declarativeNetRequest.Rule {
+export { SCREENSHOT_CORS_RULE_ID }
+
+export function buildScreenshotCorsRule(tabIds: number[]): chrome.declarativeNetRequest.Rule {
   return {
-    id: SCREENSHOT_CORS_RULE_ID_BASE + tabId,
+    id: SCREENSHOT_CORS_RULE_ID,
     priority: 10,
     action: {
       type: "modifyHeaders" as chrome.declarativeNetRequest.RuleActionType,
@@ -41,7 +50,7 @@ export function buildScreenshotCorsRule(tabId: number): chrome.declarativeNetReq
       ]
     },
     condition: {
-      tabIds: [tabId],
+      tabIds,
       resourceTypes: [
         "image" as chrome.declarativeNetRequest.ResourceType,
         "font" as chrome.declarativeNetRequest.ResourceType,
@@ -53,55 +62,59 @@ export function buildScreenshotCorsRule(tabId: number): chrome.declarativeNetReq
   }
 }
 
-// Per-tab refcount. The rule ID is keyed on tabId, so two concurrent
-// screenshots of the SAME tab share one DNR rule. Without refcounting, the
-// first to finish would uninstall the rule out from under the second — its
-// in-flight subresource fetches would lose ACAO:* and taint/fail the render.
-// install increments; uninstall decrements and only removes the rule when the
-// last concurrent operation on that tab releases it. Different tabs are
-// independent (distinct rule IDs and distinct counts).
-const corsRuleRefcount = new Map<number, number>()
+/**
+ * Add or remove one tab from the shared rule. Runs inside withSessionRules and
+ * reads the stored rule every time, so a tab another writer removed (a closed
+ * tab) is never written back from stale memory. The rule is deleted when its
+ * last tab leaves (DNR rejects an empty tabIds list).
+ */
+function setMembership(tabId: number, member: boolean): Promise<void> {
+  return withSessionRules(async () => {
+    const dnr = chrome.declarativeNetRequest
+    // Same fallback as the CSP rule: a runtime without getSessionRules gets a
+    // rule for this tab alone.
+    const rules = typeof dnr.getSessionRules === "function" ? await dnr.getSessionRules() : []
+    const current = rules.find(rule => rule.id === SCREENSHOT_CORS_RULE_ID)?.condition?.tabIds ?? []
+    if (current.includes(tabId) === member) return
+    const next = member ? [...current, tabId] : current.filter(id => id !== tabId)
+    await dnr.updateSessionRules({
+      removeRuleIds: [SCREENSHOT_CORS_RULE_ID],
+      addRules: next.length ? [buildScreenshotCorsRule(next)] : []
+    })
+  })
+}
+
+// Per-tab refcount. Two concurrent screenshots of the SAME tab share its
+// membership; without the count, the first to finish would remove the tab
+// while the second still fetches subresources, and that render would lose
+// ACAO:*. `ready` is the first acquire's write: a second acquire waits for it
+// instead of rendering before the rule exists. Different tabs are independent.
+const corsRuleRefs = new Map<number, { count: number; ready: Promise<void> }>()
 
 export async function installScreenshotCorsRule(tabId: number): Promise<void> {
-  const prev = corsRuleRefcount.get(tabId) ?? 0
-  corsRuleRefcount.set(tabId, prev + 1)
-  // Rule is idempotent (removeRuleIds + addRules), so re-installing on a nested
-  // acquire is harmless — but only the first acquire needs to touch DNR.
-  if (prev === 0) {
-    const rule = buildScreenshotCorsRule(tabId)
-    try {
-      await chrome.declarativeNetRequest.updateSessionRules({
-        removeRuleIds: [rule.id],
-        addRules: [rule]
-      })
-    } catch (err) {
-      // Roll back only THIS acquire's increment, not the whole entry — a
-      // concurrent same-tab acquire may have already bumped the count while this
-      // install was in flight, and wiping the map would strand it. Decrement by
-      // one; delete only if that leaves zero. Callers place install OUTSIDE
-      // their try/finally, so a throw here means uninstall won't run for this
-      // acquire, which is why we must undo its increment here.
-      const cur = corsRuleRefcount.get(tabId) ?? 0
-      if (cur <= 1) corsRuleRefcount.delete(tabId)
-      else corsRuleRefcount.set(tabId, cur - 1)
-      throw err
-    }
+  if (!tabScopedSessionRulesSupported()) return
+  let entry = corsRuleRefs.get(tabId)
+  if (entry) entry.count++
+  else corsRuleRefs.set(tabId, entry = { count: 1, ready: setMembership(tabId, true) })
+  try {
+    await entry.ready
+  } catch (err) {
+    // Undo only THIS acquire. Callers place install outside their
+    // try/finally, so a throw here means uninstall won't run for it.
+    if (--entry.count <= 0 && corsRuleRefs.get(tabId) === entry) corsRuleRefs.delete(tabId)
+    throw err
   }
 }
 
 export async function uninstallScreenshotCorsRule(tabId: number): Promise<void> {
-  const prev = corsRuleRefcount.get(tabId) ?? 0
-  // Only the LAST concurrent operation on this tab tears the rule down.
-  if (prev > 1) {
-    corsRuleRefcount.set(tabId, prev - 1)
-    return
-  }
-  corsRuleRefcount.delete(tabId)
-  const ruleId = SCREENSHOT_CORS_RULE_ID_BASE + tabId
+  if (!tabScopedSessionRulesSupported()) return
+  const entry = corsRuleRefs.get(tabId)
+  if (!entry) return
+  // Only the LAST concurrent operation on this tab removes it from the rule.
+  if (--entry.count > 0) return
+  corsRuleRefs.delete(tabId)
   try {
-    await chrome.declarativeNetRequest.updateSessionRules({
-      removeRuleIds: [ruleId]
-    })
+    await setMembership(tabId, false)
   } catch {
     // best-effort teardown — never let a cleanup failure mask the original
     // screenshot result

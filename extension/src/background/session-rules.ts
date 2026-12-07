@@ -3,9 +3,17 @@
 // browser quits, and an unpacked reload, even one that changes the version,
 // keeps them (issue #317). So the extension removes closed tabs from them
 // itself: when a tab closes, and at every service-worker start for anything a
-// dropped event or an older version left behind.
+// dropped event or an older version left behind. Every write to these rules
+// goes through withSessionRules.
 
 type Rule = chrome.declarativeNetRequest.Rule
+
+/**
+ * The screenshot CORS rule (capabilities/screenshot-cors.ts). One fixed id with
+ * a tab list (issue #357): `920_000 + tabId`, used through 2.1.18, left the
+ * signed 32-bit range DNR accepts once tab ids passed 2,146,563,647.
+ */
+export const SCREENSHOT_CORS_RULE_ID = 920_000
 
 let queue: Promise<unknown> = Promise.resolve()
 
@@ -58,15 +66,36 @@ export function pruneClosedTab(tabId: number): Promise<void> {
 }
 
 /**
- * Rules are read before tabs. A rule in that read names a tab that existed
- * then, so a missing tab really closed; a rule added after it (a screenshot's
- * CORS rule, which does not go through this queue) is not in the plan at all.
+ * A screenshot CORS rule no capture owns. At service-worker start nothing is
+ * in flight (a capture dies with the worker that ran it), so the shared rule
+ * and the per-tab rules of 2.1.18 and earlier are all abandoned, even on open
+ * tabs. A per-tab rule is recognized by its whole shape, not its id alone: an
+ * old `910_000 + tabId` CSP rule can land on the same number.
+ */
+export function isAbandonedScreenshotRule(rule: Rule): boolean {
+  if (rule.id === SCREENSHOT_CORS_RULE_ID) return true
+  const tabIds = rule.condition?.tabIds
+  return tabIds?.length === 1
+    && rule.id - tabIds[0] === SCREENSHOT_CORS_RULE_ID
+    && rule.action?.type === "modifyHeaders"
+    && (rule.action.responseHeaders ?? []).some(h => h.header.toLowerCase() === "access-control-allow-origin" && h.operation === "set")
+}
+
+/**
+ * Service-worker start only (it removes the live screenshot rule). Runs first
+ * in the queue, before any capture can add to it. Rules are read before tabs:
+ * a rule in that read names a tab that existed then, so a missing tab really
+ * closed.
  */
 export function pruneSessionRulesForClosedTabs(): Promise<void> {
   return withSessionRules(async () => {
-    const rules = await chrome.declarativeNetRequest.getSessionRules()
+    const all = await chrome.declarativeNetRequest.getSessionRules()
+    const abandoned = all.filter(isAbandonedScreenshotRule).map(rule => rule.id)
+    const rules = all.filter(rule => !abandoned.includes(rule.id))
     const open = new Set((await chrome.tabs.query({})).map(tab => tab.id))
-    await applyPrune(rules, id => open.has(id))
+    const plan = planSessionRulePrune(rules, id => open.has(id))
+    const removeRuleIds = [...abandoned, ...plan.removeRuleIds]
+    if (removeRuleIds.length) await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds, addRules: plan.addRules })
   })
 }
 
