@@ -9,6 +9,22 @@ type Rule = chrome.declarativeNetRequest.Rule
 
 let queue: Promise<unknown> = Promise.resolve()
 
+// WebKit (Safari) echoes `condition.tabIds` back from getSessionRules but does
+// not enforce it, and it accepts response-header edits without applying them
+// (PRD-206). A rule meant for one tab is either inert or acts on every tab, so
+// the Safari worker turns tab-scoped session rules off at startup.
+let tabScopedRules = true
+
+/** Called by the Safari worker before the action router starts. */
+export function disableTabScopedSessionRules(): void {
+  tabScopedRules = false
+}
+
+/** False where the browser does not honor `condition.tabIds` (Safari). */
+export function tabScopedSessionRulesSupported(): boolean {
+  return tabScopedRules
+}
+
 /** Run session-rule read-modify-write steps one at a time, so two of them never write from the same stale read. */
 export function withSessionRules<T>(fn: () => Promise<T>): Promise<T> {
   const run = queue.then(fn)
