@@ -128,9 +128,17 @@ function verifyUploaded(target: HTMLElement, fileName: string, nameAlreadyPresen
 function stageForPicker(bytes: Uint8Array, name: string, type: string): boolean {
   const blob = new Blob([bytes.buffer as ArrayBuffer], { type: type || "application/octet-stream" })
   const blobUrl = URL.createObjectURL(blob)
-  const detail: { blobUrl: string; name: string; type: string; staged?: boolean } = { blobUrl, name, type }
-  document.dispatchEvent(new CustomEvent(CH.stageFile, { detail }))
-  if (detail.staged === true) return true
+  // The shim acks synchronously with an event (a flag on the detail would not
+  // come back: the page world gets a copy of it).
+  let staged = false
+  const onAck = () => { staged = true }
+  document.addEventListener(CH.stageFileAck, onAck, true)
+  try {
+    document.dispatchEvent(new CustomEvent(CH.stageFile, { detail: { blobUrl, name, type } }))
+  } finally {
+    document.removeEventListener(CH.stageFileAck, onAck, true)
+  }
+  if (staged) return true
   try { URL.revokeObjectURL(blobUrl) } catch {}
   return false
 }

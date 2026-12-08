@@ -25,6 +25,7 @@ export const CH = {
   fileDrop: `${prefix}.d`,
   fileDropAck: `${prefix}.da`,
   stageFile: `${prefix}.f`,
+  stageFileAck: `${prefix}.fa`,
   canvasLog: `${prefix}.cl`,
   canvasObject: `${prefix}.co`,
   // Request events: the listener fills in the detail object it is handed.
