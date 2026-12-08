@@ -56,13 +56,30 @@ export function installRenderKeepalive(win: Window & typeof globalThis): Keepali
   const realHidden = (): boolean => {
     try { return !!natives.apply(origHidden, doc, []) } catch { return false }
   }
+  // Taken now: a page that replaces performance.now later does not see our calls.
+  const perf = win.performance
+  const perfNow = perf.now
+  const now = (): number => natives.apply(perfNow, perf, []) as number
 
-  // A callback requested while the tab is hidden is tracked, because a hidden
-  // tab never delivers it and the drain may have to. It is handed to the browser
-  // unwrapped, so the page's own function runs when the frame comes; the drain
-  // cancels the native request before calling it, so it never runs twice.
-  // Becoming visible clears the list: the browser delivers those itself.
-  const pending = new Map<number, FrameRequestCallback>()
+  // Requests the browser has not delivered yet, with the time each was made.
+  // A page's callback is handed to the browser unwrapped, so it runs as its own
+  // function; the drain cancels the native request before calling it, so it
+  // never runs twice. Tracked: every request made while the tab is hidden (a
+  // hidden tab never delivers it), and while keep-alive is on also the ones made
+  // while visible, since the tab may hide before the browser paints them. Those
+  // are dropped once delivered: a frame delivers every request made before it
+  // started, and one internal frame callback per frame (keep-alive on only)
+  // reads that start time.
+  const pending = new Map<number, { cb: FrameRequestCallback; at: number }>()
+  let sentinel = 0
+  const armSentinel = (): void => {
+    if (sentinel || !state.on || realHidden() || pending.size === 0) return
+    sentinel = natives.apply(nativeRaf, win, [(frameStart: number) => {
+      sentinel = 0
+      for (const [id, entry] of pending) if (entry.at < frameStart) pending.delete(id)
+      armSentinel()
+    }]) as number
+  }
   let timer: number | null = null
 
   const state: KeepaliveState = {
@@ -88,13 +105,13 @@ export function installRenderKeepalive(win: Window & typeof globalThis): Keepali
     if (!state.on || !realHidden() || pending.size === 0) return
     const batch = Array.from(pending.entries())
     pending.clear()
-    const now = win.performance.now()
-    for (const [id, cb] of batch) {
+    const frameTime = now()
+    for (const [id, { cb }] of batch) {
       // The native request is cancelled too: a hidden tab never delivers it,
       // so without this every drained frame would stay queued in Chromium
       // (about 60 closures per second) and all fire at once on the next paint.
       natives.apply(nativeCaf, win, [id])
-      try { cb(now) } catch {}
+      try { cb(frameTime) } catch {}
     }
   }
   let worker: Worker | null = null
@@ -121,17 +138,18 @@ export function installRenderKeepalive(win: Window & typeof globalThis): Keepali
     if (timer !== null) { win.clearTimeout(timer); timer = null }
   }
   const ensureDrain = (): void => {
-    if (!realHidden()) pending.clear()
+    // Visible with keep-alive off: the browser delivers everything itself.
+    if (!realHidden() && !state.on) pending.clear()
     if (state.on && realHidden()) startTicker()
-    else stopTicker()
+    else { stopTicker(); armSentinel() }
   }
 
   // A non-function callback goes straight to the native call, which throws its own TypeError.
   replaceMethod(win, "requestAnimationFrame", () => wrapApply(nativeRaf, (raf, self, args) => {
     const id = natives.apply(raf, self, args) as number
     const cb = args[0]
-    if (typeof cb === "function" && realHidden()) {
-      pending.set(id, cb as FrameRequestCallback)
+    if (typeof cb === "function" && (state.on || realHidden())) {
+      pending.set(id, { cb: cb as FrameRequestCallback, at: now() })
       ensureDrain()
     }
     return id
@@ -159,7 +177,8 @@ export function installRenderKeepalive(win: Window & typeof globalThis): Keepali
   })
 
   // A tab that was visible and then hidden again needs the drain restarted.
-  natives.apply(natives.listen, doc, ["visibilitychange", ensureDrain])
+  // Called at document_start, before page scripts can replace addEventListener.
+  doc.addEventListener("visibilitychange", ensureDrain)
 
   return state
 }

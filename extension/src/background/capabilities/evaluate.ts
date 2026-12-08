@@ -10,10 +10,14 @@ export const CSP_BYPASS_RULE_ID = 910_000
 
 export function isTrustedTypesError(error: string | undefined): boolean {
   if (!error) return false
+  // Tokens from the browsers' own messages (Chrome, WebKit), not the bare words
+  // "trusted type", so an application error that mentions one is returned as it
+  // is instead of reloading the tab.
   // Chrome 153: "Evaluating a string as JavaScript violates this document's Trusted
-  // Type assignment requirements." (singular "Type"), seen once page loads stopped
-  // creating policies.
-  return /trusted ?types?\b|trustedscript|require-trusted-types-for|createPolicy/i.test(error)
+  // Type assignment requirements."; older: "This document requires 'TrustedScript'
+  // assignment."; a refused policy: "Failed to execute 'createPolicy' on
+  // 'TrustedTypePolicyFactory': ...".
+  return /Trusted Type assignment requirements|TrustedScript|TrustedTypePolicyFactory|require-trusted-types-for|trusted-types/i.test(error)
 }
 
 export function isCspUnsafeEvalError(error: string | undefined): boolean {

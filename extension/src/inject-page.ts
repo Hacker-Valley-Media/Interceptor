@@ -164,13 +164,18 @@ if (!isCrossOriginFrame() && claimRealm(CH.pageHello)) {
   // the native property attributes.
   {
     const stagedFiles: Array<{ blobUrl: string; name: string; type: string }> = []
+    let shimInstalled = false
+    // Answers only when the shim is in place, so the content script can tell the
+    // agent that nothing in this frame will take the file.
     on(document, CH.stageFile, (e: CustomEvent) => {
-      const d = (e.detail || {}) as { blobUrl?: string; name?: string; type?: string }
-      if (d.blobUrl) stagedFiles.push({ blobUrl: d.blobUrl, name: d.name || "file", type: d.type || "application/octet-stream" })
+      const d = (e.detail || {}) as { blobUrl?: string; name?: string; type?: string; staged?: boolean }
+      if (!shimInstalled || !d.blobUrl) return
+      stagedFiles.push({ blobUrl: d.blobUrl, name: d.name || "file", type: d.type || "application/octet-stream" })
+      d.staged = true
     })
 
     try {
-      replaceMethod(window, "showOpenFilePicker", (nativePicker) => wrapApply(nativePicker, (picker, self, args) => {
+      shimInstalled = replaceMethod(window, "showOpenFilePicker", (nativePicker) => wrapApply(nativePicker, (picker, self, args) => {
           const staged = stagedFiles.shift()
           if (!staged) return natives.apply(picker, self, args)
           return (async () => {

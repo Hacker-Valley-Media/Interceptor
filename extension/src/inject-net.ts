@@ -271,16 +271,32 @@ if (claimRealm(CH.netHello)) {
   // (Fetch Standard 5.6). Building that Request here reads the caller's
   // arguments once, in the browser's order, so a page's getters and toString run
   // exactly as often as with fetch alone, and everything recorded comes from the
-  // native Request. When the browser refuses the arguments, the native fetch runs
-  // on them so the page gets fetch's own rejection.
+  // native Request. When the browser refuses the arguments, fetch rejects with
+  // that same exception (Fetch Standard: "If this throws an exception, reject p
+  // with it"), without reading the arguments a second time. Chrome's text for it
+  // differs from fetch's only in the message prefix (the stack header carries no
+  // prefix); measured in Chrome for Testing 157.
+  const REQUEST_PREFIX = "Failed to construct 'Request': "
+  const FETCH_PREFIX = "Failed to execute 'fetch' on 'Window': "
+  function refused(e: unknown, site: object | undefined): Promise<Response> {
+    try {
+      const message = e !== null && typeof e === "object" ? (e as { message?: unknown }).message : undefined
+      if (typeof message === "string" && natives.apply(natives.startsWith, message, [REQUEST_PREFIX])) {
+        ;(e as { message: string }).message = FETCH_PREFIX + message.slice(REQUEST_PREFIX.length)
+        restack(e, site)
+      }
+    } catch {}
+    return natives.apply(natives.promiseReject, natives.Promise, [e]) as Promise<Response>
+  }
+
   function patchedFetch(self: unknown, args: unknown[], shellFn: Function): Promise<Response> {
     const site = stackSite(shellFn)
     if (self !== undefined && self !== window) return settle(natives.apply(originalFetch, self, args) as Promise<Response>, site, undefined)
     let request: Request
     try {
       request = natives.construct(NativeRequest, args) as Request
-    } catch {
-      return settle(natives.apply(originalFetch, self, args) as Promise<Response>, site, undefined)
+    } catch (e) {
+      return refused(e, site)
     }
 
     let url = request.url
@@ -460,9 +476,17 @@ if (claimRealm(CH.netHello)) {
     const rawUrl = method === null ? null : asText(args[1])
     if (method === null || rawUrl === null) return natives.apply(open, self, args)
     const url = applyOverrides(rawUrl)
-    const result = natives.apply(open, self, [method, url, ...args.slice(2)])
+    // Recorded before the native open(): it fires readystatechange synchronously,
+    // and a handler there may call send(). A refused open() puts the old state back.
+    const previous = xhrState.get(self)
     xhrState.set(self, { url, method, headers: {}, sync: args[2] === false })
-    return result
+    try {
+      return natives.apply(open, self, [method, url, ...args.slice(2)])
+    } catch (e) {
+      if (previous) xhrState.set(self, previous)
+      else xhrState.delete(self)
+      throw e
+    }
   }))
 
   replaceMethod(XHR, "setRequestHeader", (nativeSetHeader) => wrapApply(nativeSetHeader, (setHeader, self, args) => {

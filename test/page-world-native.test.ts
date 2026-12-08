@@ -234,3 +234,58 @@ test("every shell the bundles ask for is padded (page-shells.ts lists it)", asyn
     assert.ok(asked.size >= 15, "the bundles asked for their shells (" + asked.size + ")");
   `)
 })
+
+test("a fetch the browser refuses rejects with fetch's own message, reading the arguments once", async () => {
+  await runInPage(`
+    run(pageJs); run(netJs);
+    let reads = 0;
+    const init = { get method() { reads++; return "GET" } };
+    const err = await fetch("http://[", init).then(() => null, (e) => e);
+    assert.ok(err instanceof TypeError);
+    assert.equal(err.message, "Failed to execute 'fetch' on 'Window': Failed to parse URL from http://[");
+    assert.equal(reads, 1, "the init getter runs once, as with fetch alone");
+    assert.equal(nativeFetchCalls, 0, "fetch is not called a second time with the same arguments");
+    const pageErr = await fetch("/ok", { get method() { throw new RangeError("page getter") } }).then(() => null, (e) => e);
+    assert.ok(pageErr instanceof RangeError && pageErr.message === "page getter", "a page's own error passes through unchanged");
+  `, `
+    // Chrome's Request constructor refuses a bad URL with this text (measured in Chrome for Testing 157).
+    let nativeFetchCalls = 0;
+    globalThis.fetch = function fetch() { nativeFetchCalls++; return Promise.reject(new TypeError("native fetch called")) };
+    globalThis.Request = class Request { constructor(input, init) { if (init) void init.method; throw new TypeError("Failed to construct 'Request': Failed to parse URL from " + input) } };
+  `)
+})
+
+test("an XHR sent from open()'s own readystatechange handler is still captured", async () => {
+  await runInPage(`
+    run(pageJs); run(netJs);
+    document.dispatchEvent(new CustomEvent(CH.setOverrides, { detail: [{ urlPattern: "*xhr.test*", status: 503, body: '{"mocked":1}' }] }));
+    const xhr = new XMLHttpRequest();
+    let sent = false;
+    xhr.addEventListener("readystatechange", () => { if (!sent) { sent = true; xhr.send() } });
+    const loaded = new Promise((r) => xhr.addEventListener("load", r));
+    xhr.open("GET", "https://xhr.test/a");
+    await loaded;
+    assert.equal(xhr.status, 503, "the override answered, so send() saw the request's state");
+    assert.equal(xhr.responseText, '{"mocked":1}');
+  `, `
+    // Browsers fire readystatechange synchronously inside open() when it enters OPENED.
+    const realOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function open(method, url) { const r = realOpen.apply(this, arguments); this.dispatchEvent(new Event("readystatechange")); return r };
+  `)
+})
+
+test("a file is staged for the picker only where the picker shim is installed", async () => {
+  await runInPage(`
+    const stage = () => { const d = { blobUrl: "blob:https://page.test/x", name: "a.txt", type: "text/plain" }; document.dispatchEvent(new CustomEvent(CH.stageFile, { detail: d })); return d.staged };
+    run(pageJs); run(netJs);
+    assert.equal(stage(), true, "the shim took the file");
+  `, `
+    globalThis.showOpenFilePicker = async function showOpenFilePicker() { return [] };
+  `)
+  await runInPage(`
+    run(pageJs); run(netJs);
+    const d = { blobUrl: "blob:https://page.test/x", name: "a.txt", type: "text/plain" };
+    document.dispatchEvent(new CustomEvent(CH.stageFile, { detail: d }));
+    assert.equal(d.staged, undefined, "no showOpenFilePicker, no shim, no acknowledgement");
+  `)
+})

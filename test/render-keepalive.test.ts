@@ -162,6 +162,35 @@ describe("render keep-alive (page side)", () => {
     expect(document.visibilityState).toBe("visible")
   })
 
+  test("keep-alive on: a frame requested while visible and not painted before the tab hides is drained once", async () => {
+    const state = install()!
+    hiddenFlag = false
+    state.set(true)
+    let ran = 0
+    const id = win.requestAnimationFrame(() => { ran++ })
+    hiddenFlag = true
+    document.dispatchEvent(new Event("visibilitychange"))
+    await sleep(60)
+    expect(ran).toBe(1)
+    expect(nativeCallbacks.has(id)).toBe(false) // the native request was cancelled, so it cannot run again
+  })
+
+  test("keep-alive on: a frame the browser already delivered is not run again after the tab hides", async () => {
+    const state = install()!
+    hiddenFlag = false
+    state.set(true)
+    let ran = 0
+    win.requestAnimationFrame(() => { ran++ })
+    // The browser paints a frame: every queued native callback runs with that frame's start time.
+    const frameStart = performance.now() + 1
+    for (const [nid, cb] of [...nativeCallbacks]) { nativeCallbacks.delete(nid); cb(frameStart) }
+    expect(ran).toBe(1)
+    hiddenFlag = true
+    document.dispatchEvent(new Event("visibilitychange"))
+    await sleep(60)
+    expect(ran).toBe(1)
+  })
+
   test("cancelAnimationFrame drops the callback from both paths", async () => {
     const state = install()!
     state.set(true)

@@ -13,6 +13,13 @@ describe("evaluate CSP fallback helpers", () => {
   test("detects Chrome's Trusted Types eval refusal (singular 'Trusted Type')", () => {
     // What a page with require-trusted-types-for 'script' returns when no policy is available.
     expect(isCspEvalError("Evaluating a string as JavaScript violates this document's Trusted Type assignment requirements.")).toBe(true)
+    expect(isCspEvalError("This document requires 'TrustedScript' assignment.")).toBe(true)
+    expect(isCspEvalError("Failed to execute 'createPolicy' on 'TrustedTypePolicyFactory': Policy \"tt-e\" disallowed.")).toBe(true)
+  })
+
+  test("an application error that mentions a Trusted Type is not a CSP refusal (no reload)", () => {
+    expect(isCspEvalError("Error: Unsupported Trusted Type")).toBe(false)
+    expect(isCspEvalError("TypeError: trusted types helper missing")).toBe(false)
   })
 
   test("builds one shared session rule that strips CSP response headers for the listed tabs", () => {

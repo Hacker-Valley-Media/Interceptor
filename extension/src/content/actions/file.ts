@@ -120,16 +120,19 @@ function verifyUploaded(target: HTMLElement, fileName: string, nameAlreadyPresen
   })
 }
 
-// Stage bytes for the MAIN-world showOpenFilePicker() shim in inject-net.js.
+// Stage bytes for the MAIN-world showOpenFilePicker() shim in inject-page.js.
 // The next window.showOpenFilePicker() call the page makes will
 // resolve to this file instead of opening a native OS panel the browser surface
-// can't drive.
-function stageForPicker(bytes: Uint8Array, name: string, type: string): void {
+// can't drive. False when no shim took it: a frame from another site, or a
+// browser without showOpenFilePicker.
+function stageForPicker(bytes: Uint8Array, name: string, type: string): boolean {
   const blob = new Blob([bytes.buffer as ArrayBuffer], { type: type || "application/octet-stream" })
   const blobUrl = URL.createObjectURL(blob)
-  document.dispatchEvent(new CustomEvent(CH.stageFile, {
-    detail: { blobUrl, name, type }
-  }))
+  const detail: { blobUrl: string; name: string; type: string; staged?: boolean } = { blobUrl, name, type }
+  document.dispatchEvent(new CustomEvent(CH.stageFile, { detail }))
+  if (detail.staged === true) return true
+  try { URL.revokeObjectURL(blobUrl) } catch {}
+  return false
 }
 
 // Chunk reassembly buffer, keyed by uploadId. Large files arrive
@@ -202,7 +205,9 @@ export async function handleFileUpload(action: Action): Promise<ActionResult> {
 
   // Picker path (explicit): stage for the File System Access API shim.
   if (action.picker === true) {
-    stageForPicker(bytes, fileName, mimeType)
+    if (!stageForPicker(bytes, fileName, mimeType)) {
+      return { success: false, error: "--picker: this frame has no showOpenFilePicker() shim (a frame from another site, or a browser without the File System Access API); use the element's file input or --dropzone" }
+    }
     return {
       success: true,
       data: { method: "picker-staged", fileName, size: bytes.byteLength, verified: false,

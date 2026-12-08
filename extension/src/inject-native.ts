@@ -36,6 +36,8 @@ export const natives = {
   ownKeys: Reflect.ownKeys,
   isArray: Array.isArray,
   Error: globalThis.Error,
+  Promise: globalThis.Promise,
+  promiseReject: Promise.reject,
   DOMException: (globalThis as { DOMException?: Function }).DOMException,
   captureStackTrace: (Error as unknown as { captureStackTrace?: (target: object, fn?: Function) => void }).captureStackTrace,
 }
