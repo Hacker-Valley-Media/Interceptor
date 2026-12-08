@@ -20,6 +20,7 @@ describe("evaluate CSP fallback helpers", () => {
   test("an application error that mentions a Trusted Type is not a CSP refusal (no reload)", () => {
     expect(isCspEvalError("Error: Unsupported Trusted Type")).toBe(false)
     expect(isCspEvalError("TypeError: trusted types helper missing")).toBe(false)
+    expect(isCspEvalError("Error: trusted-types config missing")).toBe(false)
   })
 
   test("builds one shared session rule that strips CSP response headers for the listed tabs", () => {

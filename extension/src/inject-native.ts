@@ -40,6 +40,9 @@ export const natives = {
   promiseReject: Promise.reject,
   DOMException: (globalThis as { DOMException?: Function }).DOMException,
   captureStackTrace: (Error as unknown as { captureStackTrace?: (target: object, fn?: Function) => void }).captureStackTrace,
+  // True only for real error objects (an [[ErrorData]] slot), without running
+  // page code: a Proxy answers false and none of its traps run.
+  isError: (Error as unknown as { isError?: (value: unknown) => boolean }).isError,
 }
 
 const doc = (): Document | undefined => (typeof document === "undefined" ? undefined : document)
@@ -147,16 +150,35 @@ function shell(kind: Kind, name: string, original: Function, impl: Function): Fu
   return fn
 }
 
+// Error.isError (Chrome 134+, Safari 26+) reads the [[ErrorData]] slot and runs
+// no page code. Older engines fall back to instanceof, which a thrown Proxy
+// can observe through its getPrototypeOf trap.
+function isRealError(value: unknown): boolean {
+  if (value === null || typeof value !== "object") return false
+  if (natives.isError) return natives.isError(value)
+  return value instanceof natives.Error || (!!natives.DOMException && value instanceof natives.DOMException)
+}
+
+// A real error's own string property, read from its descriptor: no getter and
+// no Proxy trap of the page runs. Undefined for anything else.
+export function ownString(value: unknown, key: string): string | undefined {
+  try {
+    if (!isRealError(value)) return undefined
+    const desc = natives.getOwnPropertyDescriptor(value as object, key)
+    return desc && "value" in desc && typeof desc.value === "string" ? desc.value : undefined
+  } catch { return undefined }
+}
+
 // An error the browser threw inside a wrapped call (a WebIDL argument or
 // receiver error, a DOMException): its stack holds our frames above the page's.
-// Errors a page callback threw keep their stack.
+// Errors a page callback threw keep their stack, and a value that is not a real
+// error object is never inspected.
 function fromBrowser(e: unknown): boolean {
   try {
-    if (e === null || typeof e !== "object" || !natives.apply(natives.hasOwn, e, ["stack"])) return false
+    if (!isRealError(e) || !natives.apply(natives.hasOwn, e as object, ["stack"])) return false
     if (natives.DOMException && e instanceof natives.DOMException) return true
-    if (!(e instanceof natives.Error)) return false
-    const message = (e as Error).message
-    return typeof message === "string" &&
+    const message = ownString(e, "message")
+    return message !== undefined &&
       (natives.apply(natives.startsWith, message, ["Failed to "]) as boolean || message === "Illegal invocation")
   } catch { return false }
 }

@@ -247,6 +247,14 @@ test("a fetch the browser refuses rejects with fetch's own message, reading the 
     assert.equal(nativeFetchCalls, 0, "fetch is not called a second time with the same arguments");
     const pageErr = await fetch("/ok", { get method() { throw new RangeError("page getter") } }).then(() => null, (e) => e);
     assert.ok(pageErr instanceof RangeError && pageErr.message === "page getter", "a page's own error passes through unchanged");
+    // A page's own thrown Proxy is rejected as the same object, and none of its traps run.
+    let traps = 0;
+    const thrown = new Proxy(new TypeError("Failed to construct 'Request': x"), { get(t, k) { traps++; return Reflect.get(t, k) }, getOwnPropertyDescriptor(t, k) { traps++; return Reflect.getOwnPropertyDescriptor(t, k) }, getPrototypeOf(t) { traps++; return Reflect.getPrototypeOf(t) }, has(t, k) { traps++; return Reflect.has(t, k) } });
+    // Captured, not returned from the handler: returning it would make the promise read its "then".
+    let same;
+    await fetch("/ok", { get method() { throw thrown } }).catch((e) => { same = e });
+    assert.ok(same === thrown, "the same object");
+    assert.equal(traps, 0, "no trap of the page's Proxy ran");
   `, `
     // Chrome's Request constructor refuses a bad URL with this text (measured in Chrome for Testing 157).
     let nativeFetchCalls = 0;

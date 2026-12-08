@@ -17,7 +17,7 @@ export function isTrustedTypesError(error: string | undefined): boolean {
   // Type assignment requirements."; older: "This document requires 'TrustedScript'
   // assignment."; a refused policy: "Failed to execute 'createPolicy' on
   // 'TrustedTypePolicyFactory': ...".
-  return /Trusted Type assignment requirements|TrustedScript|TrustedTypePolicyFactory|require-trusted-types-for|trusted-types/i.test(error)
+  return /Trusted Type assignment requirements|TrustedScript|TrustedTypePolicyFactory|require-trusted-types-for/i.test(error)
 }
 
 export function isCspUnsafeEvalError(error: string | undefined): boolean {

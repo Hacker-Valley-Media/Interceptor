@@ -1,5 +1,5 @@
 import { CH } from "./page-channel"
-import { claimRealm, emit, natives, on, replaceMethod, restack, stackSite, wrapApply, wrapConstruct } from "./inject-native"
+import { claimRealm, emit, natives, on, ownString, replaceMethod, restack, stackSite, wrapApply, wrapConstruct } from "./inject-native"
 
 // Page-world network capture, in every frame: the tab's own and frames from
 // other sites (an embedded widget, an ad, a payment frame),
@@ -278,10 +278,12 @@ if (claimRealm(CH.netHello)) {
   // prefix); measured in Chrome for Testing 157.
   const REQUEST_PREFIX = "Failed to construct 'Request': "
   const FETCH_PREFIX = "Failed to execute 'fetch' on 'Window': "
+  // Only a real error object is read, through its descriptor; any other thrown
+  // value (a page's own object or Proxy) is rejected as it is, untouched.
   function refused(e: unknown, site: object | undefined): Promise<Response> {
     try {
-      const message = e !== null && typeof e === "object" ? (e as { message?: unknown }).message : undefined
-      if (typeof message === "string" && natives.apply(natives.startsWith, message, [REQUEST_PREFIX])) {
+      const message = ownString(e, "message")
+      if (message !== undefined && natives.apply(natives.startsWith, message, [REQUEST_PREFIX])) {
         ;(e as { message: string }).message = FETCH_PREFIX + message.slice(REQUEST_PREFIX.length)
         restack(e, site)
       }
