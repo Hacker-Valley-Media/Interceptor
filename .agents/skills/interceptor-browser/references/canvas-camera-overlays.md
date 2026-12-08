@@ -18,7 +18,7 @@ Companion to `canvas-rendered-editor-input.md`. Same `userActivation` + `__inter
 
 Three pillars:
 
-1. **Pre-load `userActivation` override** (already shipped in `extension/src/inject-net.ts` at `document_start`, MAIN world). Page reads of `navigator.userActivation.isActive` always return `true`. This is what lets dispatched `MouseEvent` / `WheelEvent` / `KeyboardEvent` propagate as if from real input.
+1. **Pre-load `userActivation` override** (already shipped in `extension/src/inject-net.ts` at `document_start`, MAIN world). Page reads of `navigator.userActivation.isActive` return `true` once Interceptor has acted in that frame (any input action, a bridged click, an event tagged `__interceptor_trust`, or `eval --main`); before that the page reads the browser's own value, so a page Interceptor has not touched cannot tell. This is what lets dispatched `MouseEvent` / `WheelEvent` / `KeyboardEvent` propagate as if from real input.
 2. **Direct event dispatch on the canvas element** — `mousedown` → `mousemove` sweep → `mouseup` for pan, `WheelEvent { deltaY: ±120 }` for zoom, `KeyboardEvent` for arrow-key pan and `Minus`/`Equal` zoom shortcuts. All marked with `event.__interceptor_trust = true`.
 3. **URL watcher** — many modern map SPAs write camera state to `location.href` (commonly an `@LAT,LNG,ZOOMz` segment in the path or a `#map=ZOOM/LAT/LNG` fragment). Polling the URL every ~120ms is a reliable substitute for an internal "camera changed" event when the app doesn't expose one to the page world.
 
@@ -200,7 +200,7 @@ window.__interceptor_flick = {
 
 ## Why this works (architecture)
 
-- **`userActivation` override** (`extension/src/inject-net.ts:5-29`) gates all dispatched-event paths in modern Chromium. With it pre-loaded, dispatched events from MAIN world flow through the engine's event router unimpeded.
+- **`userActivation` override** (`extension/src/inject-net.ts`, true once Interceptor acts in the frame) gates all dispatched-event paths in modern Chromium. With it pre-loaded, dispatched events from MAIN world flow through the engine's event router unimpeded.
 - **Event dispatch on a canvas element propagates to whatever JS handler the page registered.** Most engines register handlers via plain JS event listeners that read `e.clientX`/`clientY`/`deltaY` etc. — same fields any synthetic event sets.
 - **URL is the most reliable camera-state surface for cross-camera-change overlay updates** without reverse-engineering the page's WebGL rendering loop. Polling at 120ms is invisible to humans (8 fps overlay refresh on a 60 fps map render).
 
