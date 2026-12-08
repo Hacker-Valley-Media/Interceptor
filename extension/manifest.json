@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Interceptor",
-  "version": "2.1.19",
+  "version": "2.1.20",
   "minimum_chrome_version": "116",
   "description": "Browser side of the Interceptor CLI: lets your local AI agent read, act on, and inspect pages in your own signed-in browser.",
   "icons": {
@@ -23,6 +23,7 @@
     "nativeMessaging",
     "cookies",
     "webNavigation",
+    "webRequest",
     "declarativeNetRequest",
     "downloads",
     "history",
@@ -48,11 +49,17 @@
   ],
   "commands": {
     "delegate-page": {
-      "suggested_key": { "default": "Ctrl+Shift+Y", "mac": "Command+Shift+Y" },
+      "suggested_key": {
+        "default": "Ctrl+Shift+Y",
+        "mac": "Command+Shift+Y"
+      },
       "description": "Hand the current page to the agent"
     },
     "delegate-selection": {
-      "suggested_key": { "default": "Ctrl+Shift+U", "mac": "Command+Shift+U" },
+      "suggested_key": {
+        "default": "Ctrl+Shift+U",
+        "mac": "Command+Shift+U"
+      },
       "description": "Hand the current selection to the agent"
     }
   },
@@ -89,6 +96,33 @@
       "matches": [
         "<all_urls>"
       ],
+      "exclude_matches": [
+        "*://*.protechts.net/*",
+        "*://*.perimeterx.net/*",
+        "*://*.px-cdn.net/*",
+        "*://*.px-cloud.net/*",
+        "*://*.pxchk.net/*",
+        "*://challenges.cloudflare.com/*",
+        "*://*.hcaptcha.com/*",
+        "*://*.recaptcha.net/*",
+        "*://www.google.com/recaptcha/*",
+        "*://*.arkoselabs.com/*",
+        "*://*.funcaptcha.com/*",
+        "*://*.captcha-delivery.com/*",
+        "*://*.geetest.com/*"
+      ],
+      "js": [
+        "inject-page.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true,
+      "match_origin_as_fallback": true
+    },
+    {
+      "matches": [
+        "<all_urls>"
+      ],
       "js": [
         "inject-net.js"
       ],
@@ -107,7 +141,22 @@
       "run_at": "document_start",
       "world": "MAIN",
       "all_frames": true,
-      "match_origin_as_fallback": true
+      "match_origin_as_fallback": true,
+      "exclude_matches": [
+        "*://*.protechts.net/*",
+        "*://*.perimeterx.net/*",
+        "*://*.px-cdn.net/*",
+        "*://*.px-cloud.net/*",
+        "*://*.pxchk.net/*",
+        "*://challenges.cloudflare.com/*",
+        "*://*.hcaptcha.com/*",
+        "*://*.recaptcha.net/*",
+        "*://www.google.com/recaptcha/*",
+        "*://*.arkoselabs.com/*",
+        "*://*.funcaptcha.com/*",
+        "*://*.captcha-delivery.com/*",
+        "*://*.geetest.com/*"
+      ]
     },
     {
       "matches": [

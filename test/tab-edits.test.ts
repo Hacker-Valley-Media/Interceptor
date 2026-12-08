@@ -4,6 +4,7 @@ import { handleCheck, handleInputText, handleSelectOption } from "../extension/s
 import { handleFileUpload } from "../extension/src/content/actions/file"
 import { writeToFocusedWritableSurface } from "../extension/src/content/scene/adaptive"
 import { getOrAssignRef } from "../extension/src/content/ref-registry"
+import { CH } from "../extension/src/page-channel"
 
 try { GlobalRegistrator.register() } catch {}
 const doc = document as Document & { __interceptorEdited?: boolean }
@@ -91,9 +92,9 @@ test("replacing a select with its retained draft protects the document", async (
 test("a dropzone replaced by a preview protects the document without claiming a verified upload", async () => {
   const zone = doc.createElement("div")
   doc.body.append(zone)
-  zone.addEventListener("__interceptor_file_drop", event => {
+  zone.addEventListener(CH.fileDrop, event => {
     zone.replaceWith("Attachment preview")
-    zone.dispatchEvent(new CustomEvent("__interceptor_file_drop_ack", { detail: { id: (event as CustomEvent).detail.id, ok: true } }))
+    zone.dispatchEvent(new CustomEvent(CH.fileDropAck, { detail: { id: (event as CustomEvent).detail.id, ok: true } }))
   })
   doc.__interceptorEdited = false
   const url = spyOn(URL, "createObjectURL").mockReturnValue("blob:fixture")

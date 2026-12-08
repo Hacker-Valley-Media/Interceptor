@@ -1,3 +1,4 @@
+import { CH } from "../../page-channel"
 import { resolveElement } from "../input-simulation"
 import { markDocumentEdited } from "../document-edits"
 
@@ -65,7 +66,7 @@ function bridgedDrop(target: HTMLElement, bytes: Uint8Array, name: string, type:
     const finish = (ok: boolean) => {
       if (settled) return
       settled = true
-      target.removeEventListener("__interceptor_file_drop_ack", onAck as EventListener, true)
+      target.removeEventListener(CH.fileDropAck, onAck as EventListener, true)
       clearTimeout(timer)
       try { URL.revokeObjectURL(blobUrl) } catch {}
       resolve(ok)
@@ -75,9 +76,9 @@ function bridgedDrop(target: HTMLElement, bytes: Uint8Array, name: string, type:
       if (!detail || detail.id !== id) return
       finish(detail.ok === true)
     }
-    target.addEventListener("__interceptor_file_drop_ack", onAck as EventListener, true)
+    target.addEventListener(CH.fileDropAck, onAck as EventListener, true)
     const timer = setTimeout(() => finish(false), 3000)
-    target.dispatchEvent(new CustomEvent("__interceptor_file_drop", {
+    target.dispatchEvent(new CustomEvent(CH.fileDrop, {
       bubbles: true,
       detail: { id, blobUrl, name, type, x, y }
     }))
@@ -126,7 +127,7 @@ function verifyUploaded(target: HTMLElement, fileName: string, nameAlreadyPresen
 function stageForPicker(bytes: Uint8Array, name: string, type: string): void {
   const blob = new Blob([bytes.buffer as ArrayBuffer], { type: type || "application/octet-stream" })
   const blobUrl = URL.createObjectURL(blob)
-  document.dispatchEvent(new CustomEvent("__interceptor_stage_file", {
+  document.dispatchEvent(new CustomEvent(CH.stageFile, {
     detail: { blobUrl, name, type }
   }))
 }

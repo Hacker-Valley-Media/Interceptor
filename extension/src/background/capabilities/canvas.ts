@@ -1,4 +1,4 @@
-import { IK_CANVAS_OBSERVER } from "../../inject-keys"
+import { CH } from "../../page-channel"
 import { sendNetDirect } from "../content-bridge"
 import { sendToOffscreen } from "../offscreen"
 
@@ -147,7 +147,13 @@ function hostCanvasSignals(limit = 20, obsKey?: string) {
     })
   )
 
-  const observer = (obsKey ? (window as any)[Symbol.for(obsKey)] : null) || null
+  // obsKey is the canvas-observer event name; inject-canvas fills in `observer`.
+  const observer = (() => {
+    if (!obsKey) return null
+    const detail: { observer?: any } = {}
+    try { document.dispatchEvent(new CustomEvent(obsKey, { detail })) } catch {}
+    return detail.observer || null
+  })()
   const excalidrawScene = parseLocalStorageJson("excalidraw")
   const docsSemanticMirror = !!docsTextboxSummary.exists
   const observerReasons: string[] = Array.isArray(observer?.partialCoverageReasons) ? observer.partialCoverageReasons.slice() : []
@@ -288,7 +294,13 @@ function canvasObserverSummary(limit = 100, kinds?: string[], canvasIndex?: numb
     return typeof canvasId === "string" && canvasId ? canvasId : null
   }
 
-  const observer = (obsKey ? (window as any)[Symbol.for(obsKey)] : null) || null
+  // obsKey is the canvas-observer event name; inject-canvas fills in `observer`.
+  const observer = (() => {
+    if (!obsKey) return null
+    const detail: { observer?: any } = {}
+    try { document.dispatchEvent(new CustomEvent(obsKey, { detail })) } catch {}
+    return detail.observer || null
+  })()
   if (!observer || !Array.isArray(observer.log)) {
     return {
       installed: false,
@@ -333,7 +345,13 @@ function canvasObserverObjectsSummary(limit = 100, kind?: string, canvasIndex?: 
     return typeof canvasId === "string" && canvasId ? canvasId : null
   }
 
-  const observer = (obsKey ? (window as any)[Symbol.for(obsKey)] : null) || null
+  // obsKey is the canvas-observer event name; inject-canvas fills in `observer`.
+  const observer = (() => {
+    if (!obsKey) return null
+    const detail: { observer?: any } = {}
+    try { document.dispatchEvent(new CustomEvent(obsKey, { detail })) } catch {}
+    return detail.observer || null
+  })()
   if (!observer || !Array.isArray(observer.objects)) {
     return {
       installed: false,
@@ -490,7 +508,7 @@ export async function handleCanvasActions(
 
     case "canvas_status": {
       const list = await executeInMainWorld<CanvasListEntry[]>(tabId, walkCanvasElements)
-      const host = await executeInMainWorld<ReturnType<typeof hostCanvasSignals>>(tabId, hostCanvasSignals, [action.limit as number | undefined, IK_CANVAS_OBSERVER])
+      const host = await executeInMainWorld<ReturnType<typeof hostCanvasSignals>>(tabId, hostCanvasSignals, [action.limit as number | undefined, CH.canvasObserver])
       return {
         success: true,
         data: {
@@ -509,7 +527,7 @@ export async function handleCanvasActions(
       const data = await executeInMainWorld<ReturnType<typeof canvasObserverSummary>>(
         tabId,
         canvasObserverSummary,
-        [action.limit as number | undefined, action.kinds as string[] | undefined, action.canvasIndex as number | undefined, IK_CANVAS_OBSERVER]
+        [action.limit as number | undefined, action.kinds as string[] | undefined, action.canvasIndex as number | undefined, CH.canvasObserver]
       )
       return { success: true, data }
     }
@@ -518,7 +536,7 @@ export async function handleCanvasActions(
       const data = await executeInMainWorld<ReturnType<typeof canvasObserverObjectsSummary>>(
         tabId,
         canvasObserverObjectsSummary,
-        [action.limit as number | undefined, action.kind as string | undefined, action.canvasIndex as number | undefined, IK_CANVAS_OBSERVER]
+        [action.limit as number | undefined, action.kind as string | undefined, action.canvasIndex as number | undefined, CH.canvasObserver]
       )
       return { success: true, data }
     }

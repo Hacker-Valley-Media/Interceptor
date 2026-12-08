@@ -11,8 +11,6 @@ try { GlobalRegistrator.register() } catch { /* already registered */ }
 // simulate that: the native rAF stub never fires and the visibility getters
 // report hidden, then the keep-alive is switched on.
 
-const KEY = Symbol.for("test-keepalive")
-
 type Win = Window & typeof globalThis
 let win: Win
 let hiddenFlag: boolean
@@ -25,6 +23,14 @@ let savedCaf: typeof window.cancelAnimationFrame
 let savedHasFocus: typeof Document.prototype.hasFocus
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
+
+// The state is no longer stored on the page, so the tests keep it to switch it off.
+const installed: NonNullable<ReturnType<typeof installRenderKeepalive>>[] = []
+const install = () => {
+  const state = installRenderKeepalive(win)
+  if (state) installed.push(state)
+  return state
+}
 
 // happy-dom may own these getters on a nearer prototype than Document; stub
 // them where they live, which is also where the keep-alive installs.
@@ -70,10 +76,8 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  const state = (win as unknown as Record<symbol, { set: (v: boolean) => boolean } | undefined>)[KEY]
-  state?.set(false)
+  for (const state of installed.splice(0)) state.set(false)
   ;(win as unknown as { Worker?: unknown }).Worker = savedWorker
-  delete (win as unknown as Record<symbol, unknown>)[KEY]
   if (savedVis) Object.defineProperty(visOwner, "visibilityState", savedVis)
   if (savedHidden) Object.defineProperty(hiddenOwner, "hidden", savedHidden)
   win.requestAnimationFrame = savedRaf
@@ -83,21 +87,27 @@ afterEach(() => {
 
 describe("render keep-alive (page side)", () => {
   test("installs inert: the page still reads its real visibility", () => {
-    const state = installRenderKeepalive(win, KEY)
+    const state = install()
     expect(state).not.toBeNull()
     expect(state!.on).toBe(false)
     expect(document.visibilityState).toBe("hidden")
     expect(document.hidden).toBe(true)
   })
 
-  test("installing twice returns the same state object", () => {
-    const a = installRenderKeepalive(win, KEY)
-    const b = installRenderKeepalive(win, KEY)
-    expect(b).toBe(a)
+  test("leaves nothing on the page and prints the wrapped functions' own text", () => {
+    const symbolsBefore = Object.getOwnPropertySymbols(win).length
+    const raf = win.requestAnimationFrame
+    const rafText = Function.prototype.toString.call(raf)
+    install()
+    expect(Object.getOwnPropertySymbols(win).length).toBe(symbolsBefore)
+    expect(win.requestAnimationFrame).not.toBe(raf)
+    expect(Function.prototype.toString.call(win.requestAnimationFrame)).toBe(rafText)
+    expect(win.requestAnimationFrame.name).toBe(raf.name)
+    expect(win.requestAnimationFrame.length).toBe(raf.length)
   })
 
   test("set(true) reads visible, hasFocus, and fires visibilitychange once", () => {
-    const state = installRenderKeepalive(win, KEY)!
+    const state = install()!
     let changes = 0
     document.addEventListener("visibilitychange", () => { changes++ })
     state.set(true)
@@ -110,7 +120,7 @@ describe("render keep-alive (page side)", () => {
   })
 
   test("rAF callbacks queued before and after set(true) run from the timer while hidden, once each", async () => {
-    const state = installRenderKeepalive(win, KEY)!
+    const state = install()!
     const runs: number[] = []
     const before = win.requestAnimationFrame(ts => { runs.push(ts) })
     expect(nativeCallbacks.size).toBe(1)
@@ -128,7 +138,7 @@ describe("render keep-alive (page side)", () => {
   })
 
   test("set(false) restores real visibility and stops draining", async () => {
-    const state = installRenderKeepalive(win, KEY)!
+    const state = install()!
     state.set(true)
     state.set(false)
     expect(document.visibilityState).toBe("hidden")
@@ -140,7 +150,7 @@ describe("render keep-alive (page side)", () => {
   })
 
   test("while really visible the native frame path delivers and the timer stays idle", async () => {
-    const state = installRenderKeepalive(win, KEY)!
+    const state = install()!
     hiddenFlag = false
     state.set(true)
     let ran = 0
@@ -153,7 +163,7 @@ describe("render keep-alive (page side)", () => {
   })
 
   test("cancelAnimationFrame drops the callback from both paths", async () => {
-    const state = installRenderKeepalive(win, KEY)!
+    const state = install()!
     state.set(true)
     let ran = 0
     const id = win.requestAnimationFrame(() => { ran++ })
@@ -166,7 +176,7 @@ describe("render keep-alive (page side)", () => {
 
 describe("render keep-alive — self-requeuing loop", () => {
   test("a rAF loop runs at roughly frame rate while hidden and keeps running (no burst, no death)", async () => {
-    const state = installRenderKeepalive(win, KEY)!
+    const state = install()!
     state.set(true)
     let n = 0
     const loop = () => { n++; win.requestAnimationFrame(loop) }
@@ -198,7 +208,7 @@ describe("render keep-alive — worker ticker", () => {
     const savedCreate = win.URL.createObjectURL
     win.URL.createObjectURL = () => "blob:fake"
     try {
-      const state = installRenderKeepalive(win, KEY)!
+      const state = install()!
       state.set(true)
       expect(created).toBe(1)
       let n = 0
@@ -224,7 +234,7 @@ describe("render keep-alive — worker ticker", () => {
     const savedCreate = win.URL.createObjectURL
     win.URL.createObjectURL = () => "blob:fake"
     try {
-      const state = installRenderKeepalive(win, KEY)!
+      const state = install()!
       state.set(true)
       let n = 0
       const loop = () => { n++; win.requestAnimationFrame(loop) }

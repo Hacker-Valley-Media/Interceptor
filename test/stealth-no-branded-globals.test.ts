@@ -14,18 +14,19 @@ const ROOT = new URL("../", import.meta.url).pathname
 const ENTRYPOINTS = [
   "extension/src/inject-net.ts",
   "extension/src/inject-canvas.ts",
+  "extension/src/content.ts",
+  "extension/src/net-buffer-content.ts",
   "extension/src/background.ts",
   "extension/src/background-electron.ts",
   "extension/src/background-safari.ts",
 ]
 
-// The exact identifiers this PR removed. Deliberately NOT the CustomEvent channel
-// names (`__interceptor_net`, `__interceptor_headers`, `__interceptor_set_overrides`,
-// …) — those are page-visible too but are a separate, deferred fix (#178), so they
-// are expected to remain and must not be asserted against here. Also deliberately
-// NOT `__interceptor_trust`: that per-event marker is a documented public contract
-// (README / AGENTS / use-cases) set by user `eval --main` code, so renaming it is a
-// breaking migration that belongs with the same per-session-namespace work (#178).
+// The exact identifiers #178 removed, plus the ones removed in 2.1.20: the old
+// CustomEvent channel names (now per-build random, extension/src/page-channel.ts),
+// the per-request XHR properties, the branded constructor names, the eval flag,
+// and the page-load Trusted Types policy. Deliberately NOT `__interceptor_trust`:
+// that per-event marker is a documented public contract (README / AGENTS /
+// use-cases) set by user `eval --main` code.
 const FORBIDDEN = [
   "__interceptor_net_installed",
   "__interceptor_ws_installed",
@@ -41,6 +42,23 @@ const FORBIDDEN = [
   "interceptor-eval",
   "interceptor-net",
   "interceptor-binary-sink",
+  "__interceptor_net",
+  "__interceptor_headers",
+  "__interceptor_page_comm",
+  "__interceptor_sse",
+  "__interceptor_set_overrides",
+  "__interceptor_click",
+  "__interceptor_file_drop",
+  "__interceptor_stage_file",
+  "__interceptor_canvas",
+  "_interceptor_url",
+  "_interceptor_method",
+  "_interceptor_headers",
+  "InterceptorWebSocket",
+  "InterceptorEventSource",
+  "InterceptorBroadcastChannel",
+  "interceptor.eval.ran",
+  "TT_NET_POLICY_NAME",
 ]
 
 async function bundle(entry: string): Promise<string> {
@@ -61,11 +79,15 @@ describe("no branded page-visible identifiers in built bundles (#178)", () => {
   }
 
   test("the one-line detector string does not appear as a guard name", async () => {
-    // A page's generic check greps window keys for "__interceptor". After this fix
-    // the only "__interceptor" strings left in inject-net are the deferred event
-    // NAMES, never an enumerable window/navigator property assignment.
+    // A page's generic check greps window keys for "__interceptor". The only
+    // "__interceptor" string left in inject-net is the public trust marker.
     const js = await bundle("extension/src/inject-net.ts")
     // guard-shaped assignments look like `<obj>.__interceptor..._installed = true`
     expect(/\.__interceptor\w*_installed\b/.test(js)).toBe(false)
+    for (const entry of ["extension/src/inject-net.ts", "extension/src/inject-canvas.ts"]) {
+      const names = new Set((await bundle(entry)).match(/__interceptor\w*/g) ?? [])
+      names.delete("__interceptor_trust")
+      expect([...names]).toEqual([])
+    }
   })
 })

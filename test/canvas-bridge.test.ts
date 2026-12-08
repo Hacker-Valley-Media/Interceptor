@@ -2,6 +2,7 @@
 
 import { beforeAll, describe, expect, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
+import { CH } from "../extension/src/page-channel"
 
 try { GlobalRegistrator.register() } catch { /* already registered by an earlier test file */ }
 
@@ -20,10 +21,10 @@ describe("canvas bridge", () => {
     const bridge = await import("../extension/src/content/canvas-bridge")
     bridge.resetCanvasBridgeForTest()
 
-    document.dispatchEvent(new CustomEvent("__interceptor_canvas_log", {
+    document.dispatchEvent(new CustomEvent(CH.canvasLog, {
       detail: { t: 1, kind: "fillText", canvasId: "cv1", text: "Hello" }
     }))
-    document.dispatchEvent(new CustomEvent("__interceptor_canvas_object", {
+    document.dispatchEvent(new CustomEvent(CH.canvasObject, {
       detail: { t: 2, kind: "text", canvasId: "cv1", text: "Hello", source: "draw-op", confidence: 0.9 }
     }))
 
@@ -53,7 +54,7 @@ describe("canvas bridge", () => {
     const bridge = await import("../extension/src/content/canvas-bridge")
     bridge.resetCanvasBridgeForTest()
 
-    document.dispatchEvent(new CustomEvent("__interceptor_canvas_log", {
+    document.dispatchEvent(new CustomEvent(CH.canvasLog, {
       detail: {
         t: 1,
         kind: "getContext",
@@ -61,7 +62,7 @@ describe("canvas bridge", () => {
         canvas: { canvasId: "cvA", domIndex: 0, id: "canvas-a" }
       }
     }))
-    document.dispatchEvent(new CustomEvent("__interceptor_canvas_log", {
+    document.dispatchEvent(new CustomEvent(CH.canvasLog, {
       detail: {
         t: 2,
         kind: "getContext",
@@ -69,16 +70,16 @@ describe("canvas bridge", () => {
         canvas: { canvasId: "cvB", domIndex: 1, id: "canvas-b" }
       }
     }))
-    document.dispatchEvent(new CustomEvent("__interceptor_canvas_log", {
+    document.dispatchEvent(new CustomEvent(CH.canvasLog, {
       detail: { t: 3, kind: "fillText", canvasId: "cvA", text: "Alpha" }
     }))
-    document.dispatchEvent(new CustomEvent("__interceptor_canvas_log", {
+    document.dispatchEvent(new CustomEvent(CH.canvasLog, {
       detail: { t: 4, kind: "fillText", canvasId: "cvB", text: "Beta" }
     }))
-    document.dispatchEvent(new CustomEvent("__interceptor_canvas_object", {
+    document.dispatchEvent(new CustomEvent(CH.canvasObject, {
       detail: { t: 5, kind: "text", canvasId: "cvA", text: "Alpha", source: "draw-op", confidence: 0.9 }
     }))
-    document.dispatchEvent(new CustomEvent("__interceptor_canvas_object", {
+    document.dispatchEvent(new CustomEvent(CH.canvasObject, {
       detail: { t: 6, kind: "text", canvasId: "cvB", text: "Beta", source: "draw-op", confidence: 0.9 }
     }))
 

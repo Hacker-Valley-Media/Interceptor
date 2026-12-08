@@ -86,6 +86,7 @@ test("get_sse_chunk pins one stream and returns the tail of a finished one", asy
     let handler;
     globalThis.chrome = { runtime: { onMessage: { addListener: (fn) => { handler = fn } } } };
     await import("./extension/src/content/net-buffer.ts");
+    const { CH } = await import("./extension/src/page-channel.ts");
     const ask = (msg) => new Promise((r) => handler({ type: "get_sse_chunk", ...msg }, {}, r));
     const emit = (type, detail) => document.dispatchEvent(new CustomEvent(type, { detail }));
     const began = Date.now();
@@ -94,8 +95,8 @@ test("get_sse_chunk pins one stream and returns the tail of a finished one", asy
     assert.equal(r.data.active, false, "no stream yet");
     assert.equal(r.data.stream, undefined);
 
-    emit("__interceptor_sse", { url: "/sse", chunk: "a", seq: 0, timestamp: began + 5 });
-    emit("__interceptor_sse", { url: "/sse", chunk: "b", seq: 1, timestamp: began + 6 });
+    emit(CH.sse, { url: "/sse", chunk: "a", seq: 0, timestamp: began + 5 });
+    emit(CH.sse, { url: "/sse", chunk: "b", seq: 1, timestamp: began + 6 });
     r = await ask({ after: began });
     assert.equal(r.data.active, true);
     assert.equal(r.data.text, "ab");
@@ -103,14 +104,14 @@ test("get_sse_chunk pins one stream and returns the tail of a finished one", asy
     assert.equal(stream, began + 5);
 
     // The last chunk and the end of the stream land between two polls.
-    emit("__interceptor_sse", { url: "/sse", chunk: "c", seq: 2, timestamp: began + 7 });
-    emit("__interceptor_sse_done", { url: "/sse", totalChunks: 3, totalBytes: 3, duration: 2 });
+    emit(CH.sse, { url: "/sse", chunk: "c", seq: 2, timestamp: began + 7 });
+    emit(CH.sseDone, { url: "/sse", totalChunks: 3, totalBytes: 3, duration: 2 });
     r = await ask({ after: began, stream, since: 2 });
     assert.equal(r.data.active, false);
     assert.equal(r.data.text, "c", "the final chunk is still delivered");
 
     // A later stream on the same URL is not mistaken for the pinned one.
-    emit("__interceptor_sse", { url: "/sse", chunk: "z", seq: 0, timestamp: began + 50 });
+    emit(CH.sse, { url: "/sse", chunk: "z", seq: 0, timestamp: began + 50 });
     r = await ask({ after: began, stream, since: 3 });
     assert.equal(r.data.active, false);
     assert.equal(r.data.text, "");

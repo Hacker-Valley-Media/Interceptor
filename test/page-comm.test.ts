@@ -16,27 +16,30 @@ const buildBridge = readFileSync(`${root}/scripts/build-bridge.sh`, "utf-8")
 
 describe("page communication capture source", () => {
   test("WebSocket wrapper preserves constructor shape and captures lifecycle/send/message", () => {
-    expect(injectNet).toContain("Reflect.construct(OriginalWebSocket")
-    expect(injectNet).toContain("InterceptorWebSocket.prototype = OriginalWebSocket.prototype")
-    expect(injectNet).toContain("CONNECTING: { value: OriginalWebSocket.CONNECTING }")
+    // A native-printing constructor shell over the browser's constructor: the
+    // constructor, its prototype, and its static constants are the browser's own.
+    expect(injectNet).toContain("wrapConstruct(OriginalWebSocket")
+    expect(injectNet).toContain("natives.construct(OriginalWebSocket, args, newTarget)")
     expect(injectNet).toContain("event: \"ws_opening\"")
     expect(injectNet).toContain("event: \"ws_send\"")
     expect(injectNet).toContain("event: \"ws_message\"")
     expect(injectNet).toContain("event: \"ws_error\"")
     expect(injectNet).toContain("event: \"ws_close\"")
-    expect(injectNet).toContain("return originalSend(data)")
+    expect(injectNet).toContain("replaceMethod(proto, \"send\", (nativeSend) => wrapApply(nativeSend")
+    expect(injectNet).toContain("return natives.apply(send, self, args)")
   })
 
   test("Beacon wrapper preserves return/throw behavior and records no response", () => {
-    expect(injectNet).toContain("navigator.sendBeacon = function")
-    expect(injectNet).toContain("const result = originalBeacon(url, data)")
+    expect(injectNet).toContain("replaceMethod(NavigatorProto, \"sendBeacon\"")
+    // The URL is converted once and handed over as a string; the rest of the arguments pass through.
+    expect(injectNet).toContain("result = natives.apply(beacon, self, [url, ...args.slice(1)])")
     expect(injectNet).toContain("returnValue: result")
     expect(injectNet).toContain("throw err")
     expect(injectNet).not.toContain("event: \"beacon\",\\n          status")
   })
 
   test("BroadcastChannel wrapper captures channel and message events as page communication", () => {
-    expect(injectNet).toContain("Reflect.construct(OriginalBroadcastChannel")
+    expect(injectNet).toContain("natives.construct(OriginalBroadcastChannel, args, newTarget)")
     expect(injectNet).toContain("event: \"broadcast_open\"")
     expect(injectNet).toContain("event: \"broadcast_send\"")
     expect(injectNet).toContain("event: \"broadcast_message\"")
@@ -74,7 +77,7 @@ describe("page communication capture source", () => {
 
   test("webRequest is not the source of WebSocket frame capture", () => {
     expect(passiveNet).not.toContain("webRequest")
-    expect(injectNet).toContain("__interceptor_page_comm")
+    expect(injectNet).toContain("CH.pageComm")
   })
 })
 

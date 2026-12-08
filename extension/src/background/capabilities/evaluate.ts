@@ -1,4 +1,4 @@
-import { IK_TT_POLICY, TT_POLICY_NAME } from "../../inject-keys"
+import { CH, TT_POLICY_NAME } from "../../page-channel"
 import { waitForTabLoad } from "../content-bridge"
 import { tabScopedSessionRulesSupported, withSessionRules } from "../session-rules"
 
@@ -10,7 +10,10 @@ export const CSP_BYPASS_RULE_ID = 910_000
 
 export function isTrustedTypesError(error: string | undefined): boolean {
   if (!error) return false
-  return /trusted ?types|trustedscript|require-trusted-types-for|createPolicy/i.test(error)
+  // Chrome 153: "Evaluating a string as JavaScript violates this document's Trusted
+  // Type assignment requirements." (singular "Type"), seen once page loads stopped
+  // creating policies.
+  return /trusted ?types?\b|trustedscript|require-trusted-types-for|createPolicy/i.test(error)
 }
 
 export function isCspUnsafeEvalError(error: string | undefined): boolean {
@@ -58,14 +61,18 @@ export function buildCspBypassRule(tabIds: number[]): chrome.declarativeNetReque
 //                 only reached when `statement` did not parse, so nothing runs twice.
 const USER_SCRIPT_CLONE = `const __c=v=>{if(v==null)return v;const t=typeof v;if(t==="string"||t==="number"||t==="boolean")return v;if(t==="bigint")return v.toString();try{return JSON.parse(JSON.stringify(v))}catch{try{return String(v)}catch{return null}}};`
 const USER_SCRIPT_CATCH = `catch(e){return{__ik:1,ok:false,error:String(e&&e.message||e)}}`
-const USER_SCRIPT_RAN_KEY = "interceptor.eval.ran"
-export function userScriptForms(code: string, nonce: string): { expression: string; statement: string; probe: string; asyncBody: string } {
+// Opaque and per build: the flag sits on the page's globalThis between two calls.
+const USER_SCRIPT_RAN_KEY = `${CH.act}.r`
+// `eval --main` counts as Interceptor acting in the frame, so inject-net's
+// userActivation reads true from then on. Prefixed to each form that runs code.
+export const ACT_MARK = `try{document.dispatchEvent(new CustomEvent(${JSON.stringify(CH.act)}))}catch(e){}`
+export function userScriptForms(code: string, nonce: string, mark = ""): { expression: string; statement: string; probe: string; asyncBody: string } {
   const key = `Symbol.for(${JSON.stringify(USER_SCRIPT_RAN_KEY)})`
   return {
-    expression: `(async()=>{${USER_SCRIPT_CLONE}try{return{__ik:1,ok:true,value:__c(await (async()=>(\n${code}\n))())}}${USER_SCRIPT_CATCH}})()`,
-    statement: `globalThis[${key}]=${JSON.stringify(nonce)};try{\n${code}\n}catch(e){({__ik:1,ok:false,error:String(e&&e.message||e)})}`,
+    expression: `(async()=>{${mark}${USER_SCRIPT_CLONE}try{return{__ik:1,ok:true,value:__c(await (async()=>(\n${code}\n))())}}${USER_SCRIPT_CATCH}})()`,
+    statement: `${mark}globalThis[${key}]=${JSON.stringify(nonce)};try{\n${code}\n}catch(e){({__ik:1,ok:false,error:String(e&&e.message||e)})}`,
     probe: `(()=>{const k=${key};const r=globalThis[k];delete globalThis[k];return r===${JSON.stringify(nonce)}})()`,
-    asyncBody: `(async()=>{${USER_SCRIPT_CLONE}try{\n${code}\n;return{__ik:1,ok:true}}${USER_SCRIPT_CATCH}})()`,
+    asyncBody: `(async()=>{${mark}${USER_SCRIPT_CLONE}try{\n${code}\n;return{__ik:1,ok:true}}${USER_SCRIPT_CATCH}})()`,
   }
 }
 const USER_SCRIPT_SYNTAX_ERROR = "SyntaxError: the code did not parse as an expression or as statements (or returned a value the browser could not serialize). Check quoting; multi-statement code that needs await should end with `return <value>`."
@@ -88,7 +95,7 @@ async function executeWithUserScripts(
     if (!chrome.userScripts || typeof chrome.userScripts.execute !== "function") {
       return { available: false, reason: "chrome.userScripts.execute is unavailable (check Allow User Scripts and browser support)" }
     }
-    const forms = userScriptForms(code, crypto.randomUUID())
+    const forms = userScriptForms(code, crypto.randomUUID(), world === "MAIN" ? ACT_MARK : "")
     const run = async (js: string) => {
       const results = await chrome.userScripts.execute({
         target: { tabId, ...(frameId !== undefined ? { frameIds: [frameId] } : {}) },
@@ -139,9 +146,8 @@ async function executeEval(
   const results = await chrome.scripting.executeScript({
     target: { tabId, ...(frameId !== undefined ? { frameIds: [frameId] } : {}) },
     world,
-    args: [code, IK_TT_POLICY, TT_POLICY_NAME],
-    func: async (c: string, ttKey: string, ttName: string) => {
-      const TT = Symbol.for(ttKey)
+    args: [code, CH.ttPolicy, TT_POLICY_NAME, world === "MAIN" ? CH.act : ""],
+    func: async (c: string, ttEvent: string, ttName: string, actEvent: string) => {
       function clone(v: unknown): unknown {
         if (v === null || v === undefined) return v
         const t = typeof v
@@ -154,25 +160,22 @@ async function executeEval(
         }
       }
       try {
+        if (actEvent) { try { document.dispatchEvent(new CustomEvent(actEvent)) } catch {} }
         const w = window as any
-        let source = c
+        let source: unknown = c
         if (w.trustedTypes) {
-          if (!w[TT]) {
-            try {
-              w[TT] = w.trustedTypes.createPolicy(ttName, {
-                createScript: (s: string) => s
-              })
-            } catch {
-              try {
-                w[TT] = w.trustedTypes.createPolicy(ttName + "-" + Date.now(), {
-                  createScript: (s: string) => s
-                })
-              } catch {}
+          // inject-net makes the policy on first use and keeps it in its closure;
+          // nothing is stored on the page. A frame without inject-net makes one here.
+          const ask: { name: string; policy?: any; answered?: boolean } = { name: ttName }
+          try { document.dispatchEvent(new CustomEvent(ttEvent, { detail: ask })) } catch {}
+          let policy = ask.policy
+          // Only when inject-net is absent: if it answered without a policy, the page refused the name already.
+          if (!policy && !ask.answered) {
+            try { policy = w.trustedTypes.createPolicy(ttName, { createScript: (s: string) => s }) } catch {
+              try { policy = w.trustedTypes.createPolicy(ttName + "-" + Date.now(), { createScript: (s: string) => s }) } catch {}
             }
           }
-          if (w[TT]) {
-            source = w[TT].createScript(c)
-          }
+          if (policy) source = policy.createScript(c)
         }
         let r: unknown = (0, eval)(source as string)
         if (r && typeof (r as any).then === "function") {

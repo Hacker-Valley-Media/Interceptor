@@ -108,22 +108,39 @@ restore_version() {
 trap restore_version EXIT
 stamp_version
 
+# One random prefix per build for the DOM event names the page-world scripts,
+# the content script, and the background share (extension/src/page-channel.ts).
+# A page can only listen for an event whose name it knows. Every
+# extension bundle in a build must get the same value: test/page-channel.test.ts
+# checks that each `bun build extension/src/...` line carries "$EXT_DEFINE".
+EXT_CHANNEL=$(bun -e 'process.stdout.write(Array.from(crypto.getRandomValues(new Uint8Array(10)), (b) => "abcdefghijklmnopqrstuvwxyz"[b % 26]).join(""))')
+EXT_DEFINE="--define=__INTERCEPTOR_CHANNEL__=\"$EXT_CHANNEL\""
+
 build_extension() {
   echo "Building extension..."
   rm -rf extension/dist
   mkdir -p extension/dist
-  bun build extension/src/background.ts --outdir=extension/dist --target=browser
-  bun build extension/src/net-buffer-content.ts --outdir=extension/dist --target=browser
-  bun build extension/src/content.ts --outdir=extension/dist --target=browser
-  bun build extension/src/inject-net.ts --outdir=extension/dist --target=browser
-  bun build extension/src/inject-canvas.ts --outdir=extension/dist --target=browser
-  # These two run in the page. Without this line a stack trace read by page code
+  bun build extension/src/background.ts --outdir=extension/dist --target=browser "$EXT_DEFINE"
+  bun build extension/src/net-buffer-content.ts --outdir=extension/dist --target=browser "$EXT_DEFINE"
+  bun build extension/src/content.ts --outdir=extension/dist --target=browser "$EXT_DEFINE"
+  # The two page-world scripts load as classic scripts in the page's own world:
+  # an IIFE keeps every top-level name out of the page's globals, and minified
+  # identifiers keep names like "patchedFetch" out of stack traces that pages
+  # and their error trackers collect.
+  bun build extension/src/inject-net.ts --outdir=extension/dist --target=browser --format=iife --minify-identifiers "$EXT_DEFINE"
+  bun build extension/src/inject-page.ts --outdir=extension/dist --target=browser --format=iife --minify-identifiers "$EXT_DEFINE"
+  bun build extension/src/inject-canvas.ts --outdir=extension/dist --target=browser --format=iife --minify-identifiers "$EXT_DEFINE"
+  # Padded shells that V8 prints as native code (extension/src/page-shells.ts).
+  bun scripts/wrap-page-shells.ts net extension/dist/inject-net.js
+  bun scripts/wrap-page-shells.ts page extension/dist/inject-page.js
+  bun scripts/wrap-page-shells.ts canvas extension/dist/inject-canvas.js
+  # These run in the page. Without this line a stack trace read by page code
   # names chrome-extension://<id>/inject-net.js, and error trackers collect it.
-  for script in inject-net inject-canvas; do
+  for script in inject-net inject-page inject-canvas; do
     printf '\n//# sourceURL=<anonymous>\n' >> "extension/dist/$script.js"
   done
-  bun build extension/src/offscreen.ts --outfile=extension/dist/offscreen.js --target=browser
-  bun build extension/src/popup.ts --outfile=extension/dist/popup.js --target=browser --format=iife
+  bun build extension/src/offscreen.ts --outfile=extension/dist/offscreen.js --target=browser "$EXT_DEFINE"
+  bun build extension/src/popup.ts --outfile=extension/dist/popup.js --target=browser --format=iife "$EXT_DEFINE"
   cp extension/manifest.json extension/dist/
   # The manifest names this file; a missing or invalid schema stops Chrome from loading the extension.
   cp extension/managed-schema.json extension/dist/
@@ -135,7 +152,7 @@ build_extension() {
   # (browser-only / non-macOS). Loaded from extension-local URLs by the
   # offscreen document; lazy-initialized on first `ocr` request.
   mkdir -p extension/dist/tesseract
-  bun build extension/src/tesseract-worker.ts --target=browser --minify --format=iife \
+  bun build extension/src/tesseract-worker.ts --target=browser --minify --format=iife "$EXT_DEFINE" \
     --define=global=globalThis --outfile=extension/dist/tesseract/worker.min.js
   # OEM 1 (LSTM) cores: Tesseract.js picks relaxed-SIMD on Chrome/Brave 116+
   # (the manifest min), with plain SIMD-LSTM as the one-tier fallback.
@@ -157,7 +174,7 @@ build_extension_mv2() {
   echo "Building Electron app extension (MV2)..."
   rm -rf extension/dist-mv2
   mkdir -p extension/dist-mv2
-  bun build extension/src/background-electron.ts --outfile=extension/dist-mv2/background-electron.js --target=browser
+  bun build extension/src/background-electron.ts --outfile=extension/dist-mv2/background-electron.js --target=browser "$EXT_DEFINE"
   cp extension/dist/content.js extension/dist-mv2/content.js
   cp extension/dist/net-buffer-content.js extension/dist-mv2/net-buffer-content.js
   cp extension/dist/inject-canvas.js extension/dist-mv2/inject-canvas.js
@@ -204,10 +221,11 @@ build_extension_safari() {
   echo "Building Safari Web Extension (MV3)..."
   rm -rf extension/dist-safari
   mkdir -p extension/dist-safari
-  bun build extension/src/background-safari.ts --outfile=extension/dist-safari/background-safari.js --target=browser
+  bun build extension/src/background-safari.ts --outfile=extension/dist-safari/background-safari.js --target=browser "$EXT_DEFINE"
   cp extension/dist/content.js extension/dist-safari/content.js
   cp extension/dist/net-buffer-content.js extension/dist-safari/net-buffer-content.js
   cp extension/dist/inject-net.js extension/dist-safari/inject-net.js
+  cp extension/dist/inject-page.js extension/dist-safari/inject-page.js
   cp extension/dist/inject-canvas.js extension/dist-safari/inject-canvas.js
   cp extension/dist/popup.js extension/dist-safari/popup.js
   cp extension/popup.html extension/dist-safari/popup.html
@@ -250,6 +268,7 @@ const manifest = {
   },
   content_scripts: [
     { matches: ["<all_urls>"], js: ["net-buffer-content.js"], run_at: "document_start", all_frames: true, match_origin_as_fallback: true },
+    { matches: ["<all_urls>"], js: ["inject-page.js"], run_at: "document_start", world: "MAIN", all_frames: true, match_origin_as_fallback: true },
     { matches: ["<all_urls>"], js: ["inject-net.js"], run_at: "document_start", world: "MAIN", all_frames: true, match_origin_as_fallback: true },
     { matches: ["<all_urls>"], js: ["inject-canvas.js"], run_at: "document_start", world: "MAIN", all_frames: true, match_origin_as_fallback: true },
     { matches: ["<all_urls>"], js: ["content.js"], run_at: "document_idle", all_frames: true, match_origin_as_fallback: true }

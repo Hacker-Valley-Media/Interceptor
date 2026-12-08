@@ -1,31 +1,81 @@
-var __defProp = Object.defineProperty;
-var __returnValue = (v) => v;
-function __exportSetter(name, newValue) {
-  this[name] = __returnValue.bind(null, newValue);
-}
-var __export = (target, all) => {
-  for (var name in all)
-    __defProp(target, name, {
-      get: all[name],
-      enumerable: true,
-      configurable: true,
-      set: __exportSetter.bind(all, name)
-    });
+var __esm = (fn, res, err) => () => {
+  if (fn)
+    try {
+      res = fn(fn = 0);
+    } catch (e) {
+      err = [e];
+    }
+  if (err)
+    throw err[0];
+  return res;
 };
-var __esm = (fn, res) => () => (fn && (res = fn(fn = 0)), res);
+
+// extension/src/page-channel.ts
+var prefix = "ubunvqwodl", CH;
+var init_page_channel = __esm(() => {
+  CH = {
+    net: `${prefix}.n`,
+    headers: `${prefix}.h`,
+    pageComm: `${prefix}.p`,
+    sse: `${prefix}.s`,
+    sseOpen: `${prefix}.so`,
+    sseDone: `${prefix}.sd`,
+    sseClose: `${prefix}.sc`,
+    sseError: `${prefix}.se`,
+    setOverrides: `${prefix}.o`,
+    click: `${prefix}.c`,
+    clickAck: `${prefix}.ca`,
+    fileDrop: `${prefix}.d`,
+    fileDropAck: `${prefix}.da`,
+    stageFile: `${prefix}.f`,
+    canvasLog: `${prefix}.cl`,
+    canvasObject: `${prefix}.co`,
+    netHello: `${prefix}.nh`,
+    pageHello: `${prefix}.ph`,
+    canvasHello: `${prefix}.ch`,
+    mask: `${prefix}.m`,
+    act: `${prefix}.a`,
+    keepalive: `${prefix}.k`,
+    canvasObserver: `${prefix}.ob`,
+    ttPolicy: `${prefix}.t`
+  };
+});
 
 // extension/src/content/sensitive.ts
 function markSensitive(el) {
   sensitiveElements.add(el);
 }
+function hasCredentialToken(autocomplete) {
+  return (autocomplete || "").toLowerCase().split(/\s+/).some((token) => CREDENTIAL_AUTOCOMPLETE.has(token));
+}
+function isCredentialField(node) {
+  if (node.tagName === "INPUT" && node.type === "password")
+    return true;
+  if (node.tagName !== "INPUT" && node.tagName !== "TEXTAREA")
+    return false;
+  return hasCredentialToken(node.getAttribute("autocomplete"));
+}
 function isSensitive(el) {
   for (let node = el;node; node = node.parentElement || node.getRootNode().host || null) {
-    if (node.tagName === "INPUT" && node.type === "password")
+    if (isCredentialField(node))
       markSensitive(node);
     if (sensitiveElements.has(node))
       return true;
   }
   return false;
+}
+function watchCredentialReveals(root) {
+  const observer = new MutationObserver((records) => {
+    for (const record of records) {
+      if (!(record.target instanceof Element))
+        continue;
+      const wasCredential = record.attributeName === "type" ? record.target.tagName === "INPUT" && record.oldValue?.toLowerCase() === "password" : hasCredentialToken(record.oldValue) && (record.target.tagName === "INPUT" || record.target.tagName === "TEXTAREA");
+      if (wasCredential)
+        markSensitive(record.target);
+    }
+  });
+  observer.observe(root, { subtree: true, attributes: true, attributeFilter: ["type", "autocomplete"], attributeOldValue: true });
+  return observer;
 }
 function safeValue(el) {
   const value = el.value || "";
@@ -92,10 +142,11 @@ function safeHtml(el) {
   }
   return clone.outerHTML;
 }
-var globals, sensitiveElements, SECURE_MASK = "***SECURE***", NON_RENDERED_TAGS;
+var globals, sensitiveElements, CREDENTIAL_AUTOCOMPLETE, SECURE_MASK = "***SECURE***", NON_RENDERED_TAGS;
 var init_sensitive = __esm(() => {
   globals = globalThis;
   sensitiveElements = globals.__interceptor_sensitiveElements ??= new WeakSet;
+  CREDENTIAL_AUTOCOMPLETE = new Set(["current-password", "new-password", "one-time-code"]);
   NON_RENDERED_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"]);
 });
 
@@ -169,6 +220,38 @@ function buildSelector(el) {
   }
   return parts.join(" > ");
 }
+function cleanQuery(query) {
+  if (!query)
+    return "";
+  const kept = query.split("&").filter((pair) => pair && !TRACKING_PARAM.test(pair.split("=", 1)[0]));
+  const joined = kept.join("&");
+  return joined.length > TREE_QUERY_CHARS ? `${joined.slice(0, TREE_QUERY_CHARS)}…` : joined;
+}
+function shortHref(raw, origin) {
+  let out = raw;
+  const absolute = /^[a-z][a-z0-9+.-]*:/i.test(raw) || raw.startsWith("//");
+  if (absolute) {
+    let url = null;
+    try {
+      url = new URL(raw, origin);
+    } catch {}
+    if (url && (url.protocol === "http:" || url.protocol === "https:")) {
+      const query = cleanQuery(url.search.slice(1));
+      const tail = `${url.pathname}${query ? `?${query}` : ""}${url.hash}`;
+      out = url.origin === origin ? tail : `${url.origin}${tail}`;
+    }
+  } else {
+    const hashAt = raw.indexOf("#");
+    const hash = hashAt === -1 ? "" : raw.slice(hashAt);
+    const beforeHash = hashAt === -1 ? raw : raw.slice(0, hashAt);
+    const queryAt = beforeHash.indexOf("?");
+    if (queryAt !== -1) {
+      const query = cleanQuery(beforeHash.slice(queryAt + 1));
+      out = `${beforeHash.slice(0, queryAt)}${query ? `?${query}` : ""}${hash}`;
+    }
+  }
+  return out.length > TREE_HREF_CHARS ? `${out.slice(0, TREE_HREF_CHARS)}…` : out;
+}
 function getRelevantAttrs(el) {
   const attrs = [];
   const tag = el.tagName.toLowerCase();
@@ -178,7 +261,7 @@ function getRelevantAttrs(el) {
   if (tag === "a") {
     const href = el.getAttribute("href");
     if (href)
-      attrs.push(`href="${href.length > TREE_HREF_CHARS ? `${href.slice(0, TREE_HREF_CHARS)}…` : href}"`);
+      attrs.push(`href="${shortHref(href, globalThis.location?.origin ?? "")}"`);
   }
   if (tag === "input") {
     const type = el.getAttribute("type");
@@ -258,10 +341,11 @@ function buildElementTree(elements) {
   }).join(`
 `);
 }
-var TREE_HREF_CHARS = 300, STYLE_BUNDLE_PROPS;
+var TREE_HREF_CHARS = 300, TREE_QUERY_CHARS = 80, TRACKING_PARAM, STYLE_BUNDLE_PROPS;
 var init_element_tree = __esm(() => {
   init_sensitive();
   init_a11y_tree();
+  TRACKING_PARAM = /^(utm_[a-z0-9_]+|fbclid|gclid|dclid|msclkid|mc_cid|mc_eid|igshid|yclid|_hsenc|_hsmi)$/i;
   STYLE_BUNDLE_PROPS = [
     "display",
     "visibility",
@@ -479,7 +563,7 @@ function displayRoleName(el, role, name) {
     const type = (el.getAttribute("type") || "").toLowerCase();
     if (BUTTON_INPUT_TYPES.has(type)) {
       const fallback = type === "reset" ? "Reset" : type === "button" ? "" : "Submit";
-      return { role: "button", name: lineName(name || el.value || el.getAttribute("alt") || fallback) };
+      return { role: "button", name: lineName(name || safeValue(el) || el.getAttribute("alt") || fallback) };
     }
   }
   return { role, name: lineName(name) };
@@ -528,12 +612,44 @@ function compactAttrClause(attrs) {
     out += `|${m[1]}=${m[2]}`;
   return out;
 }
-function buildA11yTree(root, depth, maxDepth, filter, includeStyle = false, format = "verbose") {
+function buildA11yTree(root, depth, maxDepth, filter, includeStyle = false, format = "verbose", opts = {}) {
   if (depth > maxDepth)
     return "";
   const lines = [];
   const compact = format === "compact";
-  function walk(el, d) {
+  const viewH = globalThis.innerHeight || document.documentElement.clientHeight || 0;
+  const viewW = globalThis.innerWidth || document.documentElement.clientWidth || 0;
+  let above = 0, below = 0, aside = 0;
+  const screen = { top: 0, bottom: viewH, left: 0, right: viewW };
+  const placement = (el, clip) => {
+    if (!opts.viewport)
+      return "in";
+    const r = el.getBoundingClientRect();
+    if (r.bottom <= clip.top)
+      return "above";
+    if (r.top >= clip.bottom)
+      return "below";
+    if (r.right <= clip.left || r.left >= clip.right)
+      return "aside";
+    if (clip.bottom <= clip.top || clip.right <= clip.left)
+      return r.top >= viewH ? "below" : r.bottom <= 0 ? "above" : "aside";
+    return "in";
+  };
+  const innerClip = (el, style, clip) => {
+    if (!opts.viewport || !style)
+      return clip;
+    const clipsY = !!style.overflowY && style.overflowY !== "visible", clipsX = !!style.overflowX && style.overflowX !== "visible";
+    if (!clipsX && !clipsY)
+      return clip;
+    const r = el.getBoundingClientRect();
+    return {
+      top: clipsY ? Math.max(clip.top, r.top) : clip.top,
+      bottom: clipsY ? Math.min(clip.bottom, r.bottom) : clip.bottom,
+      left: clipsX ? Math.max(clip.left, r.left) : clip.left,
+      right: clipsX ? Math.min(clip.right, r.right) : clip.right
+    };
+  };
+  function walk(el, d, clip = screen, absClip = screen) {
     if (d > maxDepth)
       return;
     const style = el.tagName === "BODY" ? null : getComputedStyle(el);
@@ -550,7 +666,8 @@ function buildA11yTree(root, depth, maxDepth, filter, includeStyle = false, form
     const isHeading = /^h[1-6]$/.test(tag) || role === "heading";
     const isInteractiveEl = isInteractive(el, INTERACTIVE_TAGS, INTERACTIVE_ROLES, style ?? undefined);
     const prefix = compact ? ">".repeat(d) : "  ".repeat(d);
-    if (selfVisible && isLandmark && !isInteractiveEl) {
+    const own = !opts.viewport ? clip : style?.position === "fixed" ? screen : style?.position === "absolute" ? absClip : clip;
+    if (selfVisible && isLandmark && !isInteractiveEl && placement(el, own) === "in") {
       const rawName = getAccessibleName(el);
       const hasName = !!rawName && rawName !== (el.textContent || "").trim().slice(0, 80);
       const name = lineName(rawName);
@@ -561,7 +678,14 @@ function buildA11yTree(root, depth, maxDepth, filter, includeStyle = false, form
         lines.push(`${prefix}${role || tag}${nameStr}`);
       }
     }
-    if (selfVisible && isHeading && filter === "all") {
+    const where = selfVisible && isInteractiveEl ? placement(el, own) : "in";
+    if (where === "above")
+      above++;
+    else if (where === "below")
+      below++;
+    else if (where === "aside")
+      aside++;
+    if (selfVisible && isHeading && filter === "all" && placement(el, own) === "in") {
       const name = lineName(getAccessibleName(el));
       if (compact) {
         lines.push(`${prefix}heading|${name}`);
@@ -569,7 +693,7 @@ function buildA11yTree(root, depth, maxDepth, filter, includeStyle = false, form
         lines.push(`${prefix}heading "${name}"`);
       }
     }
-    if (selfVisible && isInteractiveEl) {
+    if (selfVisible && isInteractiveEl && where === "in") {
       const refId = getOrAssignRef(el);
       const shown = displayRoleName(el, role || tag, getAccessibleName(el));
       const name = shown.name;
@@ -590,21 +714,31 @@ function buildA11yTree(root, depth, maxDepth, filter, includeStyle = false, form
         lines.push(`${prefix}[${refId}] ${shown.role}${nameStr}${attrStr}${styleStr}${uploadStr}`);
       }
     }
+    const inner = innerClip(el, style, own);
+    const innerAbs = style?.position && style.position !== "static" ? inner : absClip;
     const shadow = getShadowRoot(el);
     if (shadow) {
       const shadowPrefix = compact ? ">".repeat(d + 1) : `${prefix}  `;
       lines.push(`${shadowPrefix}shadow-root`);
       for (const child of Array.from(shadow.children)) {
-        walk(child, d + 2);
+        walk(child, d + 2, inner, innerAbs);
       }
     }
     for (const child of Array.from(el.children)) {
-      walk(child, isLandmark && selfVisible ? d + 1 : d);
+      walk(child, isLandmark && selfVisible ? d + 1 : d, inner, innerAbs);
     }
   }
   walk(root, depth);
+  if (opts.viewport)
+    lines.push(viewportNote(above, below, aside));
   return lines.join(`
 `);
+}
+function viewportNote(above, below, aside) {
+  const parts = [`${above} above`, `${below} below`];
+  if (aside)
+    parts.push(`${aside} beside`);
+  return `(viewport only: ${parts.join(", ")} the visible area; scroll, or drop --viewport for the whole page)`;
 }
 var LANDMARK_ROLES, LANDMARK_TAGS, BUTTON_INPUT_TYPES;
 var init_a11y_tree = __esm(() => {
@@ -615,120 +749,6 @@ var init_a11y_tree = __esm(() => {
   LANDMARK_ROLES = new Set(["banner", "navigation", "main", "complementary", "contentinfo", "search", "form", "region"]);
   LANDMARK_TAGS = new Set(["NAV", "MAIN", "ASIDE", "HEADER", "FOOTER", "FORM", "SECTION"]);
   BUTTON_INPUT_TYPES = new Set(["submit", "button", "reset", "image"]);
-});
-
-// extension/src/content/snapshot-diff.ts
-var exports_snapshot_diff = {};
-__export(exports_snapshot_diff, {
-  visibleTextLines: () => visibleTextLines,
-  lastTextLines: () => lastTextLines,
-  lastSnapshot: () => lastSnapshot,
-  computeTextDiff: () => computeTextDiff,
-  computeSnapshotDiff: () => computeSnapshotDiff,
-  cacheSnapshot: () => cacheSnapshot
-});
-function visibleTextLines() {
-  if (!document.body)
-    return [];
-  const lines = [];
-  for (const raw of safeText(document.body, true).split(`
-`)) {
-    const line = raw.replace(/\s+/g, " ").trim();
-    if (!line)
-      continue;
-    lines.push(line.length > TEXT_LINE_CHARS ? `${line.slice(0, TEXT_LINE_CHARS)}…` : line);
-    if (lines.length >= TEXT_LINE_CAP)
-      break;
-  }
-  return lines;
-}
-function computeTextDiff() {
-  if (lastTextLines === null)
-    return null;
-  const current = visibleTextLines();
-  const count = new Map;
-  for (const line of lastTextLines)
-    count.set(line, (count.get(line) ?? 0) + 1);
-  const added = [];
-  for (const line of current) {
-    const n = count.get(line) ?? 0;
-    if (n > 0)
-      count.set(line, n - 1);
-    else
-      added.push(line);
-  }
-  const removed = [];
-  for (const [line, n] of count)
-    for (let i = 0;i < n; i++)
-      removed.push(line);
-  lastTextLines = current;
-  return { textAdded: added.slice(0, TEXT_DIFF_CAP), textRemoved: removed.slice(0, TEXT_DIFF_CAP), textAddedTotal: added.length, textRemovedTotal: removed.length };
-}
-function cacheSnapshot() {
-  const entries = [];
-  for (const [refId, weakRef] of refRegistry) {
-    const el = weakRef.deref();
-    if (!el || !el.isConnected)
-      continue;
-    entries.push({
-      refId,
-      role: getEffectiveRole(el),
-      name: getAccessibleName(el),
-      value: safeValue(el).slice(0, 40),
-      states: getRelevantAttrs(el)
-    });
-  }
-  lastSnapshot = entries;
-  lastTextLines = visibleTextLines();
-}
-function computeSnapshotDiff() {
-  if (lastSnapshot.length === 0) {
-    return { success: false, error: "no previous snapshot — run 'interceptor tree' first" };
-  }
-  const oldMap = new Map(lastSnapshot.map((e) => [e.refId, e]));
-  const current = [];
-  for (const [refId, weakRef] of refRegistry) {
-    const el = weakRef.deref();
-    if (!el || !el.isConnected)
-      continue;
-    current.push({
-      refId,
-      role: getEffectiveRole(el),
-      name: getAccessibleName(el),
-      value: safeValue(el).slice(0, 40),
-      states: getRelevantAttrs(el)
-    });
-  }
-  const newMap = new Map(current.map((e) => [e.refId, e]));
-  const changes = [];
-  for (const [id] of oldMap) {
-    if (!newMap.has(id))
-      changes.push(`- ${id} (removed)`);
-  }
-  for (const [id, cur] of newMap) {
-    const old = oldMap.get(id);
-    if (!old) {
-      changes.push(`+ ${id} ${cur.role} "${cur.name}" (new)`);
-    } else {
-      if (old.value !== cur.value)
-        changes.push(`~ ${id} value: "${old.value}" → "${cur.value}"`);
-      if (old.states !== cur.states)
-        changes.push(`~ ${id} states: ${old.states} → ${cur.states}`);
-      if (old.name !== cur.name)
-        changes.push(`~ ${id} name: "${old.name}" → "${cur.name}"`);
-    }
-  }
-  lastSnapshot = current;
-  return { success: true, data: changes.length ? changes.join(`
-`) : "no changes" };
-}
-var lastSnapshot, lastTextLines = null, TEXT_LINE_CAP = 4000, TEXT_LINE_CHARS = 200, TEXT_DIFF_CAP = 200;
-var init_snapshot_diff = __esm(() => {
-  init_sensitive();
-  init_ref_registry();
-  init_a11y_tree();
-  init_element_tree();
-  lastSnapshot = [];
 });
 
 // extension/src/content/deep-query.ts
@@ -843,11 +863,11 @@ function dispatchClickSequence(el, atX, atY) {
   const onAck = () => {
     acked = true;
   };
-  el.addEventListener("__interceptor_click_ack", onAck, true);
+  el.addEventListener(CH.clickAck, onAck, true);
   try {
-    el.dispatchEvent(new CustomEvent("__interceptor_click", { bubbles: true, detail: { x, y } }));
+    el.dispatchEvent(new CustomEvent(CH.click, { bubbles: true, detail: { x, y } }));
   } finally {
-    el.removeEventListener("__interceptor_click_ack", onAck, true);
+    el.removeEventListener(CH.clickAck, onAck, true);
   }
   if (acked)
     return;
@@ -1000,6 +1020,7 @@ function waitForDomStable(debounceMs = 200, timeoutMs = 5000) {
 }
 var KEY_CODES, LEGACY_KEY_CODES;
 var init_input_simulation = __esm(() => {
+  init_page_channel();
   init_ref_registry();
   init_element_discovery();
   init_element_discovery();
@@ -1068,22 +1089,6 @@ var init_input_simulation = __esm(() => {
 });
 
 // extension/src/content/scene/ops.ts
-var exports_ops = {};
-__export(exports_ops, {
-  scrollElementIntoView: () => scrollElementIntoView,
-  parseTranslate: () => parseTranslate,
-  parseScale: () => parseScale,
-  parseDocCoord: () => parseDocCoord,
-  isVisibleRect: () => isVisibleRect,
-  focusIframeTextbox: () => focusIframeTextbox,
-  findElementById: () => findElementById,
-  findAncestorScale: () => findAncestorScale,
-  dispatchKeysIn: () => dispatchKeysIn,
-  dblclickElementCenter: () => dblclickElementCenter,
-  clickElementCenter: () => clickElementCenter,
-  clickAtViewport: () => clickAtViewport,
-  boundingBox: () => boundingBox
-});
 function boundingBox(el) {
   const r = el.getBoundingClientRect();
   return {
@@ -1094,44 +1099,6 @@ function boundingBox(el) {
     cx: Math.round(r.left + r.width / 2),
     cy: Math.round(r.top + r.height / 2)
   };
-}
-function isVisibleRect(r) {
-  return r.w > 0 && r.h > 0;
-}
-function parseTranslate(transform) {
-  if (!transform)
-    return null;
-  const m = transform.match(TRANSLATE_RE);
-  if (!m)
-    return null;
-  return { x: parseFloat(m[1]), y: parseFloat(m[2]) };
-}
-function parseScale(transform) {
-  if (!transform)
-    return null;
-  const m = transform.match(SCALE_RE);
-  if (!m)
-    return null;
-  return parseFloat(m[1]);
-}
-function findAncestorScale(el) {
-  let cur = el;
-  for (let i = 0;i < 20 && cur; i++) {
-    const s = parseScale(cur.style?.transform);
-    if (s !== null)
-      return s;
-    cur = cur.parentElement;
-  }
-  return null;
-}
-function parseDocCoord(el) {
-  const he = el;
-  const t = parseTranslate(he.style?.transform);
-  const w = parseFloat(he.style?.width || "");
-  const h = parseFloat(he.style?.height || "");
-  if (!t || isNaN(w) || isNaN(h))
-    return null;
-  return { x: t.x, y: t.y, w, h };
 }
 function scrollElementIntoView(el) {
   const r = el.getBoundingClientRect();
@@ -1174,48 +1141,12 @@ function clickAtViewport(x, y) {
   } catch {}
   return el;
 }
-function focusIframeTextbox(iframe) {
-  try {
-    const doc = iframe.contentDocument;
-    if (!doc)
-      return null;
-    const textbox = doc.querySelector("[role=textbox]") || doc.querySelector("[contenteditable]");
-    if (!textbox)
-      return null;
-    try {
-      iframe.focus();
-    } catch {}
-    try {
-      textbox.focus();
-    } catch {}
-    return { doc, textbox };
-  } catch {
-    return null;
-  }
-}
-function dispatchKeysIn(target, keys) {
-  dispatchKeySequence(target, keys);
-}
-function findElementById(id) {
-  try {
-    const direct = document.getElementById(id);
-    if (direct)
-      return direct;
-  } catch {}
-  try {
-    return document.querySelector(`#${CSS.escape(id)}`);
-  } catch {
-    return null;
-  }
-}
-var TRANSLATE_RE, SCALE_RE;
 var init_ops = __esm(() => {
   init_input_simulation();
-  TRANSLATE_RE = /translate\(\s*(-?[\d.]+)(?:px)?\s*,\s*(-?[\d.]+)(?:px)?\s*\)/;
-  SCALE_RE = /scale\(\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/;
 });
 
 // extension/src/content/canvas-bridge.ts
+init_page_channel();
 var CANVAS_LOG_CAP = 1000;
 var CANVAS_OBJECT_CAP = 500;
 var canvasLogBuffer = [];
@@ -1307,7 +1238,7 @@ function summarizeKinds(entries) {
   }
   return out;
 }
-document.addEventListener("__interceptor_canvas_log", (e) => {
+document.addEventListener(CH.canvasLog, (e) => {
   try {
     const entry = e.detail;
     updateCanvasMeta(entry);
@@ -1320,7 +1251,7 @@ document.addEventListener("__interceptor_canvas_log", (e) => {
     };
   } catch {}
 });
-document.addEventListener("__interceptor_canvas_object", (e) => {
+document.addEventListener(CH.canvasObject, (e) => {
   try {
     pushBounded(canvasObjectBuffer, e.detail, CANVAS_OBJECT_CAP);
     lastCanvasStatus = {
@@ -1365,23 +1296,45 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
 // extension/src/content/dom-observer.ts
 var domDirty = false;
+var lastMutation = performance.now();
 function getDomDirty() {
+  attach();
   return domDirty;
 }
 function setDomDirty(v) {
   domDirty = v;
 }
-var domObserver = new MutationObserver(() => {
-  domDirty = true;
-});
-if (document.body) {
-  domObserver.observe(document.body, { childList: true, subtree: true });
+function getLastMutation() {
+  attach();
+  return lastMutation;
 }
+var domObserver = new MutationObserver((records) => {
+  lastMutation = performance.now();
+  if (!domDirty && records.some((r) => r.type === "childList"))
+    domDirty = true;
+});
+var observedBody = null;
+var loading = true;
+function attach() {
+  const body = document.body;
+  if (!body || body === observedBody)
+    return;
+  domObserver.disconnect();
+  domObserver.observe(body, { childList: true, subtree: true, attributes: true, characterData: true });
+  if (!loading) {
+    lastMutation = performance.now();
+    domDirty = true;
+  }
+  observedBody = body;
+}
+attach();
+loading = false;
 window.addEventListener("beforeunload", () => {
   domObserver.disconnect();
 });
 
 // extension/src/content/monitor.ts
+init_page_channel();
 init_sensitive();
 init_ref_registry();
 init_a11y_tree();
@@ -1860,7 +1813,7 @@ function drainBufferedPageComm(startedAt) {
     emitPageCommDetail(entry);
   }
 }
-function attach(type, fn, opts) {
+function attach2(type, fn, opts) {
   document.addEventListener(type, fn, opts);
   attachedListeners.push({ type, fn, opts });
 }
@@ -1882,21 +1835,21 @@ function arm(newSessionId, _startedAt, opts) {
   persistBodiesAlways = Boolean(opts?.persistBodies);
   netBodyCap = typeof opts?.bodyCapBytes === "number" && opts.bodyCapBytes > 0 ? opts.bodyCapBytes : NET_BODY_PREVIEW_CAP_DEFAULT;
   const captureOpts = { capture: true, passive: true };
-  attach("click", makeClickHandler("click"), captureOpts);
-  attach("dblclick", makeClickHandler("dblclick"), captureOpts);
-  attach("contextmenu", makeClickHandler("rclick"), captureOpts);
-  attach("input", handleInput, captureOpts);
-  attach("change", handleChange, captureOpts);
-  attach("submit", handleSubmit, captureOpts);
-  attach("keydown", handleKeydown, captureOpts);
-  attach("focus", handleFocusEvent("focus"), captureOpts);
-  attach("blur", handleFocusEvent("blur"), captureOpts);
-  attach("copy", handleCopyPaste("copy"), captureOpts);
-  attach("paste", handleCopyPaste("paste"), captureOpts);
-  attach("scroll", handleScroll, captureOpts);
-  document.addEventListener("__interceptor_net", onInterceptorNet);
-  document.addEventListener("__interceptor_sse", onInterceptorSse);
-  document.addEventListener("__interceptor_page_comm", onInterceptorPageComm);
+  attach2("click", makeClickHandler("click"), captureOpts);
+  attach2("dblclick", makeClickHandler("dblclick"), captureOpts);
+  attach2("contextmenu", makeClickHandler("rclick"), captureOpts);
+  attach2("input", handleInput, captureOpts);
+  attach2("change", handleChange, captureOpts);
+  attach2("submit", handleSubmit, captureOpts);
+  attach2("keydown", handleKeydown, captureOpts);
+  attach2("focus", handleFocusEvent("focus"), captureOpts);
+  attach2("blur", handleFocusEvent("blur"), captureOpts);
+  attach2("copy", handleCopyPaste("copy"), captureOpts);
+  attach2("paste", handleCopyPaste("paste"), captureOpts);
+  attach2("scroll", handleScroll, captureOpts);
+  document.addEventListener(CH.net, onInterceptorNet);
+  document.addEventListener(CH.sse, onInterceptorSse);
+  document.addEventListener(CH.pageComm, onInterceptorPageComm);
   drainBufferedPageComm(_startedAt);
   mutationObserver = new MutationObserver(onMutations);
   if (document.documentElement) {
@@ -1920,13 +1873,13 @@ function disarm() {
   }
   attachedListeners.length = 0;
   try {
-    document.removeEventListener("__interceptor_net", onInterceptorNet);
+    document.removeEventListener(CH.net, onInterceptorNet);
   } catch {}
   try {
-    document.removeEventListener("__interceptor_sse", onInterceptorSse);
+    document.removeEventListener(CH.sse, onInterceptorSse);
   } catch {}
   try {
-    document.removeEventListener("__interceptor_page_comm", onInterceptorPageComm);
+    document.removeEventListener(CH.pageComm, onInterceptorPageComm);
   } catch {}
   if (mutationObserver) {
     try {
@@ -1979,8 +1932,238 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 });
 
+// extension/src/background/read-actions.ts
+var READ_ACTIONS = new Set([
+  "get_a11y_tree",
+  "extract_text",
+  "extract_html",
+  "extract_markdown",
+  "page_info",
+  "query",
+  "query_one",
+  "count",
+  "exists",
+  "table_data",
+  "find_element",
+  "forms",
+  "links",
+  "images",
+  "meta",
+  "modals",
+  "panels",
+  "regions",
+  "rect",
+  "what_at",
+  "get_focus",
+  "get_page_dimensions",
+  "get_state",
+  "attr_get",
+  "style_get",
+  "selection_get",
+  "semantic_resolve",
+  "diff",
+  "wait",
+  "wait_for",
+  "wait_stable",
+  "wait_condition",
+  "condition_check",
+  "dom_screenshot",
+  "storage_read",
+  "clipboard_read",
+  "scene_list",
+  "scene_selected",
+  "scene_text",
+  "scene_profile",
+  "scene_hit",
+  "scene_slide_list",
+  "scene_slide_current",
+  "scene_notes",
+  "scene_render",
+  "scene_cursor",
+  "screenshot",
+  "screenshot_background",
+  "page_capture",
+  "ocr",
+  "canvas_list",
+  "canvas_read",
+  "canvas_status",
+  "canvas_log",
+  "canvas_objects",
+  "canvas_model",
+  "canvas_routes",
+  "canvas_ocr",
+  "canvas_diff",
+  "cookies_get",
+  "net_log",
+  "net_headers",
+  "sse_log",
+  "sse_streams",
+  "sse_chunk",
+  "page_comm_log",
+  "page_comm_status",
+  "network_log",
+  "frames_list",
+  "frames_read_tree",
+  "frames_find",
+  "tab_zoom_get",
+  "capabilities",
+  "cdp_tree",
+  "dom_quiet",
+  "input_watch",
+  "input_watch_read"
+]);
+var TAB_FREE_ACTIONS = new Set([
+  "cookies_set",
+  "cookies_delete",
+  "history_search",
+  "history_visits",
+  "history_delete",
+  "history_delete_range",
+  "history_delete_all",
+  "bookmark_tree",
+  "bookmark_search",
+  "bookmark_create",
+  "bookmark_delete",
+  "bookmark_update",
+  "downloads_start",
+  "downloads_search",
+  "downloads_cancel",
+  "downloads_pause",
+  "downloads_resume",
+  "session_list",
+  "session_restore",
+  "notification_create",
+  "notification_clear",
+  "browsing_data_remove",
+  "headers_modify",
+  "keepawake",
+  "idle_state"
+]);
+function isReadAction(type) {
+  return READ_ACTIONS.has(type);
+}
+
 // extension/src/content.ts
-init_snapshot_diff();
+init_page_channel();
+
+// extension/src/content/tree-lines.ts
+var lastTreeLines = new Map;
+var REF_LINE = /\[e\d+(?:_\d+)?[\]|]/;
+function newTreeLines(key, tree) {
+  const lines = tree.split(`
+`).map((l) => l.trim()).filter((l) => REF_LINE.test(l));
+  const before = lastTreeLines.get(key);
+  lastTreeLines.set(key, new Set(lines));
+  return before ? lines.filter((l) => !before.has(l)) : null;
+}
+
+// extension/src/content/snapshot-diff.ts
+init_sensitive();
+init_ref_registry();
+init_a11y_tree();
+init_element_tree();
+var lastSnapshot = [];
+var lastTextLines = null;
+var TEXT_LINE_CAP = 4000;
+var TEXT_LINE_CHARS = 200;
+var TEXT_DIFF_CAP = 200;
+function visibleTextLines() {
+  if (!document.body)
+    return [];
+  const lines = [];
+  for (const raw of safeText(document.body, true).split(`
+`)) {
+    const line = raw.replace(/\s+/g, " ").trim();
+    if (!line)
+      continue;
+    lines.push(line.length > TEXT_LINE_CHARS ? `${line.slice(0, TEXT_LINE_CHARS)}…` : line);
+    if (lines.length >= TEXT_LINE_CAP)
+      break;
+  }
+  return lines;
+}
+function computeTextDiff() {
+  if (lastTextLines === null)
+    return null;
+  const current = visibleTextLines();
+  const count = new Map;
+  for (const line of lastTextLines)
+    count.set(line, (count.get(line) ?? 0) + 1);
+  const added = [];
+  for (const line of current) {
+    const n = count.get(line) ?? 0;
+    if (n > 0)
+      count.set(line, n - 1);
+    else
+      added.push(line);
+  }
+  const removed = [];
+  for (const [line, n] of count)
+    for (let i = 0;i < n; i++)
+      removed.push(line);
+  lastTextLines = current;
+  return { textAdded: added.slice(0, TEXT_DIFF_CAP), textRemoved: removed.slice(0, TEXT_DIFF_CAP), textAddedTotal: added.length, textRemovedTotal: removed.length };
+}
+function cacheSnapshot() {
+  const entries = [];
+  for (const [refId, weakRef] of refRegistry) {
+    const el = weakRef.deref();
+    if (!el || !el.isConnected)
+      continue;
+    entries.push({
+      refId,
+      role: getEffectiveRole(el),
+      name: getAccessibleName(el),
+      value: safeValue(el).slice(0, 40),
+      states: getRelevantAttrs(el)
+    });
+  }
+  lastSnapshot = entries;
+  lastTextLines = visibleTextLines();
+}
+function computeSnapshotDiff() {
+  if (lastSnapshot.length === 0) {
+    return { success: false, error: "no previous snapshot — run 'interceptor tree' first" };
+  }
+  const oldMap = new Map(lastSnapshot.map((e) => [e.refId, e]));
+  const current = [];
+  for (const [refId, weakRef] of refRegistry) {
+    const el = weakRef.deref();
+    if (!el || !el.isConnected)
+      continue;
+    current.push({
+      refId,
+      role: getEffectiveRole(el),
+      name: getAccessibleName(el),
+      value: safeValue(el).slice(0, 40),
+      states: getRelevantAttrs(el)
+    });
+  }
+  const newMap = new Map(current.map((e) => [e.refId, e]));
+  const changes = [];
+  for (const [id] of oldMap) {
+    if (!newMap.has(id))
+      changes.push(`- ${id} (removed)`);
+  }
+  for (const [id, cur] of newMap) {
+    const old = oldMap.get(id);
+    if (!old) {
+      changes.push(`+ ${id} ${cur.role} "${cur.name}" (new)`);
+    } else {
+      if (old.value !== cur.value)
+        changes.push(`~ ${id} value: "${old.value}" → "${cur.value}"`);
+      if (old.states !== cur.states)
+        changes.push(`~ ${id} states: ${old.states} → ${cur.states}`);
+      if (old.name !== cur.name)
+        changes.push(`~ ${id} name: "${old.name}" → "${cur.name}"`);
+    }
+  }
+  lastSnapshot = current;
+  return { success: true, data: changes.length ? changes.join(`
+`) : "no changes" };
+}
+
+// extension/src/content.ts
 init_ref_registry();
 init_a11y_tree();
 
@@ -1990,7 +2173,6 @@ init_element_discovery();
 init_element_tree();
 init_ref_registry();
 init_a11y_tree();
-init_snapshot_diff();
 function getPageState(full = false) {
   setDomDirty(false);
   const elements = getInteractiveElements();
@@ -2139,6 +2321,26 @@ init_input_simulation();
 init_element_discovery();
 init_ref_registry();
 init_sensitive();
+
+// extension/src/content/document-edits.ts
+function markDocumentEdited() {
+  document.__interceptorEdited = true;
+}
+
+// extension/src/content/actions/type.ts
+function isSubmittableField(el) {
+  if (el.tagName === "TEXTAREA")
+    return false;
+  const type = (el.getAttribute("type") || "text").toLowerCase();
+  if (type === "search" || el.getAttribute("role") === "searchbox")
+    return true;
+  const form = el.form;
+  if (!form)
+    return false;
+  if (form.getAttribute("role") === "search")
+    return true;
+  return !!form.querySelector("button:not([type]), button[type=submit], input[type=submit], input[type=image]");
+}
 async function handleInputText(action) {
   const el = resolveElement(action.index, action.ref);
   if (!el)
@@ -2169,7 +2371,8 @@ async function handleInputText(action) {
     }
     inputEl.dispatchEvent(new Event("input", { bubbles: true }));
     inputEl.dispatchEvent(new Event("change", { bubbles: true }));
-    return { success: true, data: { typed: true, elementType: "input", method: "nativeSetter" } };
+    markDocumentEdited();
+    return { success: true, data: { typed: true, elementType: "input", method: "nativeSetter", ...isSubmittableField(inputEl) ? { submittable: true } : {} } };
   }
   if (isContentEditable) {
     if (action.clear) {
@@ -2185,7 +2388,8 @@ async function handleInputText(action) {
         selection.addRange(range);
       }
     }
-    document.execCommand("insertText", false, text);
+    if (document.execCommand("insertText", false, text))
+      markDocumentEdited();
     el.dispatchEvent(new Event("input", { bubbles: true }));
     return { success: true, data: { typed: true, elementType: "contenteditable", method: "execCommand" } };
   }
@@ -2202,6 +2406,7 @@ async function handleInputText(action) {
       el.textContent = "";
     }
     el.textContent = (action.clear ? "" : el.textContent || "") + text;
+    markDocumentEdited();
     el.dispatchEvent(new Event("input", { bubbles: true }));
     return { success: true, data: { typed: true, elementType: `role=${role}`, method: "textContent" } };
   }
@@ -2242,8 +2447,8 @@ async function handleSelectOption(action) {
   if (el.matches(":disabled") || el.getAttribute("aria-disabled") === "true")
     return { success: false, error: "select is disabled" };
   const options = Array.from(el.options);
-  const exact = options.find((option2) => option2.value === action.value);
-  const labels = exact ? [] : options.filter((option2) => option2.label === action.value);
+  const exact = options.find((option) => option.value === action.value);
+  const labels = exact ? [] : options.filter((option) => option.label === action.value);
   const option = exact || (labels.length === 1 ? labels[0] : undefined);
   if (!option)
     return {
@@ -2253,7 +2458,8 @@ async function handleSelectOption(action) {
     };
   if (option.matches(":disabled"))
     return { success: false, error: "option or its optgroup is disabled" };
-  if (el.selectedOptions.length === 1 && el.selectedOptions[0] === option) {
+  const previous = Array.from(el.selectedOptions);
+  if (previous.length === 1 && previous[0] === option) {
     return { success: true, data: { value: option.value, label: option.label, changed: false } };
   }
   el.selectedIndex = options.indexOf(option);
@@ -2261,8 +2467,11 @@ async function handleSelectOption(action) {
   el.dispatchEvent(new Event("change", { bubbles: true }));
   await Promise.resolve();
   if (!el.isConnected || el.selectedOptions.length !== 1 || el.selectedOptions[0] !== option) {
+    if (!el.isConnected || el.selectedOptions.length !== previous.length || previous.some((o) => !o.selected))
+      markDocumentEdited();
     return { success: false, error: "page did not retain the selected option; read the dropdown before retrying" };
   }
+  markDocumentEdited();
   return { success: true, data: { value: option.value, label: option.label, changed: true } };
 }
 async function handleCheck(action) {
@@ -2272,6 +2481,8 @@ async function handleCheck(action) {
   const target = action.checked !== undefined ? !!action.checked : !el.checked;
   if (el.checked !== target) {
     el.checked = target;
+    if (el.checked === target)
+      markDocumentEdited();
     el.dispatchEvent(new Event("change", { bubbles: true }));
     el.dispatchEvent(new Event("input", { bubbles: true }));
   }
@@ -2327,6 +2538,7 @@ async function handleGetPageDimensions(_action) {
 
 // extension/src/content/actions/wait.ts
 init_input_simulation();
+init_deep_query();
 async function handleWait(action) {
   await new Promise((r) => setTimeout(r, action.ms));
   return { success: true };
@@ -2344,24 +2556,66 @@ async function handleWaitStable(action) {
   return { success: true, data: stableResult };
 }
 var quietObserver = null;
-var lastMutation = 0;
+var lastMutation2 = 0;
 var mutations = 0;
-function handleDomQuiet(action) {
+var idleTimer = null;
+var QUIET_OBSERVER_IDLE_MS = 30000;
+function disconnectQuietObserver() {
+  quietObserver?.disconnect();
+  quietObserver = null;
+  if (idleTimer)
+    clearTimeout(idleTimer);
+  idleTimer = null;
+}
+function handleDomQuiet(action, now = performance.now(), pageLast = getLastMutation()) {
   if (action.stop) {
-    quietObserver?.disconnect();
-    quietObserver = null;
+    if (quietObserver && !idleTimer)
+      idleTimer = setTimeout(disconnectQuietObserver, QUIET_OBSERVER_IDLE_MS);
     return { success: true };
+  }
+  if (idleTimer) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
   }
   if (!quietObserver) {
     mutations = 0;
-    lastMutation = performance.now();
+    lastMutation2 = Math.max(lastMutation2, pageLast);
     quietObserver = new MutationObserver((records) => {
       mutations += records.length;
-      lastMutation = performance.now();
+      lastMutation2 = performance.now();
     });
-    quietObserver.observe(document.body ?? document.documentElement, { childList: true, subtree: true, attributes: true });
+    quietObserver.observe(document.body ?? document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
   }
-  return { success: true, data: { quietMs: performance.now() - lastMutation, mutations } };
+  lastMutation2 = Math.max(lastMutation2, pageLast);
+  return { success: true, data: { quietMs: Math.max(0, now - lastMutation2), mutations } };
+}
+function handleConditionCheck(action) {
+  const kind = action.kind;
+  const needle = String(action.text ?? "").toLowerCase();
+  const pageText = () => (document.body?.innerText ?? document.documentElement?.textContent ?? "").toLowerCase();
+  try {
+    switch (kind) {
+      case "text": {
+        const met = pageText().includes(needle);
+        return { success: true, data: { met, observed: met ? `found "${action.text}"` : `"${action.text}" not on the page` } };
+      }
+      case "gone": {
+        const met = !pageText().includes(needle);
+        return { success: true, data: { met, observed: met ? `"${action.text}" is not on the page` : `"${action.text}" is still on the page` } };
+      }
+      case "selector":
+      case "gone_selector": {
+        const found = queryAllDeep(action.selector).length;
+        const want = typeof action.count === "number" ? action.count : 1;
+        const met = kind === "selector" ? found >= want : found === 0;
+        return { success: true, data: { met, observed: `${found} match${found === 1 ? "" : "es"} for ${action.selector}`, count: found } };
+      }
+      default:
+        return { success: false, error: `unknown wait condition '${kind}'` };
+    }
+  } catch (err) {
+    return { success: false, error: `invalid selector '${action.selector}': ${err.message}` };
+  }
 }
 
 // extension/src/content/actions/input-watch.ts
@@ -2460,6 +2714,7 @@ async function handleDrag(action) {
 }
 
 // extension/src/content/actions/file.ts
+init_page_channel();
 init_input_simulation();
 function base64ToBytes(b64) {
   const binary = atob(b64);
@@ -2514,7 +2769,7 @@ function bridgedDrop(target, bytes, name, type) {
       if (settled)
         return;
       settled = true;
-      target.removeEventListener("__interceptor_file_drop_ack", onAck, true);
+      target.removeEventListener(CH.fileDropAck, onAck, true);
       clearTimeout(timer);
       try {
         URL.revokeObjectURL(blobUrl);
@@ -2527,9 +2782,9 @@ function bridgedDrop(target, bytes, name, type) {
         return;
       finish(detail.ok === true);
     };
-    target.addEventListener("__interceptor_file_drop_ack", onAck, true);
+    target.addEventListener(CH.fileDropAck, onAck, true);
     const timer = setTimeout(() => finish(false), 3000);
-    target.dispatchEvent(new CustomEvent("__interceptor_file_drop", {
+    target.dispatchEvent(new CustomEvent(CH.fileDrop, {
       bubbles: true,
       detail: { id, blobUrl, name, type, x, y }
     }));
@@ -2570,17 +2825,17 @@ function verifyUploaded(target, fileName, nameAlreadyPresent) {
 function stageForPicker(bytes, name, type) {
   const blob = new Blob([bytes.buffer], { type: type || "application/octet-stream" });
   const blobUrl = URL.createObjectURL(blob);
-  document.dispatchEvent(new CustomEvent("__interceptor_stage_file", {
+  document.dispatchEvent(new CustomEvent(CH.stageFile, {
     detail: { blobUrl, name, type }
   }));
 }
 var chunkBuffers = new Map;
 function handleFileUploadChunk(action) {
   const uploadId = String(action.uploadId || "");
-  const seq2 = Number(action.seq);
+  const seq = Number(action.seq);
   const total = Number(action.total);
   const chunk = typeof action.chunk === "string" ? action.chunk : "";
-  if (!uploadId || !Number.isInteger(seq2) || !Number.isInteger(total) || total <= 0) {
+  if (!uploadId || !Number.isInteger(seq) || !Number.isInteger(total) || total <= 0) {
     return { success: false, error: "file_upload_chunk: malformed chunk header" };
   }
   let buf = chunkBuffers.get(uploadId);
@@ -2588,10 +2843,10 @@ function handleFileUploadChunk(action) {
     buf = { parts: new Array(total).fill(null), total };
     chunkBuffers.set(uploadId, buf);
   }
-  if (seq2 < 0 || seq2 >= buf.total) {
-    return { success: false, error: `file_upload_chunk: seq ${seq2} out of range 0..${buf.total - 1}` };
+  if (seq < 0 || seq >= buf.total) {
+    return { success: false, error: `file_upload_chunk: seq ${seq} out of range 0..${buf.total - 1}` };
   }
-  buf.parts[seq2] = chunk;
+  buf.parts[seq] = chunk;
   const received = buf.parts.reduce((n, p) => n + (p !== null ? 1 : 0), 0);
   return { success: true, data: { buffered: received, of: buf.total } };
 }
@@ -2644,12 +2899,14 @@ async function handleFileUpload(action) {
     const dt = new DataTransfer;
     dt.items.add(file);
     fileInput.files = dt.files;
+    if (fileInput.files.length > 0)
+      markDocumentEdited();
     fileInput.dispatchEvent(new Event("input", { bubbles: true }));
     fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-    const verified2 = fileInput.files.length > 0;
+    const verified = fileInput.files.length > 0;
     return {
       success: true,
-      data: { method: "input", fileName, size: bytes.byteLength, verified: verified2, multiple: fileInput.multiple, accept: fileInput.accept || null }
+      data: { method: "input", fileName, size: bytes.byteLength, verified, multiple: fileInput.multiple, accept: fileInput.accept || null }
     };
   }
   const target = el;
@@ -2660,6 +2917,8 @@ async function handleFileUpload(action) {
     isolatedDrop(target, file);
   const method = bridged ? "dropzone-trusted" : "dropzone-isolated";
   const verified = await verifyUploaded(target, fileName, nameAlreadyPresent);
+  if (verified || !target.isConnected)
+    markDocumentEdited();
   return {
     success: true,
     data: {
@@ -3055,7 +3314,7 @@ async function handleExtractText(action) {
     const raw = safeText(el).trim();
     return { success: true, data: withTruncationMarker(raw, Math.min(maxChars, ELEMENT_MAX_CHARS)) };
   }
-  return { success: true, data: withTruncationMarker(safeText(document.body, true), maxChars) };
+  return { success: true, data: withTruncationMarker(safeText(document.body, true), maxChars), ...document.hidden ? { hidden: true } : {} };
 }
 async function handleExtractMarkdown(action) {
   const maxChars = typeof action.maxChars === "number" && action.maxChars > 0 ? action.maxChars : DEFAULT_TEXT_MAX_CHARS;
@@ -3486,13 +3745,13 @@ init_element_discovery();
 init_a11y_tree();
 init_input_simulation();
 init_sensitive();
-function findRenderedText(renderedText2, rawQuery, limit = 10, contextChars = 80) {
+function findRenderedText(renderedText, rawQuery, limit = 10, contextChars = 80) {
   const query = rawQuery.trim();
   const boundedLimit = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 10;
   const matches = [];
   let total = 0;
   if (query.length > 0) {
-    const haystack = renderedText2.toLowerCase();
+    const haystack = renderedText.toLowerCase();
     const needle = query.toLowerCase();
     let from = 0;
     while (from <= haystack.length - needle.length) {
@@ -3503,14 +3762,14 @@ function findRenderedText(renderedText2, rawQuery, limit = 10, contextChars = 80
       total++;
       if (matches.length < boundedLimit) {
         const snippetStart = Math.max(0, start - contextChars);
-        const snippetEnd = Math.min(renderedText2.length, end + contextChars);
+        const snippetEnd = Math.min(renderedText.length, end + contextChars);
         const prefix = snippetStart > 0 ? "…" : "";
-        const suffix = snippetEnd < renderedText2.length ? "…" : "";
+        const suffix = snippetEnd < renderedText.length ? "…" : "";
         matches.push({
           start,
           end,
-          matchedText: renderedText2.slice(start, end),
-          snippet: `${prefix}${renderedText2.slice(snippetStart, snippetEnd).replace(/\s+/g, " ").trim()}${suffix}`
+          matchedText: renderedText.slice(start, end),
+          snippet: `${prefix}${renderedText.slice(snippetStart, snippetEnd).replace(/\s+/g, " ").trim()}${suffix}`
         });
       }
       from = end;
@@ -3520,7 +3779,7 @@ function findRenderedText(renderedText2, rawQuery, limit = 10, contextChars = 80
     total,
     returned: matches.length,
     truncated: total > matches.length,
-    scannedCharacters: renderedText2.length,
+    scannedCharacters: renderedText.length,
     scanTruncated: false,
     matches
   };
@@ -3816,7 +4075,7 @@ function discoverAdaptiveSceneObjects(opts) {
     return opts?.type ? cachedDiscovery.objects.filter((o) => o.type === opts.type) : cachedDiscovery.objects;
   }
   const out = [];
-  const seen2 = new Set;
+  const seen = new Set;
   walkWithShadow(document.body, (el) => {
     const candidate = maybeClassifyCandidate(el);
     if (!candidate)
@@ -3825,9 +4084,9 @@ function discoverAdaptiveSceneObjects(opts) {
       return;
     const rect = boundingBox(candidate.el);
     const key = `${candidate.type}:${candidate.strategy}:${normalizeRect(rect)}`;
-    if (seen2.has(key))
+    if (seen.has(key))
       return;
-    seen2.add(key);
+    seen.add(key);
     const id = getOrAssignSceneId(candidate.el, candidate.type, candidate.strategy);
     out.push({
       id,
@@ -3966,7 +4225,10 @@ function writeToFocusedWritableSurface(text, clear = false) {
     surface.element.focus();
   } catch {}
   if (surface.kind === "input" || surface.kind === "textarea" || surface.kind === "hidden-input" || surface.kind === "application-proxy") {
-    const ok = setInputValue(surface.element, next);
+    const field = surface.element;
+    const ok = setInputValue(field, next);
+    if (ok || field.value !== current)
+      markDocumentEdited();
     return {
       success: ok,
       error: ok ? undefined : "focused input surface did not accept the value update",
@@ -3984,6 +4246,8 @@ function writeToFocusedWritableSurface(text, clear = false) {
       surface.element.dispatchEvent(new Event("input", { bubbles: true }));
       const updated = surface.element.textContent || "";
       const verified = clear ? updated === text : updated.includes(text);
+      if (verified || updated !== current)
+        markDocumentEdited();
       return {
         success: verified,
         error: verified ? undefined : "contenteditable surface did not reflect inserted text",
@@ -3999,6 +4263,8 @@ function writeToFocusedWritableSurface(text, clear = false) {
     surface.element.dispatchEvent(new Event("input", { bubbles: true }));
     const updated = surface.element.textContent || "";
     const verified = updated === next;
+    if (verified || updated !== current)
+      markDocumentEdited();
     return {
       success: verified,
       error: verified ? undefined : "textbox surface did not reflect inserted text",
@@ -4012,11 +4278,11 @@ function selectedAdaptiveScene() {
   const writable = findFocusedWritableSurface();
   if (writable) {
     const id = getOrAssignSceneId(writable.element, "text", "focused-writable");
-    const label2 = getAccessibleName(writable.element) || writable.element.getAttribute("aria-label") || writable.kind;
+    const label = getAccessibleName(writable.element) || writable.element.getAttribute("aria-label") || writable.kind;
     return {
       has: true,
       id,
-      label: label2,
+      label,
       text: maskSensitiveText(writable.element, writable.text).slice(0, 200),
       extras: {
         kind: writable.kind,
@@ -4433,21 +4699,21 @@ var FILMSTRIP_ID = /^filmstrip-slide-(\d+)-(gd[a-z0-9_-]+)$/i;
 function gatherSlides() {
   const all = Array.from(document.querySelectorAll('g[id^="filmstrip-slide-"]'));
   const byIndex = new Map;
-  for (const g2 of all) {
-    if (g2.id.endsWith("-bg"))
+  for (const g of all) {
+    if (g.id.endsWith("-bg"))
       continue;
-    const m = g2.id.match(FILMSTRIP_ID);
+    const m = g.id.match(FILMSTRIP_ID);
     if (!m)
       continue;
     const index = parseInt(m[1], 10);
     if (byIndex.has(index))
       continue;
-    const rect = boundingBox(g2);
-    const img = g2.querySelector("image");
+    const rect = boundingBox(g);
+    const img = g.querySelector("image");
     const blob = img ? img.getAttribute("xlink:href") || img.getAttribute("href") || undefined : undefined;
-    const wrapper = g2.closest("g.punch-filmstrip-thumbnail");
+    const wrapper = g.closest("g.punch-filmstrip-thumbnail");
     const pageId = wrapper?.getAttribute("data-slide-page-id") || undefined;
-    byIndex.set(index, { index, id: g2.id, rect, blobUrl: blob, pageId });
+    byIndex.set(index, { index, id: g.id, rect, blobUrl: blob, pageId });
   }
   const out = Array.from(byIndex.values()).sort((a, b) => a.index - b.index);
   const current = currentSlideId();
@@ -4857,7 +5123,7 @@ async function handleCanvasAction(action) {
         const resolved = canvasResolve(id, profileOverride);
         if (!resolved.success)
           return resolved;
-        const { clickElementCenter: clickElementCenter2, dblclickElementCenter: dblclickElementCenter2 } = await Promise.resolve().then(() => (init_ops(), exports_ops));
+        await Promise.resolve().then(() => init_ops());
         const target = resolved.data;
         const beforeSelection = canvasSelected(profileOverride);
         const cx = Math.round(target.rect.cx);
@@ -4875,18 +5141,18 @@ async function handleCanvasAction(action) {
         }
         if (action.type === "scene_dblclick") {
           if (target.element)
-            dblclickElementCenter2(target.element);
+            dblclickElementCenter(target.element);
           else {
             const clicked = document.elementFromPoint(cx, cy);
             if (clicked)
-              dblclickElementCenter2(clicked);
+              dblclickElementCenter(clicked);
           }
           return {
             success: true,
             data: { id, clicked: true, at: { x: cx, y: cy }, method: "synthetic" }
           };
         }
-        const click = target.element ? () => clickElementCenter2(target.element) : await Promise.resolve().then(() => (init_ops(), exports_ops)).then(({ clickAtViewport: clickAtViewport3 }) => () => clickAtViewport3(cx, cy));
+        const click = target.element ? () => clickElementCenter(target.element) : await Promise.resolve().then(() => (init_ops(), {})).then(({}) => () => clickAtViewport(cx, cy));
         const mutation = waitForMutation(200);
         click();
         const mutated = await mutation;
@@ -5016,11 +5282,11 @@ function buildStyledClone(src, collect) {
     } catch {}
   }
   if (tag === "svg") {
-    const c2 = el.cloneNode(true);
+    const c = el.cloneNode(true);
     try {
-      inlineComputedStyle(el, c2, collect);
+      inlineComputedStyle(el, c, collect);
     } catch {}
-    return c2;
+    return c;
   }
   const c = el.cloneNode(false);
   if (c.style)
@@ -5198,9 +5464,12 @@ function describeRenderError(err) {
 }
 
 // extension/src/content.ts
+init_sensitive();
 var __interceptorContentGlobal = globalThis;
 var __interceptorContentAlreadyLoaded = __interceptorContentGlobal.__interceptorContentLoaded === true;
 __interceptorContentGlobal.__interceptorContentLoaded = true;
+if (!__interceptorContentAlreadyLoaded)
+  watchCredentialReveals(document);
 if (!__interceptorContentAlreadyLoaded)
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg.type === "execute_action") {
@@ -5217,7 +5486,12 @@ if (!__interceptorContentAlreadyLoaded)
     }
   });
 async function handleAction(action) {
-  const warnDirty = getDomDirty();
+  const warnDirty = getDomDirty() && !isReadAction(action.type) && (action.ref !== undefined || action.index !== undefined);
+  if (!isReadAction(action.type)) {
+    try {
+      document.dispatchEvent(new CustomEvent(CH.act));
+    } catch {}
+  }
   const wantChanges = !!action.changes;
   if (wantChanges)
     cacheSnapshot();
@@ -5347,17 +5621,16 @@ async function executeAction(action) {
         const root = wantsTarget ? resolveElement(action.index, action.ref) : document.body;
         if (wantsTarget && !root)
           return staleElementError(action, "read");
-        const treeOutput = buildA11yTree(root || document.body, 0, maxDepth, filter, includeStyle, treeFormat);
+        const treeOutput = buildA11yTree(root || document.body, 0, maxDepth, filter, includeStyle, treeFormat, { viewport: action.viewport === true });
         const truncated = treeOutput.length > maxChars ? treeOutput.slice(0, maxChars) + `
-... (tree truncated at ${maxChars} chars: pass --tree-format compact, scope with 'read e<ref>', or raise INTERCEPTOR_TREE_MAX_CHARS)` : treeOutput;
+... (tree truncated at ${maxChars} chars: pass --viewport for what is on screen, scope with 'read e<ref>', or raise INTERCEPTOR_TREE_MAX_CHARS)` : treeOutput;
+        setDomDirty(false);
         cacheSnapshot();
-        return { success: true, data: truncated };
+        const treeAdded = wantsTarget ? null : newTreeLines(`${filter}|${treeFormat}|${action.viewport === true}`, treeOutput);
+        return { success: true, data: truncated, ...treeAdded ? { treeAdded } : {} };
       }
       case "diff": {
         const textDiff = computeTextDiff() ?? {};
-        if (!getDomDirty() && (await Promise.resolve().then(() => (init_snapshot_diff(), exports_snapshot_diff))).lastSnapshot.length > 0) {
-          return { success: true, data: { changes: 0, added: [], removed: [], changed: [], ...textDiff } };
-        }
         const diffResult = computeSnapshotDiff();
         if (diffResult.success && typeof diffResult.data === "string") {
           const lines = diffResult.data === "no changes" ? [] : diffResult.data.split(`
@@ -5415,6 +5688,8 @@ async function executeAction(action) {
         return handleWaitStable(action);
       case "dom_quiet":
         return handleDomQuiet(action);
+      case "condition_check":
+        return handleConditionCheck(action);
       case "input_watch":
         return handleInputWatch(action);
       case "input_watch_read":

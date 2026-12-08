@@ -10,6 +10,11 @@ describe("evaluate CSP fallback helpers", () => {
     expect(isCspEvalError("ReferenceError: foo is not defined")).toBe(false)
   })
 
+  test("detects Chrome's Trusted Types eval refusal (singular 'Trusted Type')", () => {
+    // What a page with require-trusted-types-for 'script' returns when no policy is available.
+    expect(isCspEvalError("Evaluating a string as JavaScript violates this document's Trusted Type assignment requirements.")).toBe(true)
+  })
+
   test("builds one shared session rule that strips CSP response headers for the listed tabs", () => {
     const rule = buildCspBypassRule([321, 654])
     expect(rule.id).toBe(910000)

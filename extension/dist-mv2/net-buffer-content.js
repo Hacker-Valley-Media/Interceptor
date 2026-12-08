@@ -1,3 +1,32 @@
+// extension/src/page-channel.ts
+var prefix = "ubunvqwodl";
+var CH = {
+  net: `${prefix}.n`,
+  headers: `${prefix}.h`,
+  pageComm: `${prefix}.p`,
+  sse: `${prefix}.s`,
+  sseOpen: `${prefix}.so`,
+  sseDone: `${prefix}.sd`,
+  sseClose: `${prefix}.sc`,
+  sseError: `${prefix}.se`,
+  setOverrides: `${prefix}.o`,
+  click: `${prefix}.c`,
+  clickAck: `${prefix}.ca`,
+  fileDrop: `${prefix}.d`,
+  fileDropAck: `${prefix}.da`,
+  stageFile: `${prefix}.f`,
+  canvasLog: `${prefix}.cl`,
+  canvasObject: `${prefix}.co`,
+  netHello: `${prefix}.nh`,
+  pageHello: `${prefix}.ph`,
+  canvasHello: `${prefix}.ch`,
+  mask: `${prefix}.m`,
+  act: `${prefix}.a`,
+  keepalive: `${prefix}.k`,
+  canvasObserver: `${prefix}.ob`,
+  ttPolicy: `${prefix}.t`
+};
+
 // extension/src/content/net-buffer.ts
 var NET_BUFFER_CAP = 500;
 var netBuffer = [];
@@ -7,7 +36,7 @@ var pageCommBuffer = [];
 var PAGE_COMM_CAP = 1000;
 var pageCommState = globalThis;
 pageCommState.__interceptorPageCommSnapshot = () => pageCommBuffer.slice();
-document.addEventListener("__interceptor_net", (e) => {
+document.addEventListener(CH.net, (e) => {
   try {
     const entry = { ...e.detail, tabUrl: location.href };
     if (netBuffer.length >= NET_BUFFER_CAP)
@@ -15,7 +44,7 @@ document.addEventListener("__interceptor_net", (e) => {
     netBuffer.push(entry);
   } catch {}
 });
-document.addEventListener("__interceptor_headers", (e) => {
+document.addEventListener(CH.headers, (e) => {
   try {
     const entry = e.detail;
     if (capturedHeaders.length >= HEADER_CAP)
@@ -23,7 +52,7 @@ document.addEventListener("__interceptor_headers", (e) => {
     capturedHeaders.push(entry);
   } catch {}
 });
-document.addEventListener("__interceptor_page_comm", (e) => {
+document.addEventListener(CH.pageComm, (e) => {
   try {
     const entry = { ...e.detail, tabUrl: location.href };
     if (pageCommBuffer.length >= PAGE_COMM_CAP)
@@ -34,7 +63,7 @@ document.addEventListener("__interceptor_page_comm", (e) => {
 var activeStreams = new Map;
 var completedStreams = [];
 var COMPLETED_SSE_CAP = 50;
-document.addEventListener("__interceptor_sse", (e) => {
+document.addEventListener(CH.sse, (e) => {
   try {
     const d = e.detail;
     if (!d || !d.url)
@@ -50,7 +79,7 @@ document.addEventListener("__interceptor_sse", (e) => {
     stream.totalBytes += d.chunk.length;
   } catch {}
 });
-document.addEventListener("__interceptor_sse_done", (e) => {
+document.addEventListener(CH.sseDone, (e) => {
   try {
     const d = e.detail;
     if (!d || !d.url)
@@ -75,7 +104,7 @@ document.addEventListener("__interceptor_sse_done", (e) => {
     }
   } catch {}
 });
-document.addEventListener("__interceptor_sse_close", (e) => {
+document.addEventListener(CH.sseClose, (e) => {
   try {
     const d = e.detail;
     if (d?.url) {
@@ -100,7 +129,16 @@ document.addEventListener("__interceptor_sse_close", (e) => {
     }
   } catch {}
 });
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg.type === "net_buffer_push") {
+    if (sender.id !== chrome.runtime.id || sender.tab || !msg.entry || typeof msg.entry.url !== "string")
+      return false;
+    if (netBuffer.length >= NET_BUFFER_CAP)
+      netBuffer.shift();
+    netBuffer.push({ ...msg.entry, tabUrl: location.href });
+    sendResponse({ success: true });
+    return true;
+  }
   if (msg.type === "get_net_log") {
     try {
       let entries = netBuffer.slice();
@@ -171,7 +209,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
   if (msg.type === "set_net_overrides") {
     try {
-      document.dispatchEvent(new CustomEvent("__interceptor_set_overrides", { detail: msg.rules || [] }));
+      document.dispatchEvent(new CustomEvent(CH.setOverrides, { detail: msg.rules || [] }));
       sendResponse({ success: true });
     } catch (err) {
       sendResponse({ success: false, error: err.message });
@@ -180,7 +218,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
   if (msg.type === "clear_net_overrides") {
     try {
-      document.dispatchEvent(new CustomEvent("__interceptor_set_overrides", { detail: [] }));
+      document.dispatchEvent(new CustomEvent(CH.setOverrides, { detail: [] }));
       sendResponse({ success: true });
     } catch (err) {
       sendResponse({ success: false, error: err.message });
@@ -254,3 +292,19 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
 });
+
+// extension/src/content/document-edits.ts
+function markDocumentEdited() {
+  document.__interceptorEdited = true;
+}
+
+// extension/src/net-buffer-content.ts
+if (document.__interceptorEdited === undefined) {
+  document.__interceptorEdited = false;
+  const onEdit = (event) => {
+    if (event.isTrusted)
+      markDocumentEdited();
+  };
+  document.addEventListener("input", onEdit, true);
+  document.addEventListener("change", onEdit, true);
+}

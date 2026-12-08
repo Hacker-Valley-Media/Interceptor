@@ -26,6 +26,7 @@
 		5FA4594A300E2869000B5D4C /* manifest.json in Resources */ = {isa = PBXBuildFile; fileRef = 5FA45941300E2869000B5D4C /* manifest.json */; };
 		5FA4594B300E2869000B5D4C /* content.js in Resources */ = {isa = PBXBuildFile; fileRef = 5FA45942300E2869000B5D4C /* content.js */; };
 		5FA4594C300E2869000B5D4C /* inject-net.js in Resources */ = {isa = PBXBuildFile; fileRef = 5FA45943300E2869000B5D4C /* inject-net.js */; };
+		5FA4595A300E2869000B5D4C /* inject-page.js in Resources */ = {isa = PBXBuildFile; fileRef = 5FA4595B300E2869000B5D4C /* inject-page.js */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -75,6 +76,7 @@
 		5FA45941300E2869000B5D4C /* manifest.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = manifest.json; path = Resources/manifest.json; sourceTree = "<group>"; };
 		5FA45942300E2869000B5D4C /* content.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = content.js; path = Resources/content.js; sourceTree = "<group>"; };
 		5FA45943300E2869000B5D4C /* inject-net.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = "inject-net.js"; path = "Resources/inject-net.js"; sourceTree = "<group>"; };
+		5FA4595B300E2869000B5D4C /* inject-page.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = "inject-page.js"; path = "Resources/inject-page.js"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -159,6 +161,7 @@
 				5FA45941300E2869000B5D4C /* manifest.json */,
 				5FA45942300E2869000B5D4C /* content.js */,
 				5FA45943300E2869000B5D4C /* inject-net.js */,
+				5FA4595B300E2869000B5D4C /* inject-page.js */,
 			);
 			name = Resources;
 			path = "InterceptorSafari Extension";
@@ -270,6 +273,7 @@
 				5FA45948300E2869000B5D4C /* inject-canvas.js in Resources */,
 				5FA45949300E2869000B5D4C /* icons in Resources */,
 				5FA4594C300E2869000B5D4C /* inject-net.js in Resources */,
+				5FA4595A300E2869000B5D4C /* inject-page.js in Resources */,
 				5FA45946300E2869000B5D4C /* net-buffer-content.js in Resources */,
 				5FA45945300E2869000B5D4C /* popup.js in Resources */,
 			);
@@ -447,7 +451,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2.1.19;
+				CURRENT_PROJECT_VERSION = 2.1.20;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_USER_SELECTED_FILES = readonly;
@@ -461,7 +465,7 @@
 					"@executable_path/../../../../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 10.14;
-				MARKETING_VERSION = 2.1.19;
+				MARKETING_VERSION = 2.1.20;
 				OTHER_LDFLAGS = (
 					"-framework",
 					SafariServices,
@@ -481,7 +485,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2.1.19;
+				CURRENT_PROJECT_VERSION = 2.1.20;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_USER_SELECTED_FILES = readonly;
@@ -495,7 +499,7 @@
 					"@executable_path/../../../../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 10.14;
-				MARKETING_VERSION = 2.1.19;
+				MARKETING_VERSION = 2.1.20;
 				OTHER_LDFLAGS = (
 					"-framework",
 					SafariServices,
@@ -518,7 +522,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 2.1.19;
+				CURRENT_PROJECT_VERSION = 2.1.20;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
@@ -533,7 +537,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 2.1.19;
+				MARKETING_VERSION = 2.1.20;
 				OTHER_LDFLAGS = (
 					"-framework",
 					SafariServices,
@@ -559,7 +563,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 2.1.19;
+				CURRENT_PROJECT_VERSION = 2.1.20;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
@@ -574,7 +578,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 2.1.19;
+				MARKETING_VERSION = 2.1.20;
 				OTHER_LDFLAGS = (
 					"-framework",
 					SafariServices,

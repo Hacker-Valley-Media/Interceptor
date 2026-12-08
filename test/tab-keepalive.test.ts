@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { parseTabsCommand } from "../cli/commands/tabs"
-import { IK_KEEPALIVE } from "../extension/src/inject-keys"
+import { CH } from "../extension/src/page-channel"
 
 // `tab keepalive <id>`: CLI parse, background handler, and the
 // listeners that re-apply the flag after navigation and forget closed tabs.
@@ -72,7 +72,7 @@ describe("tab keepalive — handler", () => {
     expect(call.target).toEqual({ tabId: 7, allFrames: true })
     expect(call.world).toBe("MAIN")
     expect(call.injectImmediately).toBe(true)
-    expect(call.args).toEqual([IK_KEEPALIVE, true])
+    expect(call.args).toEqual([CH.keepalive, true])
     expect(fake.store.get("keepalive:7")).toBe(true)
     const data = result.data as { keepalive: boolean; note: string }
     expect(data.keepalive).toBe(true)
@@ -120,7 +120,7 @@ describe("tab keepalive — handler", () => {
     expect(fake.executeCalls.length).toBe(2)
     expect((fake.executeCalls[0] as { target: unknown }).target).toEqual({ tabId: 7, frameIds: [0] })
     expect((fake.executeCalls[1] as { target: unknown; args: unknown[] }).target).toEqual({ tabId: 7, frameIds: [3] })
-    expect((fake.executeCalls[1] as { args: unknown[] }).args).toEqual([IK_KEEPALIVE, true])
+    expect((fake.executeCalls[1] as { args: unknown[] }).args).toEqual([CH.keepalive, true])
     fake.removed[0](7)
     await new Promise(r => setTimeout(r, 0))
     expect(fake.store.has("keepalive:7")).toBe(false)

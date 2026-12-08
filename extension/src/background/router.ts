@@ -26,6 +26,7 @@ import { handleCdpNetworkActions } from "./capabilities/cdp-network-actions"
 import { handleMonitorActions, registerMonitorListeners } from "./capabilities/monitor"
 import { handlePowerIdleActions } from "./keepawake"
 import { registerKeepaliveListeners } from "./tab-keepalive"
+import { registerFrameNetCapture } from "./frame-net"
 import { registerSessionRuleCleanup } from "./session-rules"
 
 // Keep this module import-safe. `transport.ts` imports the message dispatcher,
@@ -38,6 +39,7 @@ export function initializeActionRouter(): void {
   registerMonitorListeners()
   restorePageCommCaptureConfig()
   registerKeepaliveListeners()
+  registerFrameNetCapture()
   registerSessionRuleCleanup()
 }
 
