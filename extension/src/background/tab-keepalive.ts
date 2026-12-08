@@ -7,7 +7,7 @@
 // Deliberately NOT a heartbeat: the flag is written once by the command that
 // set it, plays no audio, and touches none of the tab-lifecycle sweep guards
 // (pinned / audible / active), so an idle keep-alive tab is still swept.
-import { IK_KEEPALIVE } from "../inject-keys"
+import { CH } from "../page-channel"
 
 type ActionResult = { success: boolean; error?: string; data?: unknown; tabId?: number }
 
@@ -46,14 +46,13 @@ export async function applyKeepalive(tabId: number, on: boolean, frameId?: numbe
     target: frameId === undefined ? { tabId, allFrames: true } : { tabId, frameIds: [frameId] },
     world: "MAIN" as chrome.scripting.ExecutionWorld,
     injectImmediately: true,
-    args: [IK_KEEPALIVE, on],
-    // Serialised and recompiled in the page: no lexical scope, so the symbol
-    // is re-derived from the string (see inject-keys.ts).
-    func: (key: string, enable: boolean) => {
-      const state = (window as unknown as Record<symbol, { set?: (v: boolean) => boolean } | undefined>)[Symbol.for(key)]
-      if (!state || typeof state.set !== "function") return false
-      state.set(enable)
-      return true
+    args: [CH.keepalive, on],
+    // Serialised and recompiled in the page: no lexical scope, so the event
+    // name comes in as an argument. inject-net answers by setting `ok`.
+    func: (eventName: string, enable: boolean) => {
+      const detail: { on: boolean; ok?: boolean } = { on: enable }
+      try { document.dispatchEvent(new CustomEvent(eventName, { detail })) } catch {}
+      return detail.ok === true
     }
   })
   const main = results.find(r => r.frameId === 0) ?? results[0]

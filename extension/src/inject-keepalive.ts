@@ -11,8 +11,13 @@
 // IntersectionObserver / ResizeObserver callbacks need a real lifecycle update,
 // so those stay quiet; the CLI result says so.
 //
-// Symbol-keyed and non-enumerable like the other MAIN-world state (see
-// inject-keys.ts): the page cannot list it, only a caller that knows the key.
+// The hooks are shells (inject-native.ts) that always run the native function
+// first, so a page sees the browser's text, descriptors, and errors.
+// A page's animation-frame callback goes to the browser as it is: a stack taken
+// inside it has no frame of ours. The state is
+// returned to inject-net, which flips it when the background sends the
+// keep-alive event; nothing is stored on the page.
+import { natives, replaceMethod, wrapApply, wrapGetter } from "./inject-native"
 
 export type KeepaliveState = {
   on: boolean
@@ -36,10 +41,7 @@ function inheritedDescriptor(obj: object, name: string): Found | undefined {
   return undefined
 }
 
-export function installRenderKeepalive(win: Window & typeof globalThis, key: symbol): KeepaliveState | null {
-  const slot = win as unknown as Record<symbol, KeepaliveState | undefined>
-  if (slot[key]) return slot[key] as KeepaliveState
-
+export function installRenderKeepalive(win: Window & typeof globalThis): KeepaliveState | null {
   const doc = win.document
   const vis = inheritedDescriptor(doc, "visibilityState")
   const hidden = inheritedDescriptor(doc, "hidden")
@@ -48,17 +50,36 @@ export function installRenderKeepalive(win: Window & typeof globalThis, key: sym
   const nativeCaf = win.cancelAnimationFrame
   if (!vis?.desc.get || !hidden?.desc.get || typeof hasFocus?.desc.value !== "function" ||
       typeof nativeRaf !== "function" || typeof nativeCaf !== "function") return null
-  const origVis = vis.desc.get
   const origHidden = hidden.desc.get
   const origHasFocus = hasFocus.desc.value as (this: Document) => boolean
 
   const realHidden = (): boolean => {
-    try { return !!origHidden.call(doc) } catch { return false }
+    try { return !!natives.apply(origHidden, doc, []) } catch { return false }
   }
+  // Taken now: a page that replaces performance.now later does not see our calls.
+  const perf = win.performance
+  const perfNow = perf.now
+  const now = (): number => natives.apply(perfNow, perf, []) as number
 
-  // Every rAF callback is tracked until the native frame or the timer drain
-  // runs it, whichever comes first; never both.
-  const pending = new Map<number, FrameRequestCallback>()
+  // Requests the browser has not delivered yet, with the time each was made.
+  // A page's callback is handed to the browser unwrapped, so it runs as its own
+  // function; the drain cancels the native request before calling it, so it
+  // never runs twice. Tracked: every request made while the tab is hidden (a
+  // hidden tab never delivers it), and while keep-alive is on also the ones made
+  // while visible, since the tab may hide before the browser paints them. Those
+  // are dropped once delivered: a frame delivers every request made before it
+  // started, and one internal frame callback per frame (keep-alive on only)
+  // reads that start time.
+  const pending = new Map<number, { cb: FrameRequestCallback; at: number }>()
+  let sentinel = 0
+  const armSentinel = (): void => {
+    if (sentinel || !state.on || realHidden() || pending.size === 0) return
+    sentinel = natives.apply(nativeRaf, win, [(frameStart: number) => {
+      sentinel = 0
+      for (const [id, entry] of pending) if (entry.at < frameStart) pending.delete(id)
+      armSentinel()
+    }]) as number
+  }
   let timer: number | null = null
 
   const state: KeepaliveState = {
@@ -84,13 +105,13 @@ export function installRenderKeepalive(win: Window & typeof globalThis, key: sym
     if (!state.on || !realHidden() || pending.size === 0) return
     const batch = Array.from(pending.entries())
     pending.clear()
-    const now = win.performance.now()
-    for (const [id, cb] of batch) {
+    const frameTime = now()
+    for (const [id, { cb }] of batch) {
       // The native request is cancelled too: a hidden tab never delivers it,
       // so without this every drained frame would stay queued in Chromium
       // (about 60 closures per second) and all fire at once on the next paint.
-      nativeCaf.call(win, id)
-      try { cb(now) } catch {}
+      natives.apply(nativeCaf, win, [id])
+      try { cb(frameTime) } catch {}
     }
   }
   let worker: Worker | null = null
@@ -117,45 +138,47 @@ export function installRenderKeepalive(win: Window & typeof globalThis, key: sym
     if (timer !== null) { win.clearTimeout(timer); timer = null }
   }
   const ensureDrain = (): void => {
+    // Visible with keep-alive off: the browser delivers everything itself.
+    if (!realHidden() && !state.on) pending.clear()
     if (state.on && realHidden()) startTicker()
-    else stopTicker()
+    else { stopTicker(); armSentinel() }
   }
 
-  win.requestAnimationFrame = function (cb: FrameRequestCallback): number {
-    const id: number = nativeRaf.call(win, (ts: number) => {
-      if (!pending.has(id)) return
-      pending.delete(id)
-      cb(ts)
-    })
-    pending.set(id, cb)
-    ensureDrain()
+  // A non-function callback goes straight to the native call, which throws its own TypeError.
+  replaceMethod(win, "requestAnimationFrame", () => wrapApply(nativeRaf, (raf, self, args) => {
+    const id = natives.apply(raf, self, args) as number
+    const cb = args[0]
+    if (typeof cb === "function" && (state.on || realHidden())) {
+      pending.set(id, { cb: cb as FrameRequestCallback, at: now() })
+      ensureDrain()
+    }
     return id
-  }
-  win.cancelAnimationFrame = function (id: number): void {
-    pending.delete(id)
-    nativeCaf.call(win, id)
-  }
+  }))
+  replaceMethod(win, "cancelAnimationFrame", () => wrapApply(nativeCaf, (caf, self, args) => {
+    pending.delete(args[0] as number)
+    return natives.apply(caf, self, args)
+  }))
 
-  Object.defineProperty(vis.owner, "visibilityState", {
-    configurable: true,
-    enumerable: vis.desc.enumerable === true,
-    get(this: Document) { return state.on ? "visible" : origVis.call(this) }
+  // The native getter runs first in every case, so a wrong receiver still throws.
+  wrapGetter(vis.owner, "visibilityState", (get, self) => {
+    const real = natives.apply(get, self, [])
+    return state.on ? "visible" : real
   })
-  Object.defineProperty(hidden.owner, "hidden", {
-    configurable: true,
-    enumerable: hidden.desc.enumerable === true,
-    get(this: Document) { return state.on ? false : origHidden.call(this) }
+  wrapGetter(hidden.owner, "hidden", (get, self) => {
+    const real = natives.apply(get, self, [])
+    return state.on ? false : real
   })
   Object.defineProperty(hasFocus.owner, "hasFocus", {
-    configurable: true,
-    enumerable: hasFocus.desc.enumerable === true,
-    writable: true,
-    value: function (this: Document): boolean { return state.on ? true : origHasFocus.call(this) }
+    ...hasFocus.desc,
+    value: wrapApply(origHasFocus, (focus, self, args) => {
+      const real = natives.apply(focus, self, args)
+      return state.on ? true : real
+    }),
   })
 
   // A tab that was visible and then hidden again needs the drain restarted.
+  // Called at document_start, before page scripts can replace addEventListener.
   doc.addEventListener("visibilitychange", ensureDrain)
 
-  Object.defineProperty(win, key, { value: state, configurable: true })
   return state
 }

@@ -1,3 +1,4 @@
+import { CH } from "../../page-channel"
 import { resolveElement } from "../input-simulation"
 import { markDocumentEdited } from "../document-edits"
 
@@ -65,7 +66,7 @@ function bridgedDrop(target: HTMLElement, bytes: Uint8Array, name: string, type:
     const finish = (ok: boolean) => {
       if (settled) return
       settled = true
-      target.removeEventListener("__interceptor_file_drop_ack", onAck as EventListener, true)
+      target.removeEventListener(CH.fileDropAck, onAck as EventListener, true)
       clearTimeout(timer)
       try { URL.revokeObjectURL(blobUrl) } catch {}
       resolve(ok)
@@ -75,9 +76,9 @@ function bridgedDrop(target: HTMLElement, bytes: Uint8Array, name: string, type:
       if (!detail || detail.id !== id) return
       finish(detail.ok === true)
     }
-    target.addEventListener("__interceptor_file_drop_ack", onAck as EventListener, true)
+    target.addEventListener(CH.fileDropAck, onAck as EventListener, true)
     const timer = setTimeout(() => finish(false), 3000)
-    target.dispatchEvent(new CustomEvent("__interceptor_file_drop", {
+    target.dispatchEvent(new CustomEvent(CH.fileDrop, {
       bubbles: true,
       detail: { id, blobUrl, name, type, x, y }
     }))
@@ -119,16 +120,19 @@ function verifyUploaded(target: HTMLElement, fileName: string, nameAlreadyPresen
   })
 }
 
-// Stage bytes for the MAIN-world showOpenFilePicker() shim in inject-net.js.
+// Stage bytes for the MAIN-world showOpenFilePicker() shim in inject-page.js.
 // The next window.showOpenFilePicker() call the page makes will
 // resolve to this file instead of opening a native OS panel the browser surface
-// can't drive.
-function stageForPicker(bytes: Uint8Array, name: string, type: string): void {
+// can't drive. False when no shim took it: a frame from another site, or a
+// browser without showOpenFilePicker.
+function stageForPicker(bytes: Uint8Array, name: string, type: string): boolean {
   const blob = new Blob([bytes.buffer as ArrayBuffer], { type: type || "application/octet-stream" })
   const blobUrl = URL.createObjectURL(blob)
-  document.dispatchEvent(new CustomEvent("__interceptor_stage_file", {
-    detail: { blobUrl, name, type }
-  }))
+  const detail: { blobUrl: string; name: string; type: string; staged?: boolean } = { blobUrl, name, type }
+  document.dispatchEvent(new CustomEvent(CH.stageFile, { detail }))
+  if (detail.staged === true) return true
+  try { URL.revokeObjectURL(blobUrl) } catch {}
+  return false
 }
 
 // Chunk reassembly buffer, keyed by uploadId. Large files arrive
@@ -201,7 +205,9 @@ export async function handleFileUpload(action: Action): Promise<ActionResult> {
 
   // Picker path (explicit): stage for the File System Access API shim.
   if (action.picker === true) {
-    stageForPicker(bytes, fileName, mimeType)
+    if (!stageForPicker(bytes, fileName, mimeType)) {
+      return { success: false, error: "--picker: this frame has no showOpenFilePicker() shim (a frame from another site, or a browser without the File System Access API); use the element's file input or --dropzone" }
+    }
     return {
       success: true,
       data: { method: "picker-staged", fileName, size: bytes.byteLength, verified: false,

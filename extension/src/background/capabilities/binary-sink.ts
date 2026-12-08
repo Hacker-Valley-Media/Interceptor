@@ -1,4 +1,4 @@
-import { IK_SINK_TT_POLICY, SINK_TT_POLICY_NAME } from "../../inject-keys"
+import { CH, SINK_TT_POLICY_NAME } from "../../page-channel"
 import { isCspEvalError, runWithCspStripBypass } from "./evaluate"
 import { wsEndpoint } from "../ws-endpoint"
 
@@ -22,9 +22,8 @@ async function executeNormalize(
   const results = await chrome.scripting.executeScript({
     target: { tabId },
     world,
-    args: [code, IK_SINK_TT_POLICY, SINK_TT_POLICY_NAME],
-    func: async (sourceCode: string, ttKey: string, ttName: string) => {
-      const TT = Symbol.for(ttKey)
+    args: [code, CH.ttPolicy, SINK_TT_POLICY_NAME],
+    func: async (sourceCode: string, ttEvent: string, ttName: string) => {
       async function normalize(value: unknown): Promise<{
         url: string
         size: number
@@ -112,12 +111,13 @@ async function executeNormalize(
         const w = window as any
         let evalSource: any = sourceCode
         if (w.trustedTypes) {
-          if (!w[TT]) {
-            w[TT] = w.trustedTypes.createPolicy(ttName, {
-              createScript: (s: string) => s
-            })
-          }
-          evalSource = w[TT].createScript(sourceCode)
+          // inject-net makes the policy on first use and keeps it in its closure;
+          // a frame without inject-net makes one here.
+          const ask: { name: string; policy?: any; answered?: boolean } = { name: ttName }
+          try { document.dispatchEvent(new CustomEvent(ttEvent, { detail: ask })) } catch {}
+          // Only when inject-net is absent: if it answered without a policy, the page refused the name already.
+          const policy = ask.policy ?? (ask.answered ? undefined : w.trustedTypes.createPolicy(ttName, { createScript: (s: string) => s }))
+          if (policy) evalSource = policy.createScript(sourceCode)
         }
         const value = (0, eval)(evalSource as string)
         return { success: true, data: await normalize(value) }

@@ -15,12 +15,17 @@ async function runInPage(body: string): Promise<void> {
       return new Response("real", { status: 200, headers: { "content-type": "text/plain" } });
     };
     const xhrSent = [];
-    XMLHttpRequest.prototype.send = function () { xhrSent.push(this._interceptor_url) };
+    // The URL Interceptor hands to the browser's open(); Interceptor keeps no state on the request.
+    const openedUrl = new WeakMap();
+    const nativeOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function (method, url, ...rest) { openedUrl.set(this, String(url)); return nativeOpen.call(this, method, url, ...rest) };
+    XMLHttpRequest.prototype.send = function () { xhrSent.push(openedUrl.get(this)) };
+    const { CH } = await import("./extension/src/page-channel.ts");
     await import("./extension/src/inject-net.ts");
     const nets = [];
-    document.addEventListener("__interceptor_net", (e) => nets.push(e.detail));
+    document.addEventListener(CH.net, (e) => nets.push(e.detail));
     const until = async (ready) => { for (let i = 0; i < 200 && !ready(); i++) await new Promise((r) => setTimeout(r, 10)) };
-    const setRules = (rules) => document.dispatchEvent(new CustomEvent("__interceptor_set_overrides", { detail: rules }));
+    const setRules = (rules) => document.dispatchEvent(new CustomEvent(CH.setOverrides, { detail: rules }));
     ${body}
   `], { cwd: new URL("..", import.meta.url).pathname, stdout: "pipe", stderr: "pipe" })
   const error = await new Response(child.stderr).text()

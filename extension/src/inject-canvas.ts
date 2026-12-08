@@ -1,7 +1,11 @@
-import { K_CANVAS, K_CANVAS_OBSERVER, K_CANVAS_WRAPPED, K_GETCTX_WRAPPED } from "./inject-keys"
+import { CH } from "./page-channel"
+import { claimRealm, emit as send, isCrossOriginFrame, natives, on, replaceMethod, wrapApply } from "./inject-native"
 
-if (!(window as any)[K_CANVAS]) {
-  ;(window as any)[K_CANVAS] = true
+// Canvas observer. Skips frames from another site and keeps all of its state in
+// this closure; the background reads the observer over the canvas-observer
+// event, and the wrappers read as the browser's own functions.
+if (!isCrossOriginFrame() && claimRealm(CH.canvasHello)) {
+  const patched = new WeakSet<object>()
 
   type CanvasLike = HTMLCanvasElement | OffscreenCanvas
   type CanvasObserverEntry = Record<string, unknown> & { t: number; kind: string; canvasId?: string }
@@ -14,8 +18,11 @@ if (!(window as any)[K_CANVAS]) {
   const pathState = new WeakMap<object, Array<{ kind: string; x: number; y: number }>>()
   let nextCanvasId = 1
 
+  // Primitives only: the native call already converted the page's argument, and
+  // converting an object again would run its toString a second time.
   function safeString(value: unknown, max = 200): string | null {
     if (value === null || value === undefined) return null
+    if (typeof value === "object" || typeof value === "function") return null
     try {
       const s = String(value)
       return s.length > max ? s.slice(0, max) : s
@@ -155,14 +162,10 @@ if (!(window as any)[K_CANVAS]) {
 
   function emit(entry: CanvasObserverEntry, derived?: CanvasDerivedObject): void {
     pushBounded(observer.log, entry, LOG_CAP)
-    try {
-      document.dispatchEvent(new CustomEvent("__interceptor_canvas_log", { detail: entry }))
-    } catch {}
+    send(document, CH.canvasLog, entry)
     if (derived) {
       pushBounded(observer.objects, derived, OBJECT_CAP)
-      try {
-        document.dispatchEvent(new CustomEvent("__interceptor_canvas_object", { detail: derived }))
-      } catch {}
+      send(document, CH.canvasObject, derived)
     }
   }
 
@@ -183,17 +186,16 @@ if (!(window as any)[K_CANVAS]) {
   }
 
   function patch2DPrototype(proto: CanvasRenderingContext2D | any): void {
-    if (!proto || (proto as any)[K_CANVAS_WRAPPED]) return
-    ;(proto as any)[K_CANVAS_WRAPPED] = true
+    if (!proto || patched.has(proto)) return
+    patched.add(proto)
 
+    // The native method runs first; the observer only records a call that succeeded.
     const wrap = (name: string, handler: (ctx: CanvasRenderingContext2D, args: unknown[], out: unknown) => void) => {
-      const orig = proto[name]
-      if (typeof orig !== "function") return
-      proto[name] = function (...args: unknown[]) {
-        const out = orig.apply(this, args)
-        try { handler(this, args, out) } catch {}
+      replaceMethod(proto, name, (orig) => wrapApply(orig, (method, self, args) => {
+        const out = natives.apply(method, self, args)
+        try { handler(self as CanvasRenderingContext2D, args, out) } catch {}
         return out
-      }
+      }))
     }
 
     wrap("beginPath", (ctx) => {
@@ -382,36 +384,40 @@ if (!(window as any)[K_CANVAS]) {
   }
 
   function patchGetContext(Ctor: any, label: string): void {
-    if (!Ctor || !Ctor.prototype || (Ctor.prototype as any)[K_GETCTX_WRAPPED]) return
-    const orig = Ctor.prototype.getContext
-    if (typeof orig !== "function") return
-    ;(Ctor.prototype as any)[K_GETCTX_WRAPPED] = true
-    Ctor.prototype.getContext = function (type: string, ...rest: unknown[]) {
-      const ctx = orig.call(this, type, ...rest)
-      const canvasId = registerCanvas(this)
-      const entry: CanvasObserverEntry = {
-        t: Date.now(),
-        kind: "getContext",
-        canvasId,
-        source: label,
-        contextType: safeString(type, 40),
-        canvas: canvasMeta(this)
-      }
-      pushBounded(observer.log, entry, LOG_CAP)
+    if (!Ctor || !Ctor.prototype || patched.has(Ctor.prototype)) return
+    if (typeof Ctor.prototype.getContext !== "function") return
+    patched.add(Ctor.prototype)
+    replaceMethod(Ctor.prototype, "getContext", (orig) => wrapApply(orig, (getContext, self, args) => {
+      const ctx = natives.apply(getContext, self, args)
       try {
-        document.dispatchEvent(new CustomEvent("__interceptor_canvas_log", { detail: entry }))
-      } catch {}
+        const type = args[0]
+        const canvasId = registerCanvas(self)
+        const entry: CanvasObserverEntry = {
+          t: Date.now(),
+          kind: "getContext",
+          canvasId,
+          source: label,
+          contextType: safeString(type, 40),
+          canvas: canvasMeta(self)
+        }
+        pushBounded(observer.log, entry, LOG_CAP)
+        send(document, CH.canvasLog, entry)
 
-      if (type === "2d" && ctx) patch2DPrototype(Object.getPrototypeOf(ctx))
-      if (type === "webgl" || type === "webgl2") notePartial(type)
-      if (label === "OffscreenCanvas") notePartial("offscreenCanvas")
+        if (type === "2d" && ctx) patch2DPrototype(Object.getPrototypeOf(ctx))
+        if (type === "webgl" || type === "webgl2") notePartial(type)
+        if (label === "OffscreenCanvas") notePartial("offscreenCanvas")
+      } catch {}
       return ctx
-    }
+    }))
   }
 
   patch2DPrototype((window as any).CanvasRenderingContext2D?.prototype)
   patchGetContext((window as any).HTMLCanvasElement, "HTMLCanvasElement")
   patchGetContext((window as any).OffscreenCanvas, "OffscreenCanvas")
 
-  ;(window as any)[K_CANVAS_OBSERVER] = observer
+  // The background's canvas readers ask for the observer with this event.
+  on(document, CH.canvasObserver, (e: CustomEvent) => {
+    const d = e.detail as { observer?: unknown } | null
+    if (d && typeof d === "object") d.observer = observer
+  })
 }

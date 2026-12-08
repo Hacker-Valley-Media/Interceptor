@@ -1,3 +1,4 @@
+import { CH } from "../page-channel"
 import { resolveRef } from "./ref-registry"
 import { isVisible } from "./element-discovery"
 import { selectorMap } from "./element-discovery"
@@ -57,17 +58,17 @@ export function dispatchClickSequence(el: Element, atX?: number, atY?: number) {
   // `pointerdown` but ignore isolated-world events, so `act` would click the
   // trigger yet the menu never opens (verified: identical events, main world
   // opens it, isolated world doesn't). inject-net.js (world: MAIN) listens for
-  // `__interceptor_click` and re-fires the full sequence there, acking back
+  // the click event (page-channel CH.click) and re-fires the full sequence there, acking back
   // synchronously. Only when no ack returns (main-world bridge unavailable) do
   // we fall back to the legacy isolated dispatch — so nothing that works today
   // regresses.
   let acked = false
   const onAck = () => { acked = true }
-  el.addEventListener("__interceptor_click_ack", onAck, true)
+  el.addEventListener(CH.clickAck, onAck, true)
   try {
-    el.dispatchEvent(new CustomEvent("__interceptor_click", { bubbles: true, detail: { x, y } }))
+    el.dispatchEvent(new CustomEvent(CH.click, { bubbles: true, detail: { x, y } }))
   } finally {
-    el.removeEventListener("__interceptor_click_ack", onAck, true)
+    el.removeEventListener(CH.clickAck, onAck, true)
   }
   if (acked) return
 
@@ -148,7 +149,7 @@ export function getLegacyKeyCode(key: string): number {
 // DOM but not JS object identity, so when the event crosses into the page Blink
 // builds a fresh wrapper from the C++ event and an own property defined here
 // does not come with it. Same reason `click.ts` relays through
-// `__interceptor_click` to re-fire in the MAIN world rather than tagging its
+// the click event (CH.click) to re-fire in the MAIN world rather than tagging its
 // events here.
 function withLegacyCodes(event: KeyboardEvent, keyCode: number, charCode: number): KeyboardEvent {
   for (const [name, value] of [["keyCode", keyCode], ["which", keyCode], ["charCode", charCode]] as const) {

@@ -37,7 +37,7 @@
 
 ## Canvas-rendered editor input (Docs / Slides / Sheets)
 
-When `scene insert` is not enough — cell-precise table writes, paragraph style shortcuts, anything Docs gates on transient activation — use the pre-load trust override path. `inject-net.js` runs at `document_start` in MAIN world and installs `navigator.userActivation.{isActive,hasBeenActive}` overrides that always return `true`, satisfying the activation gate.
+When `scene insert` is not enough — cell-precise table writes, paragraph style shortcuts, anything Docs gates on transient activation — use the pre-load trust override path. `inject-net.js` runs at `document_start` in MAIN world and makes `navigator.userActivation.{isActive,hasBeenActive}` return `true` once Interceptor has acted in that frame (any input action, a bridged click, an event tagged `__interceptor_trust`, or `eval --main`); before that the page reads the browser's own value, so a page Interceptor has not touched cannot tell. The `eval --main` call below counts, so the activation gate is satisfied.
 
 Then via `interceptor eval --main`:
 

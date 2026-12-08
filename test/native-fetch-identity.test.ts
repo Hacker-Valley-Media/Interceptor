@@ -22,11 +22,16 @@ test("inject-net's fetch looks native and still captures and rewrites", async ()
     };
     assert.equal(looksNative(stub), false, "control: a plain function fails the check");
     window.fetch = stub;
+    const stubText = Function.prototype.toString.call(stub);
+    const { CH } = await import("./extension/src/page-channel.ts");
     await import("./extension/src/inject-net.ts");
 
     const f = window.fetch;
     assert.notEqual(f, stub, "the wrapper is installed");
-    assert.equal(looksNative(f), true, "fetch prints as native code");
+    // The wrapper prints the wrapped function's own text (padded shell in V8, masked toString here). In a
+    // browser that is "function fetch() { [native code] }"; the native case is
+    // covered with a real native original in page-world-native.test.ts.
+    assert.equal(Function.prototype.toString.call(f), stubText, "fetch prints exactly like the function it wraps");
     assert.equal(f.name, "fetch");
     assert.equal(f.length, stub.length);
     assert.equal(f.prototype, undefined);
@@ -34,8 +39,8 @@ test("inject-net's fetch looks native and still captures and rewrites", async ()
 
     const nets = [];
     const heads = [];
-    document.addEventListener("__interceptor_net", (e) => nets.push(e.detail));
-    document.addEventListener("__interceptor_headers", (e) => heads.push(e.detail));
+    document.addEventListener(CH.net, (e) => nets.push(e.detail));
+    document.addEventListener(CH.headers, (e) => heads.push(e.detail));
     const until = async (ready) => {
       for (let i = 0; i < 100 && !ready(); i++) await new Promise((r) => setTimeout(r, 10));
     };
@@ -54,7 +59,7 @@ test("inject-net's fetch looks native and still captures and rewrites", async ()
     await f.call(window, "https://api.test/bound");
     assert.equal(seen.at(-1), "https://api.test/bound");
 
-    document.dispatchEvent(new CustomEvent("__interceptor_set_overrides", {
+    document.dispatchEvent(new CustomEvent(CH.setOverrides, {
       detail: [{ urlPattern: "*api.test/items*", queryAddOrReplace: { page: "7" } }],
     }));
     await window.fetch("https://api.test/items?page=1");

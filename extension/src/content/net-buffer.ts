@@ -1,3 +1,4 @@
+import { CH } from "../page-channel"
 const NET_BUFFER_CAP = 500
 type PassiveCapturedEntry = {
   url: string
@@ -11,6 +12,10 @@ type PassiveCapturedEntry = {
   truncated?: boolean
   requestHeaders?: Record<string, string>
   responseHeaders?: Record<string, string>
+  // Entries from the background's request observer (background/frame-net.ts)
+  // for frames Interceptor puts no code into: no response body.
+  source?: "webrequest"
+  [key: string]: unknown
 }
 const netBuffer: PassiveCapturedEntry[] = []
 
@@ -44,7 +49,7 @@ const pageCommState = globalThis as typeof globalThis & {
 }
 pageCommState.__interceptorPageCommSnapshot = () => pageCommBuffer.slice()
 
-document.addEventListener("__interceptor_net", ((e: CustomEvent) => {
+document.addEventListener(CH.net, ((e: CustomEvent) => {
   try {
     const entry: PassiveCapturedEntry = { ...e.detail, tabUrl: location.href }
     if (netBuffer.length >= NET_BUFFER_CAP) netBuffer.shift()
@@ -52,7 +57,7 @@ document.addEventListener("__interceptor_net", ((e: CustomEvent) => {
   } catch {}
 }) as EventListener)
 
-document.addEventListener("__interceptor_headers", ((e: CustomEvent) => {
+document.addEventListener(CH.headers, ((e: CustomEvent) => {
   try {
     const entry: CapturedHeaderEntry = e.detail
     if (capturedHeaders.length >= HEADER_CAP) capturedHeaders.shift()
@@ -60,7 +65,7 @@ document.addEventListener("__interceptor_headers", ((e: CustomEvent) => {
   } catch {}
 }) as EventListener)
 
-document.addEventListener("__interceptor_page_comm", ((e: CustomEvent) => {
+document.addEventListener(CH.pageComm, ((e: CustomEvent) => {
   try {
     const entry: PageCommEntry = { ...e.detail, tabUrl: location.href }
     if (pageCommBuffer.length >= PAGE_COMM_CAP) pageCommBuffer.shift()
@@ -76,7 +81,7 @@ const activeStreams = new Map<string, SseStreamEntry>()
 const completedStreams: CompletedSseEntry[] = []
 const COMPLETED_SSE_CAP = 50
 
-document.addEventListener("__interceptor_sse", ((e: CustomEvent) => {
+document.addEventListener(CH.sse, ((e: CustomEvent) => {
   try {
     const d = e.detail as { url: string; method?: string; status?: number; chunk: string; seq: number; timestamp: number }
     if (!d || !d.url) return
@@ -92,7 +97,7 @@ document.addEventListener("__interceptor_sse", ((e: CustomEvent) => {
   } catch {}
 }) as EventListener)
 
-document.addEventListener("__interceptor_sse_done", ((e: CustomEvent) => {
+document.addEventListener(CH.sseDone, ((e: CustomEvent) => {
   try {
     const d = e.detail as { url: string; method?: string; status?: number; totalChunks: number; totalBytes: number; duration: number }
     if (!d || !d.url) return
@@ -116,7 +121,7 @@ document.addEventListener("__interceptor_sse_done", ((e: CustomEvent) => {
   } catch {}
 }) as EventListener)
 
-document.addEventListener("__interceptor_sse_close", ((e: CustomEvent) => {
+document.addEventListener(CH.sseClose, ((e: CustomEvent) => {
   try {
     const d = e.detail as { url: string }
     if (d?.url) {
@@ -136,7 +141,15 @@ document.addEventListener("__interceptor_sse_close", ((e: CustomEvent) => {
   } catch {}
 }) as EventListener)
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  // A third-party frame's request, observed by the background (frame-net.ts).
+  if (msg.type === "net_buffer_push") {
+    if (sender.id !== chrome.runtime.id || sender.tab || !msg.entry || typeof msg.entry.url !== "string") return false
+    if (netBuffer.length >= NET_BUFFER_CAP) netBuffer.shift()
+    netBuffer.push({ ...msg.entry, tabUrl: location.href })
+    sendResponse({ success: true })
+    return true
+  }
   if (msg.type === "get_net_log") {
     try {
       let entries = netBuffer.slice()
@@ -209,7 +222,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
   if (msg.type === "set_net_overrides") {
     try {
-      document.dispatchEvent(new CustomEvent("__interceptor_set_overrides", { detail: msg.rules || [] }))
+      document.dispatchEvent(new CustomEvent(CH.setOverrides, { detail: msg.rules || [] }))
       sendResponse({ success: true })
     } catch (err) {
       sendResponse({ success: false, error: (err as Error).message })
@@ -218,7 +231,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
   if (msg.type === "clear_net_overrides") {
     try {
-      document.dispatchEvent(new CustomEvent("__interceptor_set_overrides", { detail: [] }))
+      document.dispatchEvent(new CustomEvent(CH.setOverrides, { detail: [] }))
       sendResponse({ success: true })
     } catch (err) {
       sendResponse({ success: false, error: (err as Error).message })

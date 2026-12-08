@@ -18,12 +18,18 @@ The capture source is MAIN-world JavaScript wrapping, not CDP and not
 
 Implementation anchors:
 - `extension/src/inject-net.ts` wraps `WebSocket`, `navigator.sendBeacon`, and
-  `BroadcastChannel`, then dispatches `__interceptor_page_comm` events.
+  `BroadcastChannel` with wrappers that read as the browser's own, then sends
+  page-communication events whose names come from the per-build channel
+  (`extension/src/page-channel.ts`). It runs in every frame, frames from another
+  site included (embedded widgets, ads, payment and video frames), so their
+  beacons, WebSocket messages, and BroadcastChannel traffic are captured too
+ ; their WebSocket handshakes also appear in `net log` from
+  the browser's request observer (`source: "webrequest"`).
 - `extension/src/content/net-buffer.ts` buffers page communication rows and
   serves `get_page_comm_log` / `clear_page_comm_log`.
 - `extension/src/net-buffer-content.ts` loads the buffer at `document_start`.
 - `extension/manifest.json` orders `net-buffer-content.js` before
-  `inject-net.js` and runs `inject-net.js` in the MAIN world.
+  `inject-page.js` and `inject-net.js`, and runs both in the MAIN world.
 - `extension/src/background/capabilities/passive-net.ts` implements
   `page_comm_enable`, `page_comm_log`, `page_comm_clear`, and status/disable.
 - `test/page-comm.test.ts` guards constructor preservation, event names,

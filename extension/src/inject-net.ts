@@ -1,62 +1,16 @@
-import { K_BEACON, K_BROADCAST, K_KEEPALIVE, K_NET, K_TT_POLICY, K_WS, TT_NET_POLICY_NAME, TT_POLICY_NAME } from "./inject-keys"
-import { installRenderKeepalive } from "./inject-keepalive"
-import { installTrustShim } from "./inject-trust"
+import { CH } from "./page-channel"
+import { claimRealm, emit, natives, on, ownString, replaceMethod, restack, stackSite, wrapApply, wrapConstruct } from "./inject-native"
 
-if ((window as any)[K_NET]) {
-  // already patched — skip
-} else {
-  (window as any)[K_NET] = true
-
-  // Trust overrides — must run before any page bundle captures native getters.
-  // Pages tag synthetic events with `event.__interceptor_trust = true` to claim
-  // trusted-input semantics. Used to defeat user-activation gates on
-  // canvas-rendered editors (Google Docs, Slides, Sheets) where the only path
-  // to the editing model is through dispatched InputEvent / MouseEvent.
-  //
-  // NB: `__interceptor_trust` is a DOCUMENTED PUBLIC CONTRACT — user/agent
-  // `eval --main` code sets it by this exact string name (README, AGENTS.md, and
-  // the use-cases/ recipes). It is therefore intentionally NOT de-branded here:
-  // symbol-keying the getter would silently break every external caller. Hiding
-  // it from page listeners needs a per-session random namespace shared with the
-  // eval tooling, tracked with the deferred CustomEvent-channel work (#178).
-  try { installTrustShim(EventTarget.prototype) } catch {}
-
-  try {
-    const ua = (navigator as Navigator & { userActivation?: { isActive: boolean; hasBeenActive: boolean } }).userActivation
-    if (ua) {
-      const proto = Object.getPrototypeOf(ua)
-      Object.defineProperty(proto, "isActive", { configurable: true, get() { return true } })
-      Object.defineProperty(proto, "hasBeenActive", { configurable: true, get() { return true } })
-    }
-  } catch {}
-
-  // Render keep-alive hooks: inert until `tab keepalive <id>` flips
-  // the symbol-keyed state from the background. Installed here, before page
-  // bundles capture the native rAF / visibility getters.
-  try { installRenderKeepalive(window, K_KEEPALIVE) } catch {}
-
-  if ((window as any).trustedTypes?.createPolicy) {
-    try {
-      (window as any).trustedTypes.createPolicy(TT_NET_POLICY_NAME, {
-        createHTML: (input: string) => input,
-        createScriptURL: (input: string) => input,
-        createScript: (input: string) => input,
-      })
-    } catch {}
-    if (!(window as any)[K_TT_POLICY]) {
-      try {
-        (window as any)[K_TT_POLICY] = (window as any).trustedTypes.createPolicy(TT_POLICY_NAME, {
-          createScript: (input: string) => input,
-        })
-      } catch {
-        try {
-          (window as any)[K_TT_POLICY] = (window as any).trustedTypes.createPolicy(TT_POLICY_NAME + "-" + Date.now(), {
-            createScript: (input: string) => input,
-          })
-        } catch {}
-      }
-    }
-  }
+// Page-world network capture, in every frame: the tab's own and frames from
+// other sites (an embedded widget, an ad, a payment frame),
+// requests and response bodies. Nothing is stored on the
+// page and every wrapped function reads as the browser's own. Input
+// bridges, user activation, and render keep-alive are in inject-page.ts, for
+// the tab's own frames only.
+if (claimRealm(CH.netHello)) {
+  // Constructors used below, taken before page scripts can replace them.
+  const { Response: NativeResponse, Request: NativeRequest } = window
+  const originalFetch = window.fetch
 
   type OverrideRule = {
     urlPattern: string
@@ -68,134 +22,15 @@ if ((window as any)[K_NET]) {
     contentType?: string
     delayMs?: number
   }
-  // NB: kept as a closure-local. The window property (`__interceptor_override_rules`)
-  // this used to publish was vestigial — every read below goes through this const —
-  // and it was a page-visible tell, so it is no longer assigned to `window`.
+  // Closure-local; nothing about the rules is visible to the page.
   const overrideRules: OverrideRule[] = []
 
-  document.addEventListener("__interceptor_set_overrides", ((e: CustomEvent) => {
+  on(document, CH.setOverrides, (e: CustomEvent) => {
     overrideRules.length = 0
     if (Array.isArray(e.detail)) {
       for (const rule of e.detail) overrideRules.push(rule)
     }
-  }) as EventListener)
-
-  // Main-world gesture dispatch. Synthetic pointer events fired from the content
-  // script's ISOLATED world don't drive some frameworks' `pointerdown` handlers
-  // (Radix / Floating UI menus open on pointerdown but ignore isolated-world
-  // events). The content script bridges here by dispatching an
-  // `__interceptor_click` CustomEvent on the target; we re-fire the gesture in
-  // the MAIN world — where the page's own listeners treat it as a real event —
-  // tagging each event trusted, and ack synchronously so the isolated side knows
-  // it does not need its legacy fallback dispatch.
-  document.addEventListener("__interceptor_click", ((e: CustomEvent) => {
-    const target = e.target as (Element & { focus?: () => void }) | null
-    if (!target || typeof (target as Element).dispatchEvent !== "function") return
-    const d = (e.detail || {}) as { x?: number; y?: number }
-    const base = {
-      bubbles: true, cancelable: true, composed: true,
-      clientX: d.x ?? 0, clientY: d.y ?? 0,
-      button: 0, pointerId: 1, pointerType: "mouse", isPrimary: true,
-    }
-    const fire = (ev: Event) => {
-      (ev as Event & { __interceptor_trust?: boolean }).__interceptor_trust = true
-      target.dispatchEvent(ev)
-    }
-    try {
-      fire(new PointerEvent("pointerover", { ...base, buttons: 1 }))
-      fire(new MouseEvent("mouseover", { ...base, buttons: 1 }))
-      fire(new PointerEvent("pointerdown", { ...base, buttons: 1 }))
-      fire(new MouseEvent("mousedown", { ...base, buttons: 1 }))
-      try { target.focus?.() } catch {}
-      fire(new PointerEvent("pointerup", { ...base, buttons: 0 }))
-      fire(new MouseEvent("mouseup", { ...base, buttons: 0 }))
-      fire(new MouseEvent("click", { ...base, buttons: 0 }))
-      target.dispatchEvent(new CustomEvent("__interceptor_click_ack", { bubbles: true }))
-    } catch {}
-  }) as EventListener, true)
-
-  // File-drop trust bridge. The content script (ISOLATED) can build a File and
-  // fire a drop, but that drop is isTrusted:false — some dropzones reject it.
-  // Here in MAIN we re-build the File from the blob: URL it handed us and fire
-  // the drag sequence *inside our own realm*, tagged trusted, so the page's own
-  // drop listener sees isTrusted:true (the tag only works in the realm that holds
-  // the listener shim above). Ack back with {id, ok} so the content
-  // side knows whether to fall back to its own isolated dispatch.
-  document.addEventListener("__interceptor_file_drop", ((e: CustomEvent) => {
-    const target = e.target as (Element & { dispatchEvent: (ev: Event) => boolean }) | null
-    const d = (e.detail || {}) as { id?: string; blobUrl?: string; name?: string; type?: string; x?: number; y?: number }
-    if (!target || !d.id || !d.blobUrl) return
-    const ack = (ok: boolean) => {
-      try {
-        target.dispatchEvent(new CustomEvent("__interceptor_file_drop_ack", { bubbles: true, detail: { id: d.id, ok } }))
-      } catch {}
-    }
-    ;(async () => {
-      try {
-        const resp = await fetch(d.blobUrl as string)
-        const blob = await resp.blob()
-        const file = new File([blob], d.name || "file", { type: d.type || blob.type || "application/octet-stream" })
-        const dt = new DataTransfer()
-        dt.items.add(file)
-        const base = {
-          bubbles: true, cancelable: true, composed: true,
-          clientX: d.x ?? 0, clientY: d.y ?? 0,
-        }
-        const fire = (type: string) => {
-          const ev = new DragEvent(type, { ...base, dataTransfer: dt }) as DragEvent & { __interceptor_trust?: boolean }
-          ev.__interceptor_trust = true
-          target.dispatchEvent(ev)
-        }
-        fire("dragenter")
-        fire("dragover")
-        fire("drop")
-        ack(true)
-      } catch {
-        ack(false)
-      }
-    })()
-  }) as EventListener, true)
-
-  // File System Access API shim. Sites whose "browse" button calls
-  // window.showOpenFilePicker() open a native OS panel the browser surface can't
-  // drive. The content script stages a file via __interceptor_stage_file; the
-  // next showOpenFilePicker() call resolves to that file instead of opening the
-  // panel. Only installed when the native API exists (Chromium), so we never
-  // fake support that would change a page's feature detection.
-  {
-    const stagedFiles: Array<{ blobUrl: string; name: string; type: string }> = []
-    document.addEventListener("__interceptor_stage_file", ((e: CustomEvent) => {
-      const d = (e.detail || {}) as { blobUrl?: string; name?: string; type?: string }
-      if (d.blobUrl) stagedFiles.push({ blobUrl: d.blobUrl, name: d.name || "file", type: d.type || "application/octet-stream" })
-    }) as EventListener)
-
-    const win = window as unknown as { showOpenFilePicker?: (...a: unknown[]) => Promise<unknown> }
-    if (typeof win.showOpenFilePicker === "function") {
-      const orig = win.showOpenFilePicker.bind(window)
-      try {
-        Object.defineProperty(window, "showOpenFilePicker", {
-          configurable: true,
-          writable: true,
-          value: async function (...args: unknown[]) {
-            const staged = stagedFiles.shift()
-            if (!staged) return orig(...args)
-            const resp = await fetch(staged.blobUrl)
-            const blob = await resp.blob()
-            const file = new File([blob], staged.name, { type: staged.type || blob.type || "application/octet-stream" })
-            try { URL.revokeObjectURL(staged.blobUrl) } catch {}
-            return [{
-              kind: "file",
-              name: staged.name,
-              getFile: async () => file,
-              isSameEntry: async () => false,
-              queryPermission: async () => "granted",
-              requestPermission: async () => "granted",
-            }]
-          }
-        })
-      } catch {}
-    }
-  }
+  })
 
   function applyOverrides(rawUrl: string): string {
     if (!overrideRules.length) return rawUrl
@@ -295,22 +130,32 @@ if ((window as any)[K_NET]) {
     return { text: btoa(binary), truncated: bytes.byteLength > PAGE_COMM_PREVIEW_CAP }
   }
 
+  // Own data properties only, read through their descriptors: a page's getters,
+  // toJSON, and toString do not run, so capture adds no call the page can count.
+  function plainCopy(value: unknown, depth: number, seen: WeakSet<object>): unknown {
+    if (typeof value === "function") return "[Function]"
+    if (typeof value === "symbol") return "[Symbol]"
+    if (typeof value === "bigint") return `${value}n`
+    if (!value || typeof value !== "object") return value
+    if (seen.has(value)) return "[Circular]"
+    if (depth > 4) return "[Object]"
+    seen.add(value)
+    const out: Record<string, unknown> | unknown[] = natives.isArray(value) ? [] : {}
+    for (const key of natives.ownKeys(value)) {
+      if (typeof key !== "string" || (natives.isArray(value) && key === "length")) continue
+      const desc = natives.getOwnPropertyDescriptor(value, key)
+      if (!desc || !desc.enumerable) continue
+      ;(out as Record<string, unknown>)[key] = "value" in desc ? plainCopy(desc.value, depth + 1, seen) : "[Getter]"
+    }
+    return out
+  }
+
   function safeJsonPreview(value: unknown): { text: string; truncated: boolean } {
-    const seen = new WeakSet<object>()
     let raw: string
     try {
-      raw = JSON.stringify(value, (_key, item) => {
-        if (typeof item === "function") return "[Function]"
-        if (typeof item === "symbol") return String(item)
-        if (typeof item === "bigint") return `${String(item)}n`
-        if (item && typeof item === "object") {
-          if (seen.has(item)) return "[Circular]"
-          seen.add(item)
-        }
-        return item
-      })
+      raw = JSON.stringify(plainCopy(value, 0, new WeakSet<object>()))
     } catch {
-      try { raw = String(value) } catch { raw = "[Unserializable]" }
+      raw = "[Unserializable]"
     }
     if (raw === undefined) raw = "undefined"
     return {
@@ -410,71 +255,80 @@ if ((window as any)[K_NET]) {
   }
 
   function dispatchPageComm(detail: Record<string, unknown>): void {
-    try {
-      document.dispatchEvent(new CustomEvent("__interceptor_page_comm", {
-        detail: {
-          timestamp: Date.now(),
-          tabUrl: location.href,
-          ...detail
-        }
-      }))
-    } catch {}
+    emit(document, CH.pageComm, { timestamp: Date.now(), tabUrl: location.href, ...detail })
   }
 
-  const originalFetch = window.fetch
+  // A rejected fetch: its error's stack is rebuilt from the call site without
+  // our frames, unless the rejection is the page's own abort reason.
+  function settle(sent: Promise<Response>, site: object | undefined, signal: AbortSignal | undefined): Promise<Response> {
+    return sent.catch((err) => {
+      try { if (!(signal?.aborted && err === signal.reason)) restack(err, site) } catch {}
+      throw err
+    })
+  }
 
-  const patchedFetch = Object.assign(function (this: typeof window, input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-    let url: string
+  // fetch(input, init) is new Request(input, init) followed by the fetch
+  // (Fetch Standard 5.6). Building that Request here reads the caller's
+  // arguments once, in the browser's order, so a page's getters and toString run
+  // exactly as often as with fetch alone, and everything recorded comes from the
+  // native Request. When the browser refuses the arguments, fetch rejects with
+  // that same exception (Fetch Standard: "If this throws an exception, reject p
+  // with it"), without reading the arguments a second time. Chrome's text for it
+  // differs from fetch's only in the message prefix (the stack header carries no
+  // prefix); measured in Chrome for Testing 157.
+  const REQUEST_PREFIX = "Failed to construct 'Request': "
+  const FETCH_PREFIX = "Failed to execute 'fetch' on 'Window': "
+  // Only a real error object is read, through its descriptor; any other thrown
+  // value (a page's own object or Proxy) is rejected as it is, untouched.
+  function refused(e: unknown, site: object | undefined): Promise<Response> {
     try {
-      if (typeof input === "string") url = input
-      else if (input instanceof URL) url = input.toString()
-      else if (input instanceof Request) url = input.url
-      else url = String(input)
-    } catch {
-      return originalFetch.call(this, input, init)
+      const message = ownString(e, "message")
+      if (message !== undefined && natives.apply(natives.startsWith, message, [REQUEST_PREFIX])) {
+        ;(e as { message: string }).message = FETCH_PREFIX + message.slice(REQUEST_PREFIX.length)
+        restack(e, site)
+      }
+    } catch {}
+    return natives.apply(natives.promiseReject, natives.Promise, [e]) as Promise<Response>
+  }
+
+  function patchedFetch(self: unknown, args: unknown[], shellFn: Function): Promise<Response> {
+    const site = stackSite(shellFn)
+    if (self !== undefined && self !== window) return settle(natives.apply(originalFetch, self, args) as Promise<Response>, site, undefined)
+    let request: Request
+    try {
+      request = natives.construct(NativeRequest, args) as Request
+    } catch (e) {
+      return refused(e, site)
     }
 
+    let url = request.url
     const overriddenUrl = applyOverrides(url)
     if (overriddenUrl !== url) {
-      if (typeof input === "string") input = overriddenUrl
-      else if (input instanceof URL) input = new URL(overriddenUrl)
-      else if (input instanceof Request) input = new Request(overriddenUrl, input)
-      url = overriddenUrl
+      request = new NativeRequest(overriddenUrl, request)
+      url = request.url
     }
-
-    const method = init?.method || "GET"
+    const method = request.method
 
     let reqHeaders: Record<string, string> | undefined
     try {
-      if (init?.headers) {
-        reqHeaders = {}
-        if (init.headers instanceof Headers) {
-          init.headers.forEach((v, k) => { reqHeaders![k] = v })
-        } else if (Array.isArray(init.headers)) {
-          for (const [k, v] of init.headers) reqHeaders[k] = v
-        } else {
-          for (const [k, v] of Object.entries(init.headers)) reqHeaders[k] = String(v)
-        }
-      }
+      request.headers.forEach((v, k) => { (reqHeaders ??= {})[k] = v })
     } catch {}
 
     const mock = responseOverride(url)
     const local = answersLocally(mock)
+    const signal = request.signal
+    const send = () => settle(natives.apply(originalFetch, self, [request]) as Promise<Response>, site, signal)
     const sent: Promise<Response> = !mock
-      ? originalFetch.call(this, input, init)
+      ? send()
       : holdFor(mock.delayMs).then(() => {
-        if (!local) return originalFetch.call(this, input, init)
+        if (!local) return send()
         const { status, text, contentType } = overrideParts(mock)
-        return new Response(NULL_BODY_STATUS.has(status) ? null : text, { status, headers: { "content-type": contentType } })
+        return new NativeResponse(NULL_BODY_STATUS.has(status) ? null : text, { status, headers: { "content-type": contentType } })
       })
 
     return sent.then((response) => {
       if (reqHeaders) {
-        try {
-          document.dispatchEvent(new CustomEvent("__interceptor_headers", {
-            detail: { url, method, headers: reqHeaders, type: "fetch", timestamp: Date.now() }
-          }))
-        } catch {}
+        emit(document, CH.headers, { url, method, headers: reqHeaders, type: "fetch", timestamp: Date.now() })
       }
 
       const contentType = (response.headers.get("content-type") || "").toLowerCase()
@@ -506,27 +360,20 @@ if ((window as any)[K_NET]) {
               function pump(): void {
                 reader.read().then(({ done, value }) => {
                   if (done) {
-                    try {
-                      const fullBody = chunks.join("")
-                      document.dispatchEvent(new CustomEvent("__interceptor_net", {
-                        detail: {
-                          url,
-                          method,
-                          status: response.status,
-                          body: fullBody,
-                          type: "fetch",
-                          timestamp: Date.now(),
-                          truncated,
-                          contentType,
-                          requestHeaders: reqHeaders || {},
-                          responseHeaders,
-                          ...(local ? { mocked: true } : {})
-                        }
-                      }))
-                      document.dispatchEvent(new CustomEvent("__interceptor_sse_done", {
-                        detail: { url, method, status: response.status, totalChunks: chunkSeq, totalBytes, duration: Date.now() - streamStart }
-                      }))
-                    } catch {}
+                    emit(document, CH.net, {
+                      url,
+                      method,
+                      status: response.status,
+                      body: chunks.join(""),
+                      type: "fetch",
+                      timestamp: Date.now(),
+                      truncated,
+                      contentType,
+                      requestHeaders: reqHeaders || {},
+                      responseHeaders,
+                      ...(local ? { mocked: true } : {})
+                    })
+                    emit(document, CH.sseDone, { url, method, status: response.status, totalChunks: chunkSeq, totalBytes, duration: Date.now() - streamStart })
                     controller.close()
                     return
                   }
@@ -541,19 +388,13 @@ if ((window as any)[K_NET]) {
                         truncated = true
                       }
                     }
-                    document.dispatchEvent(new CustomEvent("__interceptor_sse", {
-                      detail: { url, method, status: response.status, chunk: text, seq: chunkSeq++, timestamp: Date.now() }
-                    }))
+                    emit(document, CH.sse, { url, method, status: response.status, chunk: text, seq: chunkSeq++, timestamp: Date.now() })
                   } catch {}
 
                   controller.enqueue(value)
                   pump()
                 }).catch((err) => {
-                  try {
-                    document.dispatchEvent(new CustomEvent("__interceptor_sse_error", {
-                      detail: { url, error: err?.message || String(err) }
-                    }))
-                  } catch {}
+                  emit(document, CH.sseError, { url, error: err?.message || String(err) })
                   controller.error(err)
                 })
               }
@@ -564,7 +405,7 @@ if ((window as any)[K_NET]) {
             }
           })
 
-          return new Response(passThrough, {
+          return new NativeResponse(passThrough, {
             status: response.status,
             statusText: response.statusText,
             headers: response.headers
@@ -577,114 +418,118 @@ if ((window as any)[K_NET]) {
       try {
         const clone = response.clone()
         clone.text().then((body) => {
-          document.dispatchEvent(new CustomEvent("__interceptor_net", {
-            detail: {
-              url,
-              method,
-              status: response.status,
-              body,
-              type: "fetch",
-              timestamp: Date.now(),
-              truncated: false,
-              contentType,
-              requestHeaders: reqHeaders || {},
-              responseHeaders,
-              ...(local ? { mocked: true } : {})
-            }
-          }))
+          emit(document, CH.net, {
+            url,
+            method,
+            status: response.status,
+            body,
+            type: "fetch",
+            timestamp: Date.now(),
+            truncated: false,
+            contentType,
+            requestHeaders: reqHeaders || {},
+            responseHeaders,
+            ...(local ? { mocked: true } : {})
+          })
         }).catch(() => {})
       } catch {}
 
       return response
     }).catch((err) => {
-      try {
-        document.dispatchEvent(new CustomEvent("__interceptor_net", {
-          detail: {
-            url, method, status: 0, body: "", type: "fetch", timestamp: Date.now(), truncated: false,
-            contentType: "", requestHeaders: reqHeaders || {}, responseHeaders: {}, error: errorText(err)
-          }
-        }))
-      } catch {}
+      emit(document, CH.net, {
+        url, method, status: 0, body: "", type: "fetch", timestamp: Date.now(), truncated: false,
+        contentType: "", requestHeaders: reqHeaders || {}, responseHeaders: {}, error: errorText(err)
+      })
       throw err
     })
-  }, originalFetch)
+  }
 
-  // Pages can check that fetch is still native with Function.prototype.toString
+  // Pages check that fetch is still native with Function.prototype.toString
   // (Upwork's sign-in bootstrap does, and otherwise falls back to an iframe fetch
-  // inside requestAnimationFrame, which never runs in a hidden tab). A Proxy has
-  // no source text, so it prints as native code, and it keeps fetch's name,
-  // length, and missing prototype; capture runs inside the apply trap.
-  // ponytail: V8 prints a Proxy without its name, so an exact
-  // "function fetch() { [native code] }" comparison still tells; faking
-  // Function.prototype.toString would be the next step and a bigger tell.
-  window.fetch = new Proxy(originalFetch, {
-    apply: (_target, self, args) => Reflect.apply(patchedFetch, self, args),
-  })
+  // inside requestAnimationFrame, which never runs in a hidden tab; other pages
+  // add up the text lengths). The shell prints exactly
+  // "function fetch() { [native code] }" and keeps fetch's name, length, and
+  // missing prototype; capture runs in its implementation.
+  replaceMethod(window, "fetch", (fetch) => wrapApply(fetch, (_fetch, self, args, shellFn) => patchedFetch(self, args, shellFn)))
 
+  // Per-request state lives here, never on the XMLHttpRequest object.
+  type XhrState = { url: string; method: string; headers: Record<string, string>; sync: boolean }
+  const xhrState = new WeakMap<object, XhrState>()
   const XHR = XMLHttpRequest.prototype
-
-  interface XHRWithInterceptor extends XMLHttpRequest {
-    _interceptor_url?: string
-    _interceptor_method?: string
-    _interceptor_headers?: Record<string, string>
-    _interceptor_sync?: boolean
+  // A brand check with no page code in it: the native getter throws for anything but an XMLHttpRequest.
+  let xhrReadyState: Function | undefined
+  for (let o: object | null = XHR; o && !xhrReadyState; o = natives.getPrototypeOf(o)) xhrReadyState = natives.getOwnPropertyDescriptor(o, "readyState")?.get
+  const isXhr = (self: unknown): self is XMLHttpRequest => {
+    try { return !!xhrReadyState && (natives.apply(xhrReadyState, self, []), true) } catch { return false }
   }
 
-  const origOpen = XHR.open
-  const origSend = XHR.send
-  const origSetHeader = XHR.setRequestHeader
-
-  XHR.open = function (this: XHRWithInterceptor, method: string, url: string | URL, ...rest: any[]): void {
-    const rawUrl = url.toString()
-    const overriddenUrl = applyOverrides(rawUrl)
-    this._interceptor_url = overriddenUrl
-    this._interceptor_method = method
-    this._interceptor_headers = {}
-    this._interceptor_sync = rest[0] === false
-    if (overriddenUrl !== rawUrl) {
-      return origOpen.apply(this, [method, overriddenUrl, ...rest] as any)
+  // The method and URL are converted once, in the browser's order, and handed
+  // to the native open as strings, so a page's toString runs once. Anything the
+  // conversion would refuse goes to the native open untouched, which throws its
+  // own error; only a successful open is recorded.
+  const asText = (value: unknown): string | null => {
+    if (typeof value === "string") return value
+    if (typeof value === "symbol") return null
+    try { return String(value) } catch { return null }
+  }
+  replaceMethod(XHR, "open", (nativeOpen) => wrapApply(nativeOpen, (open, self, args) => {
+    if (args.length < 2 || !isXhr(self)) return natives.apply(open, self, args)
+    const method = asText(args[0])
+    const rawUrl = method === null ? null : asText(args[1])
+    if (method === null || rawUrl === null) return natives.apply(open, self, args)
+    const url = applyOverrides(rawUrl)
+    // Recorded before the native open(): it fires readystatechange synchronously,
+    // and a handler there may call send(). A refused open() puts the old state back.
+    const previous = xhrState.get(self)
+    xhrState.set(self, { url, method, headers: {}, sync: args[2] === false })
+    try {
+      return natives.apply(open, self, [method, url, ...args.slice(2)])
+    } catch (e) {
+      if (previous) xhrState.set(self, previous)
+      else xhrState.delete(self)
+      throw e
     }
-    return origOpen.apply(this, arguments as any)
-  }
+  }))
 
-  XHR.setRequestHeader = function (this: XHRWithInterceptor, header: string, value: string): void {
-    if (this._interceptor_headers) this._interceptor_headers[header] = value
-    return origSetHeader.apply(this, arguments as any)
-  }
+  replaceMethod(XHR, "setRequestHeader", (nativeSetHeader) => wrapApply(nativeSetHeader, (setHeader, self, args) => {
+    const result = natives.apply(setHeader, self, args)
+    const st = xhrState.get(self as object)
+    if (st) st.headers[String(args[0])] = String(args[1])
+    return result
+  }))
 
-  XHR.send = function (this: XHRWithInterceptor, body?: Document | XMLHttpRequestBodyInit | null): void {
-    const xhrUrl = this._interceptor_url
-    const xhrMethod = this._interceptor_method || "GET"
-    const xhrHeaders = this._interceptor_headers
-    const mock = xhrUrl ? responseOverride(xhrUrl) : undefined
+  replaceMethod(XHR, "send", (nativeSend) => wrapApply(nativeSend, (send, self, args) => {
+    const st = xhrState.get(self as object)
+    if (!st) return natives.apply(send, self, args)
+    const xhr = self as XMLHttpRequest
+    const xhrUrl = st.url
+    const xhrMethod = st.method || "GET"
+    const xhrHeaders = st.headers
+    const mock = responseOverride(xhrUrl)
     const local = answersLocally(mock)
 
-    this.addEventListener("load", function (this: XHRWithInterceptor) {
-      const emit = loadEmitter(this)
+    on(xhr, "load", () => {
+      const emitBody = loadEmitter(xhr)
       let text: string | Promise<string>
-      try { text = xhrBodyText(this) } catch { text = "" }
-      if (typeof text === "string") emit(text)
-      else text.then(emit, () => emit(""))
+      try { text = xhrBodyText(xhr) } catch { text = "" }
+      if (typeof text === "string") emitBody(text)
+      else text.then(emitBody, () => emitBody(""))
 
-      if (xhrHeaders && Object.keys(xhrHeaders).length > 0) {
-        try {
-          document.dispatchEvent(new CustomEvent("__interceptor_headers", {
-            detail: { url: xhrUrl, method: xhrMethod, headers: xhrHeaders, type: "xhr", timestamp: Date.now() }
-          }))
-        } catch {}
+      if (Object.keys(xhrHeaders).length > 0) {
+        emit(document, CH.headers, { url: xhrUrl, method: xhrMethod, headers: xhrHeaders, type: "xhr", timestamp: Date.now() })
       }
     })
 
     // Status and headers are read now: a blob body resolves later, after the page may
     // have aborted or reused the request, which resets both.
-    function loadEmitter(xhr: XHRWithInterceptor): (body: string) => void {
+    function loadEmitter(req: XMLHttpRequest): (body: string) => void {
       const responseHeaders: Record<string, string> = {}
       let status = 0
       let contentType = ""
       try {
-        status = xhr.status
-        contentType = (xhr.getResponseHeader("content-type") || "").toLowerCase()
-        const raw = xhr.getAllResponseHeaders() || ""
+        status = req.status
+        contentType = (req.getResponseHeader("content-type") || "").toLowerCase()
+        const raw = req.getAllResponseHeaders() || ""
         for (const line of raw.split(/\r?\n/)) {
           const idx = line.indexOf(":")
           if (idx > 0) {
@@ -699,351 +544,290 @@ if ((window as any)[K_NET]) {
         }
       } catch {}
       return (body) => {
-        try {
-          document.dispatchEvent(new CustomEvent("__interceptor_net", {
-            detail: {
-              url: xhrUrl,
-              method: xhrMethod,
-              status,
-              body,
-              type: "xhr",
-              timestamp: Date.now(),
-              truncated: false,
-              contentType,
-              requestHeaders: xhrHeaders || {},
-              responseHeaders,
-              ...(local ? { mocked: true } : {})
-            }
-          }))
-        } catch {}
+        emit(document, CH.net, {
+          url: xhrUrl,
+          method: xhrMethod,
+          status,
+          body,
+          type: "xhr",
+          timestamp: Date.now(),
+          truncated: false,
+          contentType,
+          requestHeaders: xhrHeaders,
+          responseHeaders,
+          ...(local ? { mocked: true } : {})
+        })
       }
     }
 
     const failures = { error: "NetworkError", abort: "AbortError", timeout: "TimeoutError" } as const
     for (const [kind, error] of Object.entries(failures)) {
-      this.addEventListener(kind, () => {
-        try {
-          document.dispatchEvent(new CustomEvent("__interceptor_net", {
-            detail: {
-              url: xhrUrl, method: xhrMethod, status: 0, body: "", type: "xhr", timestamp: Date.now(), truncated: false,
-              contentType: "", requestHeaders: xhrHeaders || {}, responseHeaders: {}, error
-            }
-          }))
-        } catch {}
+      on(xhr, kind, () => {
+        emit(document, CH.net, {
+          url: xhrUrl, method: xhrMethod, status: 0, body: "", type: "xhr", timestamp: Date.now(), truncated: false,
+          contentType: "", requestHeaders: xhrHeaders, responseHeaders: {}, error
+        })
       })
     }
 
     // A synchronous request has to be finished when send() returns, so it is never held.
-    const sync = this._interceptor_sync === true
-    if (!mock || (sync && !local)) return origSend.apply(this, arguments as any)
-    const args = arguments
+    if (!mock || (st.sync && !local)) return natives.apply(send, self, args)
     if (!local) {
-      void holdFor(mock.delayMs).then(() => origSend.apply(this, args as any))
-      return
+      void holdFor(mock.delayMs).then(() => natives.apply(send, self, args))
+      return undefined
     }
     // ponytail: non-text responseTypes (arraybuffer, blob, document) get the text;
     // convert if a site needs them.
     const { status, text, contentType } = overrideParts(mock)
     const answer = () => {
       let response: unknown = text
-      if (this.responseType === "json") { try { response = JSON.parse(text) } catch { response = null } }
-      // Instance accessors shadow the XMLHttpRequest.prototype getters.
+      if (xhr.responseType === "json") { try { response = JSON.parse(text) } catch { response = null } }
+      // Instance accessors shadow the XMLHttpRequest.prototype getters (only on a mocked request).
       const fields: Record<string, unknown> = {
         readyState: 4, status, statusText: "", responseText: text, response,
-        responseURL: new URL(xhrUrl ?? "", location.href).href,
+        responseURL: new URL(xhrUrl, location.href).href,
       }
-      for (const [key, value] of Object.entries(fields)) Object.defineProperty(this, key, { configurable: true, get: () => value })
-      const self = this as any
-      self.getResponseHeader = (name: string) => name.toLowerCase() === "content-type" ? contentType : null
-      self.getAllResponseHeaders = () => `content-type: ${contentType}\r\n`
-      for (const type of ["readystatechange", "load", "loadend"]) this.dispatchEvent(new ProgressEvent(type))
+      for (const [key, value] of Object.entries(fields)) Object.defineProperty(xhr, key, { configurable: true, get: () => value })
+      const mocked = xhr as any
+      mocked.getResponseHeader = (name: string) => name.toLowerCase() === "content-type" ? contentType : null
+      mocked.getAllResponseHeaders = () => `content-type: ${contentType}\r\n`
+      for (const type of ["readystatechange", "load", "loadend"]) natives.apply(natives.dispatch, xhr, [new ProgressEvent(type)])
     }
-    if (sync) answer()
+    if (st.sync) answer()
     else void holdFor(mock.delayMs).then(answer)
-  }
+    return undefined
+  }))
 
-	  const OriginalEventSource = (window as any).EventSource as typeof EventSource | undefined
-	  if (OriginalEventSource) {
-    const InterceptorEventSource = function (this: EventSource, url: string | URL, init?: EventSourceInit) {
-      const resolvedUrl = typeof url === "string" ? url : url.toString()
-      const real = new OriginalEventSource(url, init) as EventSource
-
+  // EventSource: our listeners go on through the native addEventListener, so the
+  // instance has no own properties and a page sees one native constructor.
+  const OriginalEventSource = (window as any).EventSource as typeof EventSource | undefined
+  if (typeof OriginalEventSource === "function") {
+    const sourceUrls = new WeakMap<object, string>()
+    const WrappedEventSource = wrapConstruct(OriginalEventSource, (args, newTarget) => {
+      const real = natives.construct(OriginalEventSource, args, newTarget) as EventSource
       try {
-        document.dispatchEvent(new CustomEvent("__interceptor_sse_open", {
-          detail: { url: resolvedUrl, withCredentials: init?.withCredentials || false, source: "eventsource", timestamp: Date.now() }
-        }))
-      } catch {}
-
-      const origAddEventListener = real.addEventListener.bind(real)
-
-      real.addEventListener = function (type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | AddEventListenerOptions): void {
-        if (type === "message" && listener) {
-          const wrapped = function (this: EventSource, ev: MessageEvent) {
-            try {
-              document.dispatchEvent(new CustomEvent("__interceptor_sse", {
-                detail: { url: resolvedUrl, chunk: ev.data, seq: -1, event: ev.type, lastEventId: ev.lastEventId, source: "eventsource", timestamp: Date.now() }
-              }))
-            } catch {}
-            if (typeof listener === "function") listener.call(this, ev)
-            else if (listener && typeof listener.handleEvent === "function") listener.handleEvent(ev)
-          }
-          origAddEventListener(type, wrapped as EventListener, options)
-          return
-        }
-        if (!listener) return
-        origAddEventListener(type, listener, options)
-      } as typeof real.addEventListener
-
-      const origOnMessage = Object.getOwnPropertyDescriptor(OriginalEventSource.prototype, "onmessage")
-      if (origOnMessage) {
-        let userOnMessage: ((ev: MessageEvent) => void) | null = null
-        Object.defineProperty(real, "onmessage", {
-          get() { return userOnMessage },
-          set(fn: ((ev: MessageEvent) => void) | null) {
-            userOnMessage = fn
-            if (origOnMessage.set) {
-              origOnMessage.set.call(real, fn ? function (this: EventSource, ev: MessageEvent) {
-                try {
-                  document.dispatchEvent(new CustomEvent("__interceptor_sse", {
-                    detail: { url: resolvedUrl, chunk: ev.data, seq: -1, event: "message", lastEventId: ev.lastEventId, source: "eventsource", timestamp: Date.now() }
-                  }))
-                } catch {}
-                fn.call(this, ev)
-              } : null)
-            }
-          },
-          configurable: true
+        const url = real.url
+        sourceUrls.set(real, url)
+        emit(document, CH.sseOpen, { url, withCredentials: real.withCredentials, source: "eventsource", timestamp: Date.now() })
+        on(real, "message", (ev: MessageEvent) => {
+          emit(document, CH.sse, { url, chunk: ev.data, seq: -1, event: ev.type, lastEventId: ev.lastEventId, source: "eventsource", timestamp: Date.now() })
         })
-      }
-
-      const origClose = real.close.bind(real)
-      real.close = function () {
-        try {
-          document.dispatchEvent(new CustomEvent("__interceptor_sse_close", {
-            detail: { url: resolvedUrl, source: "eventsource", timestamp: Date.now() }
-          }))
-        } catch {}
-        origClose()
-      }
-
-      real.addEventListener("error", () => {
-        try {
-          document.dispatchEvent(new CustomEvent("__interceptor_sse_error", {
-            detail: { url: resolvedUrl, error: "EventSource error", source: "eventsource" }
-          }))
-        } catch {}
-      })
-
-      return real as unknown as EventSource
-    } as unknown as typeof EventSource
-
-      InterceptorEventSource.prototype = OriginalEventSource.prototype
-      Object.defineProperties(InterceptorEventSource, {
-        CONNECTING: { value: OriginalEventSource.CONNECTING },
-        OPEN: { value: OriginalEventSource.OPEN },
-        CLOSED: { value: OriginalEventSource.CLOSED }
-      })
-	      ;(window as any).EventSource = InterceptorEventSource
-	  }
+        on(real, "error", () => emit(document, CH.sseError, { url, error: "EventSource error", source: "eventsource" }))
+      } catch {}
+      return real
+    })
+    const proto = OriginalEventSource.prototype
+    replaceMethod(proto, "close", (nativeClose) => wrapApply(nativeClose, (close, self, args) => {
+      const url = sourceUrls.get(self as object)
+      if (url !== undefined) emit(document, CH.sseClose, { url, source: "eventsource", timestamp: Date.now() })
+      return natives.apply(close, self, args)
+    }))
+    replaceMethod(window, "EventSource", () => WrappedEventSource)
+  }
 
   const OriginalWebSocket = (window as any).WebSocket as typeof WebSocket | undefined
-  if (OriginalWebSocket && !(window as any)[K_WS]) {
-    ;(window as any)[K_WS] = true
+  if (typeof OriginalWebSocket === "function") {
     let wsSeq = 0
-    const InterceptorWebSocket = function (this: WebSocket, url: string | URL, protocols?: string | string[]) {
-      const socketId = `ws-${Date.now()}-${++wsSeq}`
-      const args = protocols === undefined ? [url] : [url, protocols]
-      const real = Reflect.construct(OriginalWebSocket, args, new.target || InterceptorWebSocket) as WebSocket
-      const requestedUrl = typeof url === "string" ? url : url.toString()
+    const sockets = new WeakMap<object, { socketId: string; url: string }>()
+    const WrappedWebSocket = wrapConstruct(OriginalWebSocket, (args, newTarget) => {
+      const real = natives.construct(OriginalWebSocket, args, newTarget) as WebSocket
+      try {
+        const socketId = `ws-${Date.now()}-${++wsSeq}`
+        const requestedUrl = real.url
+        const protocols = typeof args[1] === "string" ? [args[1]] : natives.isArray(args[1]) ? args[1] : []
+        sockets.set(real, { socketId, url: requestedUrl })
 
-      dispatchPageComm({
-        type: "ws",
-        event: "ws_opening",
-        socketId,
-        direction: "open",
-        url: requestedUrl,
-        protocols: protocols === undefined ? [] : protocols
-      })
-
-      real.addEventListener("open", () => {
         dispatchPageComm({
           type: "ws",
-          event: "ws_open",
+          event: "ws_opening",
           socketId,
           direction: "open",
-          url: real.url || requestedUrl,
-          protocol: real.protocol,
-          extensions: real.extensions,
-          readyState: real.readyState
+          url: requestedUrl,
+          protocols
         })
-      })
 
-      real.addEventListener("message", (ev: MessageEvent) => {
-        dispatchPageComm({
-          type: "ws",
-          event: "ws_message",
-          socketId,
-          direction: "receive",
-          url: real.url || requestedUrl,
-          binaryType: real.binaryType,
-          ...summarizePayload(ev.data)
+        on(real, "open", () => {
+          dispatchPageComm({
+            type: "ws",
+            event: "ws_open",
+            socketId,
+            direction: "open",
+            url: real.url || requestedUrl,
+            protocol: real.protocol,
+            extensions: real.extensions,
+            readyState: real.readyState
+          })
         })
-      })
 
-      real.addEventListener("error", () => {
-        dispatchPageComm({
-          type: "ws",
-          event: "ws_error",
-          socketId,
-          direction: "error",
-          url: real.url || requestedUrl,
-          readyState: real.readyState
+        on(real, "message", (ev: MessageEvent) => {
+          dispatchPageComm({
+            type: "ws",
+            event: "ws_message",
+            socketId,
+            direction: "receive",
+            url: real.url || requestedUrl,
+            binaryType: real.binaryType,
+            ...summarizePayload(ev.data)
+          })
         })
-      })
 
-      real.addEventListener("close", (ev: CloseEvent) => {
-        dispatchPageComm({
-          type: "ws",
-          event: "ws_close",
-          socketId,
-          direction: "close",
-          url: real.url || requestedUrl,
-          code: ev.code,
-          reason: ev.reason,
-          wasClean: ev.wasClean,
-          readyState: real.readyState
+        on(real, "error", () => {
+          dispatchPageComm({
+            type: "ws",
+            event: "ws_error",
+            socketId,
+            direction: "error",
+            url: real.url || requestedUrl,
+            readyState: real.readyState
+          })
         })
-      })
 
-      const originalSend = real.send.bind(real)
-      real.send = function (data: string | ArrayBufferLike | Blob | ArrayBufferView): void {
-        dispatchPageComm({
-          type: "ws",
-          event: "ws_send",
-          socketId,
-          direction: "send",
-          url: real.url || requestedUrl,
-          readyState: real.readyState,
-          bufferedAmount: real.bufferedAmount,
-          ...summarizePayload(data)
+        on(real, "close", (ev: CloseEvent) => {
+          dispatchPageComm({
+            type: "ws",
+            event: "ws_close",
+            socketId,
+            direction: "close",
+            url: real.url || requestedUrl,
+            code: ev.code,
+            reason: ev.reason,
+            wasClean: ev.wasClean,
+            readyState: real.readyState
+          })
         })
-        return originalSend(data)
-      }
-
+      } catch {}
       return real
-    } as unknown as typeof WebSocket
-
-    try { Object.setPrototypeOf(InterceptorWebSocket, OriginalWebSocket) } catch {}
-    InterceptorWebSocket.prototype = OriginalWebSocket.prototype
-    Object.defineProperties(InterceptorWebSocket, {
-      CONNECTING: { value: OriginalWebSocket.CONNECTING },
-      OPEN: { value: OriginalWebSocket.OPEN },
-      CLOSING: { value: OriginalWebSocket.CLOSING },
-      CLOSED: { value: OriginalWebSocket.CLOSED }
     })
-    ;(window as any).WebSocket = InterceptorWebSocket
+    const proto = OriginalWebSocket.prototype
+    replaceMethod(proto, "send", (nativeSend) => wrapApply(nativeSend, (send, self, args) => {
+      const info = sockets.get(self as object)
+      if (info) {
+        try {
+          const real = self as WebSocket
+          dispatchPageComm({
+            type: "ws",
+            event: "ws_send",
+            socketId: info.socketId,
+            direction: "send",
+            url: real.url || info.url,
+            readyState: real.readyState,
+            bufferedAmount: real.bufferedAmount,
+            ...summarizePayload(args[0])
+          })
+        } catch {}
+      }
+      return natives.apply(send, self, args)
+    }))
+    replaceMethod(window, "WebSocket", () => WrappedWebSocket)
   }
 
-  const originalBeacon = navigator.sendBeacon?.bind(navigator)
-  if (originalBeacon && !(navigator as any)[K_BEACON]) {
-    ;(navigator as any)[K_BEACON] = true
-    navigator.sendBeacon = function (url: string | URL, data?: BodyInit | null): boolean {
-      const resolvedUrl = typeof url === "string" ? url : url.toString()
+  // sendBeacon lives on Navigator.prototype; wrapping it there leaves navigator
+  // with no own properties, as in a clean browser.
+  const NavigatorProto = Object.getPrototypeOf(navigator) as Navigator
+  if (typeof NavigatorProto.sendBeacon === "function") {
+    replaceMethod(NavigatorProto, "sendBeacon", (nativeBeacon) => wrapApply(nativeBeacon, (beacon, self, args) => {
+      const url = args.length > 0 ? asText(args[0]) : null
+      if (url === null) return natives.apply(beacon, self, args)
+      const data = args[1]
+      let result: unknown
       try {
-        const result = originalBeacon(url, data)
-        dispatchPageComm({
-          type: "beacon",
-          event: "beacon",
-          direction: "send",
-          method: "POST",
-          url: resolvedUrl,
-          returnValue: result,
-          ...summarizePayload(data)
-        })
-        return result
+        result = natives.apply(beacon, self, [url, ...args.slice(1)])
       } catch (err) {
         dispatchPageComm({
           type: "beacon",
           event: "beacon_error",
           direction: "error",
           method: "POST",
-          url: resolvedUrl,
+          url,
           error: (err as Error)?.message || String(err),
           ...summarizePayload(data)
         })
         throw err
       }
-    }
+      dispatchPageComm({
+        type: "beacon",
+        event: "beacon",
+        direction: "send",
+        method: "POST",
+        url,
+        returnValue: result,
+        ...summarizePayload(data)
+      })
+      return result
+    }))
   }
 
   const OriginalBroadcastChannel = (window as any).BroadcastChannel as typeof BroadcastChannel | undefined
-  if (OriginalBroadcastChannel && !(window as any)[K_BROADCAST]) {
-    ;(window as any)[K_BROADCAST] = true
+  if (typeof OriginalBroadcastChannel === "function") {
     let bcSeq = 0
-    const InterceptorBroadcastChannel = function (this: BroadcastChannel, name: string) {
-      const channelId = `bc-${Date.now()}-${++bcSeq}`
-      const real = Reflect.construct(OriginalBroadcastChannel, [name], new.target || InterceptorBroadcastChannel) as BroadcastChannel
+    const channels = new WeakMap<object, { channelId: string; name: string }>()
+    const WrappedBroadcastChannel = wrapConstruct(OriginalBroadcastChannel, (args, newTarget) => {
+      const real = natives.construct(OriginalBroadcastChannel, args, newTarget) as BroadcastChannel
+      try {
+        const channelId = `bc-${Date.now()}-${++bcSeq}`
+        const name = real.name
+        channels.set(real, { channelId, name })
 
-      dispatchPageComm({
-        type: "broadcast",
-        event: "broadcast_open",
-        channelId,
-        direction: "open",
-        channelName: name
-      })
-
-      real.addEventListener("message", (ev: MessageEvent) => {
         dispatchPageComm({
           type: "broadcast",
-          event: "broadcast_message",
+          event: "broadcast_open",
           channelId,
-          direction: "receive",
-          channelName: real.name || name,
-          ...summarizePayload(ev.data)
+          direction: "open",
+          channelName: name
         })
-      })
 
-      real.addEventListener("messageerror", (ev: MessageEvent) => {
-        dispatchPageComm({
-          type: "broadcast",
-          event: "broadcast_error",
-          channelId,
-          direction: "error",
-          channelName: real.name || name,
-          ...summarizePayload(ev.data)
+        on(real, "message", (ev: MessageEvent) => {
+          dispatchPageComm({
+            type: "broadcast",
+            event: "broadcast_message",
+            channelId,
+            direction: "receive",
+            channelName: real.name || name,
+            ...summarizePayload(ev.data)
+          })
         })
-      })
 
-      const originalPostMessage = real.postMessage.bind(real)
-      real.postMessage = function (message: unknown): void {
+        on(real, "messageerror", (ev: MessageEvent) => {
+          dispatchPageComm({
+            type: "broadcast",
+            event: "broadcast_error",
+            channelId,
+            direction: "error",
+            channelName: real.name || name,
+            ...summarizePayload(ev.data)
+          })
+        })
+      } catch {}
+      return real
+    })
+    const proto = OriginalBroadcastChannel.prototype
+    replaceMethod(proto, "postMessage", (nativePost) => wrapApply(nativePost, (post, self, args) => {
+      const info = channels.get(self as object)
+      if (info) {
         dispatchPageComm({
           type: "broadcast",
           event: "broadcast_send",
-          channelId,
+          channelId: info.channelId,
           direction: "send",
-          channelName: real.name || name,
-          ...summarizePayload(message)
+          channelName: (self as BroadcastChannel).name || info.name,
+          ...summarizePayload(args[0])
         })
-        return originalPostMessage(message)
       }
-
-      const originalClose = real.close.bind(real)
-      real.close = function (): void {
+      return natives.apply(post, self, args)
+    }))
+    replaceMethod(proto, "close", (nativeClose) => wrapApply(nativeClose, (close, self, args) => {
+      const info = channels.get(self as object)
+      if (info) {
         dispatchPageComm({
           type: "broadcast",
           event: "broadcast_close",
-          channelId,
+          channelId: info.channelId,
           direction: "close",
-          channelName: real.name || name
+          channelName: (self as BroadcastChannel).name || info.name
         })
-        return originalClose()
       }
-
-      return real
-    } as unknown as typeof BroadcastChannel
-
-    try { Object.setPrototypeOf(InterceptorBroadcastChannel, OriginalBroadcastChannel) } catch {}
-    InterceptorBroadcastChannel.prototype = OriginalBroadcastChannel.prototype
-    ;(window as any).BroadcastChannel = InterceptorBroadcastChannel
+      return natives.apply(close, self, args)
+    }))
+    replaceMethod(window, "BroadcastChannel", () => WrappedBroadcastChannel)
   }
-	}
+}

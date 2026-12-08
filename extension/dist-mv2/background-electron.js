@@ -105,10 +105,10 @@ function installElectronCompat(c) {
         const { target } = opts;
         const what = opts.files?.length ? opts.files.map((file) => ({ file })) : opts.func ? [{ code: `(${opts.func.toString()})(...${JSON.stringify(opts.args ?? [])})` }] : [];
         const run = async (where) => {
-          let results2 = [];
+          let results = [];
           for (const script of what)
-            results2 = await call(nativeExecute, tabs, [target.tabId, { ...where, ...script }]) ?? [];
-          return results2;
+            results = await call(nativeExecute, tabs, [target.tabId, { ...where, ...script }]) ?? [];
+          return results;
         };
         if (target.frameIds?.length) {
           const out = [];
@@ -797,38 +797,66 @@ async function sendNetAllFrames(tabId, msg) {
   const merged = [...top.data, ...replies.flatMap((r) => r?.success && Array.isArray(r.data) ? r.data : [])];
   return { ...top, data: merged.sort((a, b) => at(a) - at(b)) };
 }
-function waitForTabLoad(tabId, timeoutMs = 15000) {
+function waitForTabLoad(tabId, timeoutMs = 15000, nav = webNavigationEvents(), alreadyLoaded) {
   return new Promise((resolve) => {
     const start = Date.now();
     const stage1Timeout = Math.min(timeoutMs, 1e4);
-    const hardTimer = setTimeout(async () => {
+    let finished = false;
+    let committed = false;
+    const finish = async (settledOn, minRemaining) => {
+      if (finished)
+        return;
+      finished = true;
+      clearTimeout(hardTimer);
+      clearTimeout(stage1Timer);
+      if (pollTimer)
+        clearInterval(pollTimer);
       chrome.tabs.onUpdated.removeListener(listener);
-      const probeResult = await probeContentReady(tabId, Math.max(timeoutMs - (Date.now() - start), 1000));
-      resolve({ ready: probeResult, elapsed: Date.now() - start });
+      nav.committed?.removeListener(onCommitted);
+      nav.domContentLoaded?.removeListener(onDomContentLoaded);
+      const ready = await probeContentReady(tabId, Math.max(timeoutMs - (Date.now() - start), minRemaining));
+      resolve({ ready, elapsed: Date.now() - start, settledOn });
+    };
+    const hardTimer = setTimeout(() => {
+      finish("timeout", 1000);
     }, timeoutMs);
     function listener(updatedTabId, changeInfo) {
-      if (updatedTabId === tabId && changeInfo.status === "complete") {
-        clearTimeout(hardTimer);
-        clearTimeout(stage1Timer);
-        chrome.tabs.onUpdated.removeListener(listener);
-        const remaining = Math.max(timeoutMs - (Date.now() - start), 2000);
-        probeContentReady(tabId, remaining).then((ready) => {
-          resolve({ ready, elapsed: Date.now() - start });
-        });
-      }
+      if (updatedTabId === tabId && changeInfo.status === "complete")
+        finish("complete", 2000);
+    }
+    function onCommitted(d) {
+      if (d.tabId === tabId && d.frameId === 0)
+        committed = true;
+    }
+    function onDomContentLoaded(d) {
+      if (d.tabId === tabId && d.frameId === 0 && committed)
+        finish("dom", 2000);
     }
     const stage1Timer = setTimeout(async () => {
       const tab = await chrome.tabs.get(tabId).catch(() => null);
-      if (tab && tab.status === "complete") {
-        chrome.tabs.onUpdated.removeListener(listener);
-        clearTimeout(hardTimer);
-        const remaining = Math.max(timeoutMs - (Date.now() - start), 2000);
-        const ready = await probeContentReady(tabId, remaining);
-        resolve({ ready, elapsed: Date.now() - start });
-      }
+      if (tab && tab.status === "complete")
+        finish("complete", 2000);
     }, stage1Timeout);
     chrome.tabs.onUpdated.addListener(listener);
+    nav.committed?.addListener(onCommitted);
+    nav.domContentLoaded?.addListener(onDomContentLoaded);
+    let polling = false;
+    const pollTimer = alreadyLoaded ? setInterval(async () => {
+      if (polling || finished)
+        return;
+      polling = true;
+      try {
+        if (await alreadyLoaded())
+          finish("complete", 2000);
+      } catch {} finally {
+        polling = false;
+      }
+    }, 100) : undefined;
   });
+}
+function webNavigationEvents() {
+  const wn = chrome.webNavigation;
+  return { committed: wn?.onCommitted, domContentLoaded: wn?.onDOMContentLoaded };
 }
 async function waitStable(tabId, debounceMs = 200, timeoutMs = 5000, frameId) {
   const start = Date.now();
@@ -856,6 +884,73 @@ async function probeContentReady(tabId, timeoutMs) {
     return result.success && (result.data?.stable ?? true);
   } catch {
     return false;
+  }
+}
+function describeCondition(a) {
+  switch (a.kind) {
+    case "text":
+      return `text "${a.text}"`;
+    case "gone":
+      return `text "${a.text}" to disappear`;
+    case "url":
+      return `the URL to contain "${a.text}"`;
+    case "selector":
+      return typeof a.count === "number" ? `${a.count} or more matches for ${a.selector}` : `an element matching ${a.selector}`;
+    case "gone_selector":
+      return `no element matching ${a.selector}`;
+    default:
+      return String(a.kind);
+  }
+}
+var SINGLE_CHECK_MS = 5000;
+async function waitCondition(tabId, action, frameId, pollMs = 100) {
+  const timeout = Math.max(0, Number(action.timeout ?? 1e4) || 0);
+  const start = Date.now();
+  let observed = "not checked";
+  let readable = false;
+  for (;; ) {
+    let met = false;
+    if (action.kind === "url") {
+      const tab = await chrome.tabs.get(tabId).catch(() => null);
+      const url = tab?.url ?? "";
+      met = url.includes(String(action.text ?? ""));
+      readable = !!tab;
+      observed = `URL is ${url || "(unknown)"}`;
+    } else {
+      const check = sendToContentScriptOnce(tabId, { type: "condition_check", kind: action.kind, text: action.text, selector: action.selector, count: action.count }, frameId).catch((err) => ({ success: false, error: err.message }));
+      let timer;
+      const bound = timeout === 0 ? SINGLE_CHECK_MS : Math.max(1, timeout - (Date.now() - start));
+      const reply = await Promise.race([
+        check,
+        new Promise((r) => {
+          timer = setTimeout(() => r({ success: false, error: "the page did not answer" }), bound);
+        })
+      ]);
+      if (timer !== undefined)
+        clearTimeout(timer);
+      if (reply.success) {
+        const d = reply.data;
+        met = d?.met === true;
+        readable = true;
+        observed = d?.observed ?? observed;
+      } else if (/unknown wait condition|invalid selector/.test(reply.error ?? "")) {
+        return { success: false, error: reply.error };
+      } else {
+        readable = false;
+        observed = `page not readable yet (${reply.error ?? "no reply"})`;
+      }
+    }
+    const elapsed = Date.now() - start;
+    if (met)
+      return { success: true, data: { met: true, elapsed, observed } };
+    if (elapsed >= timeout) {
+      return {
+        success: false,
+        error: timeout === 0 ? `not met: ${describeCondition(action)}; ${observed}` : `timed out after ${timeout} ms waiting for ${describeCondition(action)}; last seen: ${observed}`,
+        data: { met: readable ? false : null, elapsed, observed }
+      };
+    }
+    await new Promise((r) => setTimeout(r, Math.min(pollMs, Math.max(1, timeout - elapsed))));
   }
 }
 
@@ -1438,11 +1533,79 @@ async function sendToOffscreen(msg) {
   });
 }
 
+// extension/src/background/session-rules.ts
+var SCREENSHOT_CORS_RULE_ID = 920000;
+var queue = Promise.resolve();
+var tabScopedRules = true;
+function tabScopedSessionRulesSupported() {
+  return tabScopedRules;
+}
+function withSessionRules(fn) {
+  const run = queue.then(fn);
+  queue = run.catch(() => {
+    return;
+  });
+  return run;
+}
+function planSessionRulePrune(rules, isOpen) {
+  const removeRuleIds = [];
+  const addRules = [];
+  for (const rule of rules) {
+    const tabIds = rule.condition?.tabIds;
+    if (!tabIds?.length)
+      continue;
+    const keep = tabIds.filter((id) => id < 0 || isOpen(id));
+    if (keep.length === tabIds.length)
+      continue;
+    removeRuleIds.push(rule.id);
+    if (keep.length)
+      addRules.push({ ...rule, condition: { ...rule.condition, tabIds: keep } });
+  }
+  return { removeRuleIds, addRules };
+}
+async function applyPrune(rules, isOpen) {
+  const plan = planSessionRulePrune(rules, isOpen);
+  if (plan.removeRuleIds.length)
+    await chrome.declarativeNetRequest.updateSessionRules(plan);
+}
+function pruneClosedTab(tabId) {
+  return withSessionRules(async () => applyPrune(await chrome.declarativeNetRequest.getSessionRules(), (id) => id !== tabId));
+}
+function isAbandonedScreenshotRule(rule) {
+  if (rule.id === SCREENSHOT_CORS_RULE_ID)
+    return true;
+  const tabIds = rule.condition?.tabIds;
+  return tabIds?.length === 1 && rule.id - tabIds[0] === SCREENSHOT_CORS_RULE_ID && rule.action?.type === "modifyHeaders" && (rule.action.responseHeaders ?? []).some((h) => h.header.toLowerCase() === "access-control-allow-origin" && h.operation === "set");
+}
+function pruneSessionRulesForClosedTabs() {
+  return withSessionRules(async () => {
+    const all = await chrome.declarativeNetRequest.getSessionRules();
+    const abandoned = all.filter(isAbandonedScreenshotRule).map((rule) => rule.id);
+    const rules = all.filter((rule) => !abandoned.includes(rule.id));
+    const open = new Set((await chrome.tabs.query({})).map((tab) => tab.id));
+    const plan = planSessionRulePrune(rules, (id) => open.has(id));
+    const removeRuleIds = [...abandoned, ...plan.removeRuleIds];
+    if (removeRuleIds.length)
+      await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds, addRules: plan.addRules });
+  });
+}
+function registerSessionRuleCleanup() {
+  try {
+    chrome.tabs?.onRemoved?.addListener((tabId) => {
+      pruneClosedTab(tabId).catch(() => {
+        return;
+      });
+    });
+    pruneSessionRulesForClosedTabs().catch(() => {
+      return;
+    });
+  } catch {}
+}
+
 // extension/src/background/capabilities/screenshot-cors.ts
-var SCREENSHOT_CORS_RULE_ID_BASE = 920000;
-function buildScreenshotCorsRule(tabId) {
+function buildScreenshotCorsRule(tabIds) {
   return {
-    id: SCREENSHOT_CORS_RULE_ID_BASE + tabId,
+    id: SCREENSHOT_CORS_RULE_ID,
     priority: 10,
     action: {
       type: "modifyHeaders",
@@ -1453,7 +1616,7 @@ function buildScreenshotCorsRule(tabId) {
       ]
     },
     condition: {
-      tabIds: [tabId],
+      tabIds,
       resourceTypes: [
         "image",
         "font",
@@ -1464,39 +1627,48 @@ function buildScreenshotCorsRule(tabId) {
     }
   };
 }
-var corsRuleRefcount = new Map;
+function setMembership(tabId, member) {
+  return withSessionRules(async () => {
+    const dnr = chrome.declarativeNetRequest;
+    const rules = typeof dnr.getSessionRules === "function" ? await dnr.getSessionRules() : [];
+    const current = rules.find((rule) => rule.id === SCREENSHOT_CORS_RULE_ID)?.condition?.tabIds ?? [];
+    if (current.includes(tabId) === member)
+      return;
+    const next = member ? [...current, tabId] : current.filter((id) => id !== tabId);
+    await dnr.updateSessionRules({
+      removeRuleIds: [SCREENSHOT_CORS_RULE_ID],
+      addRules: next.length ? [buildScreenshotCorsRule(next)] : []
+    });
+  });
+}
+var corsRuleRefs = new Map;
 async function installScreenshotCorsRule(tabId) {
-  const prev = corsRuleRefcount.get(tabId) ?? 0;
-  corsRuleRefcount.set(tabId, prev + 1);
-  if (prev === 0) {
-    const rule = buildScreenshotCorsRule(tabId);
-    try {
-      await chrome.declarativeNetRequest.updateSessionRules({
-        removeRuleIds: [rule.id],
-        addRules: [rule]
-      });
-    } catch (err) {
-      const cur = corsRuleRefcount.get(tabId) ?? 0;
-      if (cur <= 1)
-        corsRuleRefcount.delete(tabId);
-      else
-        corsRuleRefcount.set(tabId, cur - 1);
-      throw err;
-    }
+  if (!tabScopedSessionRulesSupported())
+    return;
+  let entry = corsRuleRefs.get(tabId);
+  if (entry)
+    entry.count++;
+  else
+    corsRuleRefs.set(tabId, entry = { count: 1, ready: setMembership(tabId, true) });
+  try {
+    await entry.ready;
+  } catch (err) {
+    if (--entry.count <= 0 && corsRuleRefs.get(tabId) === entry)
+      corsRuleRefs.delete(tabId);
+    throw err;
   }
 }
 async function uninstallScreenshotCorsRule(tabId) {
-  const prev = corsRuleRefcount.get(tabId) ?? 0;
-  if (prev > 1) {
-    corsRuleRefcount.set(tabId, prev - 1);
+  if (!tabScopedSessionRulesSupported())
     return;
-  }
-  corsRuleRefcount.delete(tabId);
-  const ruleId = SCREENSHOT_CORS_RULE_ID_BASE + tabId;
+  const entry = corsRuleRefs.get(tabId);
+  if (!entry)
+    return;
+  if (--entry.count > 0)
+    return;
+  corsRuleRefs.delete(tabId);
   try {
-    await chrome.declarativeNetRequest.updateSessionRules({
-      removeRuleIds: [ruleId]
-    });
+    await setMembership(tabId, false);
   } catch {}
 }
 
@@ -2171,28 +2343,34 @@ async function handleCaptureStreamActions(action, tabId) {
   return { success: false, error: `unknown capture action: ${action.type}` };
 }
 
-// extension/src/inject-keys.ts
-var IK_NET = "z9n0";
-var IK_CANVAS = "z9c0";
-var IK_WS = "z9w0";
-var IK_BROADCAST = "z9b0";
-var IK_BEACON = "z9k0";
-var IK_TT_POLICY = "z9t0";
-var IK_SINK_TT_POLICY = "z9t1";
-var IK_CANVAS_OBSERVER = "z9o0";
-var IK_CANVAS_WRAPPED = "z9r0";
-var IK_GETCTX_WRAPPED = "z9r1";
-var IK_KEEPALIVE = "z9v0";
-var K_NET = Symbol.for(IK_NET);
-var K_CANVAS = Symbol.for(IK_CANVAS);
-var K_WS = Symbol.for(IK_WS);
-var K_BROADCAST = Symbol.for(IK_BROADCAST);
-var K_BEACON = Symbol.for(IK_BEACON);
-var K_TT_POLICY = Symbol.for(IK_TT_POLICY);
-var K_CANVAS_OBSERVER = Symbol.for(IK_CANVAS_OBSERVER);
-var K_CANVAS_WRAPPED = Symbol.for(IK_CANVAS_WRAPPED);
-var K_GETCTX_WRAPPED = Symbol.for(IK_GETCTX_WRAPPED);
-var K_KEEPALIVE = Symbol.for(IK_KEEPALIVE);
+// extension/src/page-channel.ts
+var prefix = "ubunvqwodl";
+var CH = {
+  net: `${prefix}.n`,
+  headers: `${prefix}.h`,
+  pageComm: `${prefix}.p`,
+  sse: `${prefix}.s`,
+  sseOpen: `${prefix}.so`,
+  sseDone: `${prefix}.sd`,
+  sseClose: `${prefix}.sc`,
+  sseError: `${prefix}.se`,
+  setOverrides: `${prefix}.o`,
+  click: `${prefix}.c`,
+  clickAck: `${prefix}.ca`,
+  fileDrop: `${prefix}.d`,
+  fileDropAck: `${prefix}.da`,
+  stageFile: `${prefix}.f`,
+  canvasLog: `${prefix}.cl`,
+  canvasObject: `${prefix}.co`,
+  netHello: `${prefix}.nh`,
+  pageHello: `${prefix}.ph`,
+  canvasHello: `${prefix}.ch`,
+  mask: `${prefix}.m`,
+  act: `${prefix}.a`,
+  keepalive: `${prefix}.k`,
+  canvasObserver: `${prefix}.ob`,
+  ttPolicy: `${prefix}.t`
+};
 var TT_POLICY_NAME = "tt-e";
 var SINK_TT_POLICY_NAME = "tt-s";
 
@@ -2203,12 +2381,12 @@ async function executeInMainWorld(tabId, func, args = []) {
     try {
       const argsLiteral = "[" + args.map((a) => a === undefined ? "undefined" : JSON.stringify(a)).join(",") + "]";
       const code = `(${func.toString()}).apply(null, ${argsLiteral})`;
-      const results2 = await chrome.userScripts.execute({
+      const results = await chrome.userScripts.execute({
         target: { tabId },
         world: "MAIN",
         js: [{ code }]
       });
-      const first = results2?.[0];
+      const first = results?.[0];
       if (first && !first.error)
         return first.result;
     } catch {}
@@ -2272,7 +2450,15 @@ function hostCanvasSignals(limit = 20, obsKey) {
       keys: value && typeof value === "object" ? Object.keys(value).slice(0, 12) : undefined
     }];
   }));
-  const observer = (obsKey ? window[Symbol.for(obsKey)] : null) || null;
+  const observer = (() => {
+    if (!obsKey)
+      return null;
+    const detail = {};
+    try {
+      document.dispatchEvent(new CustomEvent(obsKey, { detail }));
+    } catch {}
+    return detail.observer || null;
+  })();
   const excalidrawScene = parseLocalStorageJson("excalidraw");
   const docsSemanticMirror = !!docsTextboxSummary.exists;
   const observerReasons = Array.isArray(observer?.partialCoverageReasons) ? observer.partialCoverageReasons.slice() : [];
@@ -2374,9 +2560,9 @@ function canvasObserverSummary(limit = 100, kinds, canvasIndex, obsKey) {
   function normalize(kind) {
     return String(kind || "").trim();
   }
-  function summarize(entries2) {
+  function summarize(entries) {
     const out = {};
-    for (const entry of entries2) {
+    for (const entry of entries) {
       const kind = normalize(entry.kind);
       if (!kind)
         continue;
@@ -2384,10 +2570,10 @@ function canvasObserverSummary(limit = 100, kinds, canvasIndex, obsKey) {
     }
     return out;
   }
-  function resolveCanvasId(observer2, canvasIndex2) {
-    if (canvasIndex2 === undefined || canvasIndex2 === null)
+  function resolveCanvasId(observer, canvasIndex) {
+    if (canvasIndex === undefined || canvasIndex === null)
       return;
-    const canvases = Array.isArray(observer2?.canvases) ? observer2.canvases.slice() : [];
+    const canvases = Array.isArray(observer?.canvases) ? observer.canvases.slice() : [];
     const ordered = canvases.sort((a, b) => {
       const left = typeof a.domIndex === "number" ? a.domIndex : Number.MAX_SAFE_INTEGER;
       const right = typeof b.domIndex === "number" ? b.domIndex : Number.MAX_SAFE_INTEGER;
@@ -2395,10 +2581,18 @@ function canvasObserverSummary(limit = 100, kinds, canvasIndex, obsKey) {
         return left - right;
       return String(a.canvasId || "").localeCompare(String(b.canvasId || ""));
     });
-    const canvasId2 = ordered[canvasIndex2]?.canvasId;
-    return typeof canvasId2 === "string" && canvasId2 ? canvasId2 : null;
+    const canvasId = ordered[canvasIndex]?.canvasId;
+    return typeof canvasId === "string" && canvasId ? canvasId : null;
   }
-  const observer = (obsKey ? window[Symbol.for(obsKey)] : null) || null;
+  const observer = (() => {
+    if (!obsKey)
+      return null;
+    const detail = {};
+    try {
+      document.dispatchEvent(new CustomEvent(obsKey, { detail }));
+    } catch {}
+    return detail.observer || null;
+  })();
   if (!observer || !Array.isArray(observer.log)) {
     return {
       installed: false,
@@ -2430,10 +2624,10 @@ function canvasObserverObjectsSummary(limit = 100, kind, canvasIndex, obsKey) {
   function normalize(value) {
     return String(value || "").trim();
   }
-  function resolveCanvasId(observer2, canvasIndex2) {
-    if (canvasIndex2 === undefined || canvasIndex2 === null)
+  function resolveCanvasId(observer, canvasIndex) {
+    if (canvasIndex === undefined || canvasIndex === null)
       return;
-    const canvases = Array.isArray(observer2?.canvases) ? observer2.canvases.slice() : [];
+    const canvases = Array.isArray(observer?.canvases) ? observer.canvases.slice() : [];
     const ordered = canvases.sort((a, b) => {
       const left = typeof a.domIndex === "number" ? a.domIndex : Number.MAX_SAFE_INTEGER;
       const right = typeof b.domIndex === "number" ? b.domIndex : Number.MAX_SAFE_INTEGER;
@@ -2441,10 +2635,18 @@ function canvasObserverObjectsSummary(limit = 100, kind, canvasIndex, obsKey) {
         return left - right;
       return String(a.canvasId || "").localeCompare(String(b.canvasId || ""));
     });
-    const canvasId2 = ordered[canvasIndex2]?.canvasId;
-    return typeof canvasId2 === "string" && canvasId2 ? canvasId2 : null;
+    const canvasId = ordered[canvasIndex]?.canvasId;
+    return typeof canvasId === "string" && canvasId ? canvasId : null;
   }
-  const observer = (obsKey ? window[Symbol.for(obsKey)] : null) || null;
+  const observer = (() => {
+    if (!obsKey)
+      return null;
+    const detail = {};
+    try {
+      document.dispatchEvent(new CustomEvent(obsKey, { detail }));
+    } catch {}
+    return detail.observer || null;
+  })();
   if (!observer || !Array.isArray(observer.objects)) {
     return {
       installed: false,
@@ -2584,7 +2786,7 @@ async function handleCanvasActions(action, tabId) {
     }
     case "canvas_status": {
       const list = await executeInMainWorld(tabId, walkCanvasElements);
-      const host = await executeInMainWorld(tabId, hostCanvasSignals, [action.limit, IK_CANVAS_OBSERVER]);
+      const host = await executeInMainWorld(tabId, hostCanvasSignals, [action.limit, CH.canvasObserver]);
       return {
         success: true,
         data: {
@@ -2598,11 +2800,11 @@ async function handleCanvasActions(action, tabId) {
       return { success: true, data };
     }
     case "canvas_log": {
-      const data = await executeInMainWorld(tabId, canvasObserverSummary, [action.limit, action.kinds, action.canvasIndex, IK_CANVAS_OBSERVER]);
+      const data = await executeInMainWorld(tabId, canvasObserverSummary, [action.limit, action.kinds, action.canvasIndex, CH.canvasObserver]);
       return { success: true, data };
     }
     case "canvas_objects": {
-      const data = await executeInMainWorld(tabId, canvasObserverObjectsSummary, [action.limit, action.kind, action.canvasIndex, IK_CANVAS_OBSERVER]);
+      const data = await executeInMainWorld(tabId, canvasObserverObjectsSummary, [action.limit, action.kind, action.canvasIndex, CH.canvasObserver]);
       return { success: true, data };
     }
     case "canvas_routes": {
@@ -2746,6 +2948,7 @@ var DEFAULT_TAB_LIFECYCLE = {
   closeGroupWhenDone: false
 };
 var STORAGE_KEY = "tabLifecycle";
+var SWEEP_LOG_KEY = "tabLifecycleSweepLog";
 var GROUP_LAST_SEEN_PREFIX = "groupLastSeen:";
 function normalizeTabLifecycle(raw) {
   const obj = raw && typeof raw === "object" ? raw : {};
@@ -2794,6 +2997,63 @@ function recordGroupActivity(label) {
   try {
     sessionArea3().set({ [stampKey(label ?? "")]: Date.now() }).catch(() => {});
   } catch {}
+}
+var REOPEN_WINDOW_MS = 24 * 60 * 60 * 1000;
+var REOPEN_FLOORS_KEY = "groupReopenFloors";
+function pickReopen(log, label, now, floor = 0) {
+  for (let i = log.length - 1;i >= 0; i--) {
+    const e = log[i];
+    if (!e || e.group !== label)
+      continue;
+    const closedAt = typeof e.at === "string" ? Date.parse(e.at) : NaN;
+    if (!Number.isFinite(closedAt) || closedAt <= floor || now - closedAt > REOPEN_WINDOW_MS)
+      return null;
+    const urls = Array.isArray(e.urls) ? e.urls.filter((u) => typeof u === "string" && /^https?:|^file:/.test(u)) : [];
+    if (!urls.length)
+      return null;
+    return { url: urls[urls.length - 1], closedAt, minutesAgo: Math.max(0, Math.round((now - closedAt) / 60000)) };
+  }
+  return null;
+}
+async function readReopenFloors() {
+  const stored = await chrome.storage.local.get(REOPEN_FLOORS_KEY);
+  const floors = stored?.[REOPEN_FLOORS_KEY];
+  const out = Object.create(null);
+  if (floors && typeof floors === "object")
+    for (const [k, v] of Object.entries(floors))
+      out[k] = Number(v);
+  return out;
+}
+var floorWrites = Promise.resolve();
+function setReopenFloor(label, at = Date.now()) {
+  floorWrites = floorWrites.then(async () => {
+    const floors = await readReopenFloors();
+    for (const [key, t] of Object.entries(floors))
+      if (!(at - Number(t) < REOPEN_WINDOW_MS))
+        delete floors[key];
+    floors[label] = Math.max(at, Number(floors[label]) || 0);
+    await chrome.storage.local.set({ [REOPEN_FLOORS_KEY]: floors });
+  }).catch(() => {});
+  return floorWrites;
+}
+async function reopenFloor(label) {
+  await floorWrites;
+  try {
+    return Number((await readReopenFloors())[label]) || 0;
+  } catch {
+    return 0;
+  }
+}
+async function lastReapedUrl(label, now = Date.now()) {
+  if (!label)
+    return null;
+  try {
+    const stored = await chrome.storage.local.get(SWEEP_LOG_KEY);
+    const log = Array.isArray(stored?.[SWEEP_LOG_KEY]) ? stored[SWEEP_LOG_KEY] : [];
+    return pickReopen(log, label, now, await reopenFloor(label));
+  } catch {
+    return null;
+  }
 }
 
 // extension/src/background/switch-back.ts
@@ -2857,13 +3117,13 @@ async function applyKeepalive(tabId, on, frameId) {
     target: frameId === undefined ? { tabId, allFrames: true } : { tabId, frameIds: [frameId] },
     world: "MAIN",
     injectImmediately: true,
-    args: [IK_KEEPALIVE, on],
-    func: (key, enable) => {
-      const state = window[Symbol.for(key)];
-      if (!state || typeof state.set !== "function")
-        return false;
-      state.set(enable);
-      return true;
+    args: [CH.keepalive, on],
+    func: (eventName, enable) => {
+      const detail = { on: enable };
+      try {
+        document.dispatchEvent(new CustomEvent(eventName, { detail }));
+      } catch {}
+      return detail.ok === true;
     }
   });
   const main = results.find((r) => r.frameId === 0) ?? results[0];
@@ -3072,6 +3332,7 @@ async function handleTabActions(action, tabId) {
       if (!label || !GROUP_LABEL_RE.test(label)) {
         return { success: false, error: `group_close requires a valid label (got '${label ?? ""}')` };
       }
+      await setReopenFloor(label);
       const groupId = await ensureNamedGroup(label);
       if (groupId === -1) {
         return { success: false, error: `group '${label}' not found` };
@@ -3151,13 +3412,17 @@ async function historyGo(tabId, delta, deps = { waitForTabLoad }) {
   const before = await chrome.tabs.get(tabId).catch(() => null);
   if (!before)
     return { success: false, error: `tab ${tabId} not found` };
+  const movedAndLoaded = async () => {
+    const now = await chrome.tabs.get(tabId).catch(() => null);
+    return !!now && now.status === "complete" && !!now.url && now.url !== before.url;
+  };
   let apiError;
   try {
     if (delta < 0)
       await chrome.tabs.goBack(tabId);
     else
       await chrome.tabs.goForward(tabId);
-    await deps.waitForTabLoad(tabId);
+    await deps.waitForTabLoad(tabId, undefined, undefined, movedAndLoaded);
     return { success: true };
   } catch (err) {
     apiError = err.message;
@@ -3180,7 +3445,7 @@ async function historyGo(tabId, delta, deps = { waitForTabLoad }) {
     if (!await waitForNavigationStart(tabId, before.url ?? "")) {
       return { success: false, error: `${apiError} (page-side history.${label}() also failed: ${err.message})` };
     }
-    await deps.waitForTabLoad(tabId);
+    await deps.waitForTabLoad(tabId, undefined, undefined, movedAndLoaded);
     return { success: true };
   }
   if (ack === "popstate" || ack === "hashchange")
@@ -3188,7 +3453,7 @@ async function historyGo(tabId, delta, deps = { waitForTabLoad }) {
   if (!ack && !await waitForNavigationStart(tabId, before.url ?? "")) {
     return { success: false, error: `no ${label} history for tab ${tabId} — nothing to go ${label} to` };
   }
-  await deps.waitForTabLoad(tabId);
+  await deps.waitForTabLoad(tabId, undefined, undefined, movedAndLoaded);
   return { success: true };
 }
 async function handleNavigationActions(action, tabId) {
@@ -3525,65 +3790,12 @@ async function handleHeaderActions(action, _tabId) {
   return { success: true };
 }
 
-// extension/src/background/session-rules.ts
-var queue = Promise.resolve();
-function withSessionRules(fn) {
-  const run = queue.then(fn);
-  queue = run.catch(() => {
-    return;
-  });
-  return run;
-}
-function planSessionRulePrune(rules, isOpen) {
-  const removeRuleIds = [];
-  const addRules = [];
-  for (const rule of rules) {
-    const tabIds = rule.condition?.tabIds;
-    if (!tabIds?.length)
-      continue;
-    const keep = tabIds.filter((id) => id < 0 || isOpen(id));
-    if (keep.length === tabIds.length)
-      continue;
-    removeRuleIds.push(rule.id);
-    if (keep.length)
-      addRules.push({ ...rule, condition: { ...rule.condition, tabIds: keep } });
-  }
-  return { removeRuleIds, addRules };
-}
-async function applyPrune(rules, isOpen) {
-  const plan = planSessionRulePrune(rules, isOpen);
-  if (plan.removeRuleIds.length)
-    await chrome.declarativeNetRequest.updateSessionRules(plan);
-}
-function pruneClosedTab(tabId) {
-  return withSessionRules(async () => applyPrune(await chrome.declarativeNetRequest.getSessionRules(), (id) => id !== tabId));
-}
-function pruneSessionRulesForClosedTabs() {
-  return withSessionRules(async () => {
-    const rules = await chrome.declarativeNetRequest.getSessionRules();
-    const open = new Set((await chrome.tabs.query({})).map((tab) => tab.id));
-    await applyPrune(rules, (id) => open.has(id));
-  });
-}
-function registerSessionRuleCleanup() {
-  try {
-    chrome.tabs?.onRemoved?.addListener((tabId) => {
-      pruneClosedTab(tabId).catch(() => {
-        return;
-      });
-    });
-    pruneSessionRulesForClosedTabs().catch(() => {
-      return;
-    });
-  } catch {}
-}
-
 // extension/src/background/capabilities/evaluate.ts
 var CSP_BYPASS_RULE_ID = 910000;
 function isTrustedTypesError(error) {
   if (!error)
     return false;
-  return /trusted ?types|trustedscript|require-trusted-types-for|createPolicy/i.test(error);
+  return /trusted ?types?\b|trustedscript|require-trusted-types-for|createPolicy/i.test(error);
 }
 function isCspUnsafeEvalError(error) {
   if (!error)
@@ -3616,18 +3828,19 @@ function buildCspBypassRule(tabIds) {
 }
 var USER_SCRIPT_CLONE = `const __c=v=>{if(v==null)return v;const t=typeof v;if(t==="string"||t==="number"||t==="boolean")return v;if(t==="bigint")return v.toString();try{return JSON.parse(JSON.stringify(v))}catch{try{return String(v)}catch{return null}}};`;
 var USER_SCRIPT_CATCH = `catch(e){return{__ik:1,ok:false,error:String(e&&e.message||e)}}`;
-var USER_SCRIPT_RAN_KEY = "interceptor.eval.ran";
-function userScriptForms(code, nonce) {
+var USER_SCRIPT_RAN_KEY = `${CH.act}.r`;
+var ACT_MARK = `try{document.dispatchEvent(new CustomEvent(${JSON.stringify(CH.act)}))}catch(e){}`;
+function userScriptForms(code, nonce, mark = "") {
   const key = `Symbol.for(${JSON.stringify(USER_SCRIPT_RAN_KEY)})`;
   return {
-    expression: `(async()=>{${USER_SCRIPT_CLONE}try{return{__ik:1,ok:true,value:__c(await (async()=>(
+    expression: `(async()=>{${mark}${USER_SCRIPT_CLONE}try{return{__ik:1,ok:true,value:__c(await (async()=>(
 ${code}
 ))())}}${USER_SCRIPT_CATCH}})()`,
-    statement: `globalThis[${key}]=${JSON.stringify(nonce)};try{
+    statement: `${mark}globalThis[${key}]=${JSON.stringify(nonce)};try{
 ${code}
 }catch(e){({__ik:1,ok:false,error:String(e&&e.message||e)})}`,
     probe: `(()=>{const k=${key};const r=globalThis[k];delete globalThis[k];return r===${JSON.stringify(nonce)}})()`,
-    asyncBody: `(async()=>{${USER_SCRIPT_CLONE}try{
+    asyncBody: `(async()=>{${mark}${USER_SCRIPT_CLONE}try{
 ${code}
 ;return{__ik:1,ok:true}}${USER_SCRIPT_CATCH}})()`
   };
@@ -3645,7 +3858,7 @@ async function executeWithUserScripts(tabId, world, code, frameId) {
     if (!chrome.userScripts || typeof chrome.userScripts.execute !== "function") {
       return { available: false, reason: "chrome.userScripts.execute is unavailable (check Allow User Scripts and browser support)" };
     }
-    const forms = userScriptForms(code, crypto.randomUUID());
+    const forms = userScriptForms(code, crypto.randomUUID(), world === "MAIN" ? ACT_MARK : "");
     const run = async (js) => {
       const results = await chrome.userScripts.execute({
         target: { tabId, ...frameId !== undefined ? { frameIds: [frameId] } : {} },
@@ -3654,11 +3867,11 @@ async function executeWithUserScripts(tabId, world, code, frameId) {
       });
       return frameId === undefined ? results[0] : results.find((r) => r.frameId === frameId) ?? (results.length === 1 && results[0]?.frameId === undefined ? results[0] : undefined);
     };
-    const settled = (first2) => {
-      if (!first2)
+    const settled = (first) => {
+      if (!first)
         return { available: true, result: { success: false, error: `no result for frame ${frameId ?? 0}` } };
-      if (first2.error)
-        return { available: true, result: { success: false, error: first2.error } };
+      if (first.error)
+        return { available: true, result: { success: false, error: first.error } };
       return;
     };
     let first = await run(forms.expression);
@@ -3695,9 +3908,8 @@ async function executeEval(tabId, world, code, frameId) {
   const results = await chrome.scripting.executeScript({
     target: { tabId, ...frameId !== undefined ? { frameIds: [frameId] } : {} },
     world,
-    args: [code, IK_TT_POLICY, TT_POLICY_NAME],
-    func: async (c, ttKey, ttName) => {
-      const TT = Symbol.for(ttKey);
+    args: [code, CH.ttPolicy, TT_POLICY_NAME, world === "MAIN" ? CH.act : ""],
+    func: async (c, ttEvent, ttName, actEvent) => {
       function clone(v) {
         if (v === null || v === undefined)
           return v;
@@ -3717,25 +3929,30 @@ async function executeEval(tabId, world, code, frameId) {
         }
       }
       try {
+        if (actEvent) {
+          try {
+            document.dispatchEvent(new CustomEvent(actEvent));
+          } catch {}
+        }
         const w = window;
         let source = c;
         if (w.trustedTypes) {
-          if (!w[TT]) {
+          const ask = { name: ttName };
+          try {
+            document.dispatchEvent(new CustomEvent(ttEvent, { detail: ask }));
+          } catch {}
+          let policy = ask.policy;
+          if (!policy && !ask.answered) {
             try {
-              w[TT] = w.trustedTypes.createPolicy(ttName, {
-                createScript: (s) => s
-              });
+              policy = w.trustedTypes.createPolicy(ttName, { createScript: (s) => s });
             } catch {
               try {
-                w[TT] = w.trustedTypes.createPolicy(ttName + "-" + Date.now(), {
-                  createScript: (s) => s
-                });
+                policy = w.trustedTypes.createPolicy(ttName + "-" + Date.now(), { createScript: (s) => s });
               } catch {}
             }
           }
-          if (w[TT]) {
-            source = w[TT].createScript(c);
-          }
+          if (policy)
+            source = policy.createScript(c);
         }
         let r = (0, eval)(source);
         if (r && typeof r.then === "function") {
@@ -3754,7 +3971,7 @@ function installCspBypassForTab(tabId) {
   return withSessionRules(async () => {
     const dnr = chrome.declarativeNetRequest;
     const rules = typeof dnr.getSessionRules === "function" ? await dnr.getSessionRules() : [];
-    const tabIds = rules.find((rule2) => rule2.id === CSP_BYPASS_RULE_ID)?.condition?.tabIds ?? [];
+    const tabIds = rules.find((rule) => rule.id === CSP_BYPASS_RULE_ID)?.condition?.tabIds ?? [];
     if (tabIds.includes(tabId))
       return;
     const rule = buildCspBypassRule([...tabIds, tabId]);
@@ -3775,6 +3992,9 @@ async function runWithCspStripBypass(tabId, world, run) {
   }
   if (!isCspUnsafeEvalError(first.error) && !isTrustedTypesError(first.error)) {
     return first;
+  }
+  if (!tabScopedSessionRulesSupported()) {
+    return { ...first, error: `${first.error} The CSP retry is unavailable in Safari.` };
   }
   try {
     await installCspBypassForTab(tabId);
@@ -3878,9 +4098,8 @@ async function executeNormalize(tabId, world, code) {
   const results = await chrome.scripting.executeScript({
     target: { tabId },
     world,
-    args: [code, IK_SINK_TT_POLICY, SINK_TT_POLICY_NAME],
-    func: async (sourceCode, ttKey, ttName) => {
-      const TT = Symbol.for(ttKey);
+    args: [code, CH.ttPolicy, SINK_TT_POLICY_NAME],
+    func: async (sourceCode, ttEvent, ttName) => {
       async function normalize(value) {
         if (value && typeof value.then === "function") {
           value = await value;
@@ -3955,12 +4174,13 @@ async function executeNormalize(tabId, world, code) {
         const w = window;
         let evalSource = sourceCode;
         if (w.trustedTypes) {
-          if (!w[TT]) {
-            w[TT] = w.trustedTypes.createPolicy(ttName, {
-              createScript: (s) => s
-            });
-          }
-          evalSource = w[TT].createScript(sourceCode);
+          const ask = { name: ttName };
+          try {
+            document.dispatchEvent(new CustomEvent(ttEvent, { detail: ask }));
+          } catch {}
+          const policy = ask.policy ?? (ask.answered ? undefined : w.trustedTypes.createPolicy(ttName, { createScript: (s) => s }));
+          if (policy)
+            evalSource = policy.createScript(sourceCode);
         }
         const value = (0, eval)(evalSource);
         return { success: true, data: await normalize(value) };
@@ -4048,17 +4268,17 @@ async function readStagedChunk(tabId, key, offset, length) {
     world: "ISOLATED",
     args: [key, offset, length],
     func: (sourceKey, start, count) => {
-      const bytes2 = globalThis[sourceKey];
-      if (!bytes2)
+      const bytes = globalThis[sourceKey];
+      if (!bytes)
         throw new Error("staged bytes not found");
-      const end = Math.min(start + count, bytes2.byteLength);
-      const slice = bytes2.subarray(start, end);
-      let binary2 = "";
+      const end = Math.min(start + count, bytes.byteLength);
+      const slice = bytes.subarray(start, end);
+      let binary = "";
       const block = 32768;
       for (let i = 0;i < slice.byteLength; i += block) {
-        binary2 += String.fromCharCode(...slice.subarray(i, Math.min(i + block, slice.byteLength)));
+        binary += String.fromCharCode(...slice.subarray(i, Math.min(i + block, slice.byteLength)));
       }
-      return btoa(binary2);
+      return btoa(binary);
     }
   });
   const b64 = results[0]?.result;
@@ -4374,6 +4594,8 @@ async function handleFrameActions(action, tabId, sendFrame = sendToContentScript
           treeAction.index = targetIndex;
         if (targetRef)
           treeAction.ref = targetRef;
+        if (action.viewport === true)
+          treeAction.viewport = true;
         const treeResp = await sendFrame(tabId, treeAction, f.frameId);
         if (!treeResp.success) {
           entry.opaque = true;
@@ -4415,9 +4637,9 @@ async function handleFrameActions(action, tabId, sendFrame = sendToContentScript
       return { success: false, error: `getAllFrames failed: ${err.message}` };
     }
     if (!frames?.length) {
-      const data2 = { query, mode, frames: [] };
+      const data = { query, mode, frames: [] };
       if (mode !== "elements") {
-        data2.text = {
+        data.text = {
           total: 0,
           returned: 0,
           truncated: false,
@@ -4427,9 +4649,9 @@ async function handleFrameActions(action, tabId, sendFrame = sendToContentScript
         };
       }
       if (mode !== "text") {
-        data2.elements = { total: 0, returned: 0, truncated: false, matches: [] };
+        data.elements = { total: 0, returned: 0, truncated: false, matches: [] };
       }
-      return { success: true, data: data2, tabId };
+      return { success: true, data, tabId };
     }
     const perFrameResults = await Promise.all(frames.map(async (frame) => {
       const frameMeta = {
@@ -4460,16 +4682,16 @@ async function handleFrameActions(action, tabId, sendFrame = sendToContentScript
           frameMeta.error = response.error || "unreachable frame";
           return result;
         }
-        const data2 = response.data;
-        if (data2.text) {
-          result.textTotal = data2.text.total;
-          result.scannedCharacters = data2.text.scannedCharacters || 0;
-          result.scanTruncated = data2.text.scanTruncated === true;
-          result.textMatches = data2.text.matches.map((match) => ({ ...match, frameId: frame.frameId }));
+        const data = response.data;
+        if (data.text) {
+          result.textTotal = data.text.total;
+          result.scannedCharacters = data.text.scannedCharacters || 0;
+          result.scanTruncated = data.text.scanTruncated === true;
+          result.textMatches = data.text.matches.map((match) => ({ ...match, frameId: frame.frameId }));
         }
-        if (data2.elements) {
-          result.elementTotal = data2.elements.total;
-          for (const match of data2.elements.matches) {
+        if (data.elements) {
+          result.elementTotal = data.elements.total;
+          for (const match of data.elements.matches) {
             const refId = frame.frameId === 0 ? match.refId : match.refId.replace(/^e(\d+)$/, `e${frame.frameId}_$1`);
             result.elementMatches.push({ ...match, refId, frameId: frame.frameId });
           }
@@ -4519,6 +4741,41 @@ async function handleFrameActions(action, tabId, sendFrame = sendToContentScript
     return { success: true, data, tabId };
   }
   return { success: false, error: `unknown frame action: ${action.type}` };
+}
+
+// extension/src/content/sensitive.ts
+var globals = globalThis;
+var sensitiveElements = globals.__interceptor_sensitiveElements ??= new WeakSet;
+var CREDENTIAL_AUTOCOMPLETE = new Set(["current-password", "new-password", "one-time-code"]);
+var SECURE_MASK = "***SECURE***";
+var NON_RENDERED_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"]);
+
+// extension/src/background/ax-tree-format.ts
+function formatAXTree(nodes) {
+  const byId = new Map(nodes.map((n) => [n.nodeId, n]));
+  const insideEditable = new Set;
+  const markInside = (id) => {
+    if (insideEditable.has(id))
+      return;
+    insideEditable.add(id);
+    for (const child of byId.get(id)?.childIds || [])
+      markInside(child);
+  };
+  for (const n of nodes) {
+    if (!n.properties?.some((p) => p.name === "editable"))
+      continue;
+    for (const child of n.childIds || [])
+      markInside(child);
+    if (n.nodeId && n.name?.sources?.some((s) => s.type === "contents" && s.value && !s.superseded))
+      insideEditable.add(n.nodeId);
+  }
+  return nodes.map((n) => {
+    const role = String(n.role?.value || "");
+    const name = String(n.name?.value || "");
+    const nodeId = n.nodeId || "";
+    return `[${nodeId}] ${role} "${name && insideEditable.has(nodeId) ? SECURE_MASK : name}"`;
+  }).join(`
+`);
 }
 
 // extension/src/background/capabilities/meta.ts
@@ -4631,14 +4888,7 @@ async function handleMetaActions(action, tabId) {
       const result = await cdpAttachActDetach(tabId, "Accessibility.getFullAXTree", depth ? { depth } : undefined);
       if (!result.success)
         return { success: false, error: result.error };
-      const nodes = result.data?.nodes || [];
-      const formatted = nodes.map((n) => {
-        const role = n.role?.value || "";
-        const name = n.name?.value || "";
-        const nodeId = n.nodeId || "";
-        return `[${nodeId}] ${role} "${name}"`;
-      }).join(`
-`);
+      const formatted = formatAXTree(result.data?.nodes || []);
       return { success: true, data: formatted || "empty tree" };
     }
     case "brand_set_tab_group": {
@@ -4703,28 +4953,43 @@ function restorePageCommCaptureConfig() {
   readPageCommConfig().then((config) => config.enabled ? registerPageCommScript(config) : undefined).catch((err) => console.warn("failed to restore page communication capture config:", err.message));
 }
 var NET_LOG_BODY_BUDGET_BYTES = 8 * 1024 * 1024;
+var NET_LOG_SINGLE_ENTRY_MAX_BYTES = 48 * 1024 * 1024;
+var NET_LOG_REPLY_MAX_BYTES = 56 * 1024 * 1024;
 var utf8 = new TextEncoder;
-function budgetNetLogEntries(entries, budgetBytes = NET_LOG_BODY_BUDGET_BYTES) {
+function serializedBytes(value) {
+  try {
+    return utf8.encode(JSON.stringify(value)).byteLength;
+  } catch {
+    return 0;
+  }
+}
+function budgetNetLogEntries(entries, budgetBytes = NET_LOG_BODY_BUDGET_BYTES, replyMaxBytes = NET_LOG_REPLY_MAX_BYTES) {
   const out = new Array(entries.length);
   let used = 0;
+  let total = 0;
   let over = false;
   for (let i = entries.length - 1;i >= 0; i--) {
     const entry = entries[i];
+    let kept = entry;
+    let size = -1;
     if (!over) {
-      let size = 0;
-      try {
-        size = utf8.encode(JSON.stringify(entry)).byteLength;
-      } catch {
-        size = 0;
-      }
+      size = serializedBytes(entry);
       used += size;
-      if (used <= budgetBytes) {
-        out[i] = entry;
-        continue;
+      if (used > budgetBytes) {
+        over = true;
+        if (i !== entries.length - 1 || size > NET_LOG_SINGLE_ENTRY_MAX_BYTES)
+          size = -1;
       }
-      over = true;
     }
-    out[i] = typeof entry.body === "string" && entry.body.length > 0 ? { ...entry, body: "", truncated: true } : entry;
+    if (size < 0) {
+      if (typeof entry.body === "string" && entry.body.length > 0)
+        kept = { ...entry, body: "", truncated: true };
+      size = serializedBytes(kept);
+    }
+    total += size;
+    if (total > replyMaxBytes)
+      return out.slice(i + 1);
+    out[i] = kept;
   }
   return out;
 }
@@ -5108,11 +5373,11 @@ function registerWebNavListenersOnce() {
       return;
     const pendingChild = pendingChildTabs.get(details.tabId);
     if (pendingChild) {
-      const session2 = sessions.get(pendingChild.sessionId);
-      if (session2 && !session2.paused) {
+      const session = sessions.get(pendingChild.sessionId);
+      if (session && !session.paused) {
         adoptChildTab(details.tabId, pendingChild.openerTabId).catch(() => {});
-        switchToAttachment(session2, createAttachment(details.tabId, details.documentId, details.frameId, details.url, details.documentLifecycle, "child_tab", pendingChild.openerTabId), "child_tab");
-        emitMonEvent(session2, "nav", {
+        switchToAttachment(session, createAttachment(details.tabId, details.documentId, details.frameId, details.url, details.documentLifecycle, "child_tab", pendingChild.openerTabId), "child_tab");
+        emitMonEvent(session, "nav", {
           u: details.url,
           typ: details.transitionType === "reload" ? "reload" : "hard",
           tt: details.transitionType,
@@ -5734,11 +5999,207 @@ async function handlePowerIdleActions(action) {
   return { success: false, error: `unknown power/idle action: ${action.type}` };
 }
 
+// extension/src/background/frame-net.ts
+var FRAME_NET_TYPES = ["sub_frame", "script", "csp_report", "websocket", "other"];
+var REQUEST_BODY_CAP = 64 * 1024;
+var PENDING_CAP = 5000;
+function originOf(url) {
+  if (!url)
+    return null;
+  try {
+    return new URL(url).origin;
+  } catch {
+    return null;
+  }
+}
+function isUnhookedFrameRequest(d, topOrigin) {
+  if (d.frameId <= 0 || !topOrigin)
+    return false;
+  if (d.type === "sub_frame") {
+    const own = originOf(d.url);
+    return own !== null && own !== topOrigin;
+  }
+  return d.initiator !== topOrigin;
+}
+function headerRecord(headers) {
+  const out = {};
+  for (const h of headers ?? []) {
+    const name = h.name.toLowerCase();
+    const value = h.value ?? (h.binaryValue ? String.fromCharCode(...new Uint8Array(h.binaryValue)) : "");
+    out[name] = name in out ? `${out[name]}
+${value}` : value;
+  }
+  return out;
+}
+function base64(bytes) {
+  let s = "";
+  for (let i = 0;i < bytes.length; i++)
+    s += String.fromCharCode(bytes[i]);
+  return btoa(s);
+}
+function requestBodyText(body) {
+  if (!body || body.error)
+    return null;
+  if (body.formData) {
+    const text = JSON.stringify(body.formData);
+    return { requestBody: text.slice(0, REQUEST_BODY_CAP), requestBodyBytes: text.length, truncated: text.length > REQUEST_BODY_CAP };
+  }
+  const parts = [];
+  for (const p of body.raw ?? [])
+    if (p.bytes)
+      parts.push(new Uint8Array(p.bytes));
+  if (parts.length === 0)
+    return null;
+  const total = parts.reduce((n, p) => n + p.byteLength, 0);
+  const bytes = new Uint8Array(Math.min(total, REQUEST_BODY_CAP));
+  let at = 0;
+  for (const p of parts) {
+    if (at >= bytes.length)
+      break;
+    const take = p.subarray(0, bytes.length - at);
+    bytes.set(take, at);
+    at += take.length;
+  }
+  const truncated = total > REQUEST_BODY_CAP;
+  try {
+    return { requestBody: new TextDecoder("utf-8", { fatal: true }).decode(bytes), requestBodyBytes: total, truncated };
+  } catch {
+    return { requestBody: base64(bytes), requestBodyBytes: total, requestBodyEncoding: "base64", truncated };
+  }
+}
+var deliverToFrame = async (tabId, frameId, entry) => {
+  const send = (fid) => chrome.tabs.sendMessage(tabId, { type: "net_buffer_push", entry }, { frameId: fid });
+  try {
+    await send(frameId);
+  } catch {
+    if (frameId !== 0) {
+      try {
+        await send(0);
+      } catch {}
+    }
+  }
+};
+function createFrameNetCapture(deliver = deliverToFrame, lookupTop) {
+  const topOrigins = new Map;
+  const pending = new Map;
+  const earlyHeaders = new Map;
+  const topOrigin = async (tabId) => {
+    const known = topOrigins.get(tabId);
+    if (known)
+      return known;
+    const looked = lookupTop ? await lookupTop(tabId) : null;
+    if (looked)
+      topOrigins.set(tabId, looked);
+    return looked;
+  };
+  const finish = (requestId, fields, responseHeaders) => {
+    const p = pending.get(requestId);
+    if (!p)
+      return;
+    pending.delete(requestId);
+    const { tabId, frameId, parentFrameId, ...rest } = p;
+    const headers = headerRecord(responseHeaders);
+    const entry = { ...rest, ...fields, timestamp: Math.round(fields.timestamp), contentType: (headers["content-type"] ?? "").toLowerCase(), responseHeaders: headers };
+    deliver(tabId, rest.resourceType === "sub_frame" ? Math.max(parentFrameId, 0) : frameId, entry);
+  };
+  return {
+    setTopOrigin(tabId, url) {
+      const o = originOf(url);
+      if (o)
+        topOrigins.set(tabId, o);
+    },
+    forgetTab(tabId) {
+      topOrigins.delete(tabId);
+    },
+    async onBeforeRequest(d) {
+      if (d.tabId < 0 || d.frameId <= 0)
+        return;
+      const known = topOrigins.get(d.tabId);
+      const unhooked = isUnhookedFrameRequest(d, known ?? await topOrigin(d.tabId));
+      const early = earlyHeaders.get(d.requestId);
+      earlyHeaders.delete(d.requestId);
+      if (!unhooked)
+        return;
+      if (pending.size >= PENDING_CAP)
+        pending.delete(pending.keys().next().value);
+      const body = requestBodyText(d.requestBody);
+      pending.set(d.requestId, {
+        url: d.url,
+        method: d.method,
+        body: "",
+        type: "webrequest",
+        source: "webrequest",
+        resourceType: d.type,
+        truncated: false,
+        requestHeaders: early ?? {},
+        initiator: d.initiator,
+        ...body ?? {},
+        tabId: d.tabId,
+        frameId: d.frameId,
+        parentFrameId: d.parentFrameId
+      });
+    },
+    onSendHeaders(d) {
+      if (d.tabId < 0 || d.frameId <= 0)
+        return;
+      const p = pending.get(d.requestId);
+      if (p) {
+        p.requestHeaders = headerRecord(d.requestHeaders);
+        return;
+      }
+      if (topOrigins.has(d.tabId))
+        return;
+      if (earlyHeaders.size >= PENDING_CAP)
+        earlyHeaders.delete(earlyHeaders.keys().next().value);
+      earlyHeaders.set(d.requestId, headerRecord(d.requestHeaders));
+    },
+    onBeforeRedirect(d) {
+      finish(d.requestId, { status: d.statusCode, timestamp: d.timeStamp, redirectUrl: d.redirectUrl, fromCache: d.fromCache }, d.responseHeaders);
+    },
+    onCompleted(d) {
+      finish(d.requestId, { status: d.statusCode, timestamp: d.timeStamp, fromCache: d.fromCache }, d.responseHeaders);
+    },
+    onErrorOccurred(d) {
+      finish(d.requestId, { status: 0, timestamp: d.timeStamp, error: d.error }, undefined);
+    },
+    pendingCount() {
+      return pending.size;
+    }
+  };
+}
+function registerFrameNetCapture() {
+  const wr = chrome.webRequest;
+  if (!wr?.onBeforeRequest)
+    return;
+  const capture = createFrameNetCapture(deliverToFrame, async (tabId) => {
+    try {
+      return originOf((await chrome.tabs.get(tabId)).url);
+    } catch {
+      return null;
+    }
+  });
+  const filter = { urls: ["<all_urls>"], types: [...FRAME_NET_TYPES] };
+  wr.onBeforeRequest.addListener((d) => {
+    capture.onBeforeRequest(d);
+    return;
+  }, filter, ["requestBody"]);
+  wr.onSendHeaders.addListener((d) => capture.onSendHeaders(d), filter, ["requestHeaders"]);
+  wr.onBeforeRedirect.addListener((d) => capture.onBeforeRedirect(d), filter, ["responseHeaders"]);
+  wr.onCompleted.addListener((d) => capture.onCompleted(d), filter, ["responseHeaders"]);
+  wr.onErrorOccurred.addListener((d) => capture.onErrorOccurred(d), filter);
+  chrome.webNavigation?.onCommitted.addListener((d) => {
+    if (d.frameId === 0)
+      capture.setTopOrigin(d.tabId, d.url);
+  });
+  chrome.tabs.onRemoved.addListener((tabId) => capture.forgetTab(tabId));
+}
+
 // extension/src/background/router.ts
 function initializeActionRouter() {
   registerMonitorListeners();
   restorePageCommCaptureConfig();
   registerKeepaliveListeners();
+  registerFrameNetCapture();
   registerSessionRuleCleanup();
 }
 var OS_INPUT_ACTIONS = new Set(["os_click", "os_key", "os_type", "os_move", "os_receipt", "os_detach", "os_return"]);
@@ -5854,6 +6315,8 @@ var SCENE_ACTIONS = new Set([
 async function routeAction(action, tabId) {
   if (OS_INPUT_ACTIONS.has(action.type))
     return handleOsInputActions(action, tabId);
+  if (action.type === "wait_condition")
+    return waitCondition(tabId, action, action.frameId);
   if (action.type === "wait_stable") {
     return waitStable(tabId, action.ms || undefined, action.timeout || undefined, action.frameId);
   }
@@ -6037,6 +6500,8 @@ var READ_ACTIONS = new Set([
   "wait",
   "wait_for",
   "wait_stable",
+  "wait_condition",
+  "condition_check",
   "dom_screenshot",
   "storage_read",
   "clipboard_read",
@@ -6077,7 +6542,10 @@ var READ_ACTIONS = new Set([
   "frames_find",
   "tab_zoom_get",
   "capabilities",
-  "cdp_tree"
+  "cdp_tree",
+  "dom_quiet",
+  "input_watch",
+  "input_watch_read"
 ]);
 var TAB_FREE_ACTIONS = new Set([
   "cookies_set",
@@ -6238,6 +6706,7 @@ async function handleDaemonMessage(msg) {
   });
   const action = msg.action;
   let tabId = resolveWorkingTabId(msg.tabId, action.tabId);
+  let reopenNote;
   const fail = (error) => {
     clearTimeout(requestTimer);
     pendingRequests.delete(msg.id);
@@ -6277,6 +6746,30 @@ async function handleDaemonMessage(msg) {
       const groupTabs = await chrome.tabs.query({ groupId });
       const candidate = groupTabs.filter((t) => typeof t.id === "number").sort((a, b) => b.id - a.id)[0];
       tabId = candidate?.id;
+    }
+    if (!tabId && groupHard) {
+      const reaped = await lastReapedUrl(groupLabel);
+      if (reaped) {
+        const created = await handleTabActions({ type: "tab_create", url: reaped.url, group: groupLabel, reuse: false }, -1).catch(() => null);
+        const newId = created?.data?.tabId;
+        if (created?.success && typeof newId === "number" && await reopenFloor(groupLabel) >= reaped.closedAt) {
+          await chrome.tabs.remove(newId).catch(() => {
+            return;
+          });
+        } else if (created?.success && typeof newId === "number") {
+          await setReopenFloor(groupLabel);
+          await waitForTabLoad(newId).catch(() => {
+            return;
+          });
+          const note = `group '${groupLabel}' was closed by the idle timer ${reaped.minutesAgo} min ago and its last page was reopened in background tab ${newId} (page state from before is gone)`;
+          if (!isReadAction(action.type)) {
+            fail(`${note}. Nothing was clicked or typed: read the page first (interceptor read), since refs from before do not exist on it.`);
+            return;
+          }
+          tabId = newId;
+          reopenNote = note;
+        }
+      }
     }
     if (!tabId && groupHard) {
       fail(`group '${groupLabel}' has no tabs — open one with 'interceptor open <url> --group ${groupLabel}', pass --any-tab to target the active tab, or set INTERCEPTOR_GROUP= (empty) to opt out of group scoping`);
@@ -6365,6 +6858,8 @@ async function handleDaemonMessage(msg) {
       result.tabId = tabId;
     if (softFallback && result.success)
       result.warning = result.warning ? `${softFallback}; ${result.warning}` : softFallback;
+    if (reopenNote && result.success)
+      result.warning = result.warning ? `${reopenNote}; ${result.warning}` : reopenNote;
     clearTimeout(requestTimer);
     pendingRequests.delete(msg.id);
     console.log(`[${shortId}] complete ${action.type} ${Date.now() - startTime}ms`);

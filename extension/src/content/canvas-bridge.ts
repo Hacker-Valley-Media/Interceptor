@@ -1,3 +1,4 @@
+import { CH } from "../page-channel"
 const CANVAS_LOG_CAP = 1000
 const CANVAS_OBJECT_CAP = 500
 
@@ -97,7 +98,7 @@ function summarizeKinds(entries: Array<{ kind?: unknown }>): Record<string, numb
   return out
 }
 
-document.addEventListener("__interceptor_canvas_log", ((e: CustomEvent) => {
+document.addEventListener(CH.canvasLog, ((e: CustomEvent) => {
   try {
     const entry = e.detail as CanvasBridgeEntry
     updateCanvasMeta(entry)
@@ -111,7 +112,7 @@ document.addEventListener("__interceptor_canvas_log", ((e: CustomEvent) => {
   } catch {}
 }) as EventListener)
 
-document.addEventListener("__interceptor_canvas_object", ((e: CustomEvent) => {
+document.addEventListener(CH.canvasObject, ((e: CustomEvent) => {
   try {
     pushBounded(canvasObjectBuffer, e.detail as CanvasBridgeEntry, CANVAS_OBJECT_CAP)
     lastCanvasStatus = {

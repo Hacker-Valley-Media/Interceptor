@@ -21,6 +21,10 @@ export const READ_ACTIONS = new Set([
   "cookies_get", "net_log", "net_headers", "sse_log", "sse_streams", "sse_chunk",
   "page_comm_log", "page_comm_status", "network_log",
   "frames_list", "frames_read_tree", "frames_find", "tab_zoom_get", "capabilities", "cdp_tree",
+  // Sent by the background itself while a page settles or around trusted input.
+  // They only read or listen; as non-reads they made content.ts report that
+  // Interceptor had acted on every `open`.
+  "dom_quiet", "input_watch", "input_watch_read",
 ])
 
 // Tab-free: these handlers ignore the tab they are handed, so a session with

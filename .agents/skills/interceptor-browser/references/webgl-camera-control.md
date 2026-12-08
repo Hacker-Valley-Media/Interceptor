@@ -212,7 +212,7 @@ The `mix-blend-mode: screen` over a `pointer-events:none` overlay means the user
 
 ## Why this works (architecture)
 
-WebGL camera engines listen for ordinary DOM events on the canvas. The pre-load `userActivation` override forces `navigator.userActivation.isActive` to read true, satisfying transient-activation gates that some engines use to ignore programmatic input. Tagging dispatched events with `__interceptor_trust = true` further satisfies the per-event prototype `isTrusted` check. With those two satisfied, the engine receives the events as if a human had moved the mouse or scrolled the wheel.
+WebGL camera engines listen for ordinary DOM events on the canvas. The pre-load `userActivation` override makes `navigator.userActivation.isActive` read true once Interceptor has acted in that frame (any input action, a bridged click, an event tagged `__interceptor_trust`, or `eval --main`); before that the page reads the browser's own value, so a page Interceptor has not touched cannot tell, satisfying transient-activation gates that some engines use to ignore programmatic input. Tagging dispatched events with `__interceptor_trust = true` further satisfies the per-event prototype `isTrusted` check. With those two satisfied, the engine receives the events as if a human had moved the mouse or scrolled the wheel.
 
 Lat/lng overlay anchoring is a separate, parallel layer: a fixed-position DOM container above the canvas, positioned by Web Mercator projection. Because the container is `pointer-events: none`, the canvas underneath still receives all input, so camera control and overlays compose cleanly.
 

@@ -1,3 +1,4 @@
+import { CH } from "../page-channel"
 import { isSensitive, SECURE_MASK } from "./sensitive"
 import { getOrAssignRef } from "./ref-registry"
 import { getEffectiveRole, getAccessibleName } from "./a11y-tree"
@@ -411,7 +412,7 @@ function onMutations(mutations: MutationRecord[]) {
 }
 
 // -----------------------------------------------------------------------------
-// __interceptor_net subscription (network correlation)
+// CH.net subscription (network correlation)
 // -----------------------------------------------------------------------------
 
 function onInterceptorNet(e: Event) {
@@ -452,7 +453,7 @@ function onInterceptorNet(e: Event) {
 }
 
 // -----------------------------------------------------------------------------
-// __interceptor_sse subscription (SSE stream correlation)
+// CH.sse subscription (SSE stream correlation)
 // -----------------------------------------------------------------------------
 
 function onInterceptorSse(e: Event) {
@@ -594,10 +595,10 @@ export function arm(
   // Scroll fires on document, capture phase
   attach("scroll", handleScroll, captureOpts)
 
-  // __interceptor_net events from the MAIN-world inject script
-  document.addEventListener("__interceptor_net", onInterceptorNet as EventListener)
-  document.addEventListener("__interceptor_sse", onInterceptorSse as EventListener)
-  document.addEventListener("__interceptor_page_comm", onInterceptorPageComm as EventListener)
+  // CH.net events from the MAIN-world inject script
+  document.addEventListener(CH.net, onInterceptorNet as EventListener)
+  document.addEventListener(CH.sse, onInterceptorSse as EventListener)
+  document.addEventListener(CH.pageComm, onInterceptorPageComm as EventListener)
   drainBufferedPageComm(_startedAt)
 
   // MutationObserver on documentElement so <html> attribute changes are seen
@@ -622,9 +623,9 @@ export function disarm(): { evt: number; mut: number; net: number } {
   }
   attachedListeners.length = 0
 
-  try { document.removeEventListener("__interceptor_net", onInterceptorNet as EventListener) } catch {}
-  try { document.removeEventListener("__interceptor_sse", onInterceptorSse as EventListener) } catch {}
-  try { document.removeEventListener("__interceptor_page_comm", onInterceptorPageComm as EventListener) } catch {}
+  try { document.removeEventListener(CH.net, onInterceptorNet as EventListener) } catch {}
+  try { document.removeEventListener(CH.sse, onInterceptorSse as EventListener) } catch {}
+  try { document.removeEventListener(CH.pageComm, onInterceptorPageComm as EventListener) } catch {}
 
   if (mutationObserver) {
     try { mutationObserver.disconnect() } catch {}

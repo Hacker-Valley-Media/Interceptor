@@ -3,6 +3,7 @@ import "./content/dom-observer"
 import "./content/monitor"
 import { getDomDirty, setDomDirty } from "./content/dom-observer"
 import { isReadAction } from "./background/read-actions"
+import { CH } from "./page-channel"
 import { newTreeLines } from "./content/tree-lines"
 import { cacheSnapshot, computeSnapshotDiff, computeTextDiff } from "./content/snapshot-diff"
 import { pruneStaleRefs } from "./content/ref-registry"
@@ -70,6 +71,11 @@ async function handleAction(action: Action): Promise<ActionResult> {
   // picked from an earlier read. On reads it was noise on nearly every call
   // (478 hits in 119 sessions).
   const warnDirty = getDomDirty() && !isReadAction(action.type) && (action.ref !== undefined || action.index !== undefined)
+  // Anything but a read is Interceptor acting in this frame: from now on the
+  // page world reports user activation (reads leave the page untouched).
+  if (!isReadAction(action.type)) {
+    try { document.dispatchEvent(new CustomEvent(CH.act)) } catch {}
+  }
   const wantChanges = !!(action.changes)
   if (wantChanges) cacheSnapshot()
   const result = await executeAction(action)
