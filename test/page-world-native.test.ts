@@ -282,18 +282,27 @@ test("an XHR sent from open()'s own readystatechange handler is still captured",
   `)
 })
 
-test("a file is staged for the picker only where the picker shim is installed", async () => {
-  await runInPage(`
-    const stage = () => { const d = { blobUrl: "blob:https://page.test/x", name: "a.txt", type: "text/plain" }; document.dispatchEvent(new CustomEvent(CH.stageFile, { detail: d })); return d.staged };
+test("a file is staged for the picker only where the picker shim is installed, and the ack is an event", async () => {
+  // The content script sends from another world: Chrome hands the page world a
+  // copy of the detail, so the only answer that reaches the sender is an event.
+  // A frozen detail stands in for that copy: nothing written to it comes back.
+  const stage = `
+    const stage = () => {
+      let acked = 0;
+      const onAck = () => { acked++ };
+      document.addEventListener(CH.stageFileAck, onAck, true);
+      try { document.dispatchEvent(new CustomEvent(CH.stageFile, { detail: Object.freeze({ blobUrl: "blob:https://page.test/x", name: "a.txt", type: "text/plain" }) })) }
+      finally { document.removeEventListener(CH.stageFileAck, onAck, true) }
+      return acked;
+    };`
+  await runInPage(`${stage}
     run(pageJs); run(netJs);
-    assert.equal(stage(), true, "the shim took the file");
+    assert.equal(stage(), 1, "the shim took the file and acked with one event");
   `, `
     globalThis.showOpenFilePicker = async function showOpenFilePicker() { return [] };
   `)
-  await runInPage(`
+  await runInPage(`${stage}
     run(pageJs); run(netJs);
-    const d = { blobUrl: "blob:https://page.test/x", name: "a.txt", type: "text/plain" };
-    document.dispatchEvent(new CustomEvent(CH.stageFile, { detail: d }));
-    assert.equal(d.staged, undefined, "no showOpenFilePicker, no shim, no acknowledgement");
+    assert.equal(stage(), 0, "no showOpenFilePicker, no shim, no ack");
   `)
 })
