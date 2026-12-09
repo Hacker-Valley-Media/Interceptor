@@ -428,6 +428,11 @@ ${process.platform === "darwin" ? `  interceptor verify --app <name> --ax-text "
   interceptor run <file> | run -             Run one command per line (no 'interceptor' prefix); 'expect <verify flags>' lines check results
   interceptor run - --keep-going             Run every step even after a failure (default: stop at the first)
   interceptor run - --full                   Print every step's whole output (default: 1500 chars per step except the last)
+  interceptor macro save <name> [<sid>] [--force]   Save a recorded session (the newest stopped one by default) as a named macro
+  interceptor macro list | show <name>       Saved macros: name, start site, steps, saved date; or one macro's plan text
+  interceptor macro run <name> [--url <url> | --here] [--keep-going]   Replay a macro; --url changes its start page, --here runs on the current tab
+  interceptor macro pause|resume|stop [<runId>]   Steer a run between steps; macro status lists runs
+  interceptor macro rename <old> <new> | rm <name>
 
 Tabs:
   interceptor tabs                           List all tabs ('tab list' does the same)

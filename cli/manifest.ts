@@ -193,6 +193,18 @@ export const COMMAND_SPECS: CommandSpec[] = [
     returns: "Per step: a header with exit status and time, then its output (1500 chars per step except the last unless --full). Then one summary line. Stops at the first failure unless --keep-going; exits with the failed step's code. --json: {completed, total, steps}.",
   },
   {
+    name: "macro", surface: "local",
+    usage: "interceptor macro save <name> [<sid>] [--force] | list | show <name> | run <name> [--url <url> | --here] [--keep-going] | pause|resume|stop [<runId>] | status [<runId>] | rename <old> <new> | rm <name>",
+    summary: "Keep a recorded flow by name and replay it: a macro is the 'monitor export <sid> --plan' text saved under ~/.interceptor/macros",
+    returns: "save: the saved name and step count (refuses an existing name without --force). list: name, start site, step count, saved date. show: the plan text. run: the same per-step output as 'run', then one summary line; a failed step stops the run and names its line. --url swaps the opening 'tab new' URL, --here drops that line and acts on the current target tab. pause/resume/stop act between steps (the step in flight finishes) on the one active run, or the <runId> given. Names use a-z, 0-9 and hyphens, 1 to 64 characters.",
+    flags: [
+      { name: "--url", description: "run: open this http(s) URL instead of the macro's recorded start URL" },
+      { name: "--here", description: "run: skip the opening tab and run on the current target tab" },
+      { name: "--keep-going", description: "run: continue after a failed step" },
+      { name: "--force", description: "save: overwrite an existing macro of that name" },
+    ],
+  },
+  {
     name: "update", surface: "local",
     usage: "interceptor update [status|check]",
     summary: "Update Interceptor itself: checks the update feed and reports its selected version or no-update result. A newer release opens the update window and installs when the user clicks Install Update (Sparkle on macOS). Full install only.",

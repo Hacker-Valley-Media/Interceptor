@@ -1,0 +1,72 @@
+// The macro run registry (captain's request: run id, macro, step n of total, state;
+// pause/resume/stop checked between steps so the CLI and popup steer one run).
+import { describe, expect, test } from "bun:test"
+import { MACRO_RUN_STALE_MS, MacroRuns } from "../daemon/macro-runs"
+
+function registry() {
+  let t = 1_000
+  let n = 0
+  const runs = new MacroRuns(() => t, () => `run${++n}`)
+  return { runs, advance: (ms: number) => { t += ms } }
+}
+
+describe("MacroRuns", () => {
+  test("a run reports its macro, step n of total and state", () => {
+    const { runs } = registry()
+    const r = runs.register({ macro: "sort-newest", total: 5, source: "cli" })
+    expect(r).toMatchObject({ runId: "run1", macro: "sort-newest", step: 0, total: 5, state: "running" })
+    runs.progress("run1", 2)
+    expect(runs.get("run1")).toMatchObject({ step: 2, total: 5, state: "running" })
+  })
+
+  test("pause holds the run at the gate until resume; progress never overwrites the pause", () => {
+    const { runs } = registry()
+    runs.register({ macro: "m", total: 3, source: "cli" })
+    expect(runs.poll("run1").wanted).toBe("run")
+    runs.control("pause")
+    runs.progress("run1", 1) // the step in flight finishes and reports
+    expect(runs.poll("run1")).toMatchObject({ wanted: "pause", run: { state: "paused", step: 1 } })
+    runs.control("resume", "run1")
+    expect(runs.poll("run1").wanted).toBe("run")
+  })
+
+  test("stop asks the run to end at the next gate, then finish records stopped", () => {
+    const { runs } = registry()
+    runs.register({ macro: "m", total: 3, source: "extension" })
+    expect(runs.control("stop").state).toBe("stopping")
+    expect(runs.poll("run1").wanted).toBe("stop")
+    expect(runs.finish("run1", "stopped").state).toBe("stopped")
+    expect(() => runs.control("pause", "run1")).toThrow("already stopped")
+  })
+
+  test("a failed run keeps the line and the reason", () => {
+    const { runs } = registry()
+    runs.register({ macro: "m", total: 3, source: "cli" })
+    expect(runs.finish("run1", "failed", { failedLine: 9, error: "error: no element" })).toMatchObject({ state: "failed", failedLine: 9, error: "error: no element" })
+  })
+
+  test("control without an id needs exactly one active run", () => {
+    const { runs } = registry()
+    expect(() => runs.control("pause")).toThrow("no macro run is active")
+    runs.register({ macro: "a", total: 1, source: "cli" })
+    runs.register({ macro: "b", total: 1, source: "cli" })
+    expect(() => runs.control("pause")).toThrow("2 macro runs are active (run1, run2)")
+    expect(runs.control("pause", "run2").state).toBe("paused")
+  })
+
+  test("a run whose process went silent is reported lost", () => {
+    const { runs, advance } = registry()
+    runs.register({ macro: "m", total: 3, source: "cli" })
+    advance(MACRO_RUN_STALE_MS - 1)
+    runs.poll("run1")
+    advance(MACRO_RUN_STALE_MS - 1)
+    expect(runs.get("run1")?.state).toBe("running")
+    advance(2)
+    expect(runs.get("run1")?.state).toBe("lost")
+  })
+
+  test("unknown run ids are errors", () => {
+    const { runs } = registry()
+    expect(() => runs.poll("nope")).toThrow("no macro run 'nope'")
+  })
+})

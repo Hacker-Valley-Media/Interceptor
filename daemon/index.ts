@@ -4,7 +4,7 @@ import {
 } from "node:fs"
 import { spawn, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { dirname } from "node:path"
+import { dirname, join } from "node:path"
 import { validateBinarySinkPath, binarySinkIntegrityError } from "./binary-sink"
 import { osClick, osKey, osType, osMove, generateBezierPath, translateCoords } from "./os-input-loader"
 import { BACKGROUND_OS_ACTIONS, confirmDelivery, deliverInBackground, deliverInOwnWindow, type BackgroundTarget } from "./os-background"
@@ -39,6 +39,8 @@ import { cleanupOwnedRuntimeFiles, clearDaemonRuntimeFiles, constantTimeTokenEqu
 import { DAEMON_HEALTH_SERVICE, LEGACY_HEALTH_BODY, probeDaemonHealth } from "../shared/daemon-health"
 import { assertNoInstallMaintenance } from "../shared/install-maintenance"
 import { VERSION } from "../cli/version"
+import { handleMacroOp, CLI_MACRO_OPS, EXTENSION_MACRO_OPS, type CliProcess } from "./macro-ops"
+import { MacroRuns } from "./macro-runs"
 import { actionLogSummary, inboundLogSummary, outboundLogSummary, isSecretBearing } from "./redact"
 import * as secrets from "./secrets"
 import {desktopSecretActionError,desktopSecretResultError} from "../shared/desktop-secret-validation"
@@ -1467,6 +1469,32 @@ function handleNativeMessage(msg: { id?: string; type?: string; [key: string]: u
 }
 
 const extensionWsMap = new Map<string, ContextSocket>()
+
+// Macro runs execute in `interceptor macro run` processes; the daemon keeps their rows.
+const macroRuns = new MacroRuns()
+
+/** The CLI that sits beside this daemon: the same install ships both. INTERCEPTOR_CLI_BIN overrides. */
+function cliCommand(): string[] | undefined {
+  const override = process.env.INTERCEPTOR_CLI_BIN
+  if (override) return [override]
+  const argv1 = process.argv[1]
+  if (argv1 && (argv1.endsWith(".ts") || argv1.endsWith(".js"))) return [process.execPath, join(dirname(argv1), "..", "cli", "index.ts")]
+  const dir = dirname(process.execPath)
+  const name = IS_WIN ? "interceptor.exe" : "interceptor"
+  return [join(dir, "..", name), join(dir, name), join(dir, "..", "dist", name)].filter(p => existsSync(p)).slice(0, 1)
+}
+
+function spawnCli(args: string[], env: Record<string, string>): CliProcess {
+  const base = cliCommand()
+  if (!base?.length) return { exited: Promise.resolve({ code: 127, stderr: "interceptor CLI not found beside the daemon" }) }
+  try {
+    const proc = Bun.spawn([...base, ...args], { stdout: "ignore", stderr: "pipe", stdin: "ignore", env: { ...process.env, ...env }, windowsHide: true })
+    return { exited: Promise.all([new Response(proc.stderr as ReadableStream).text(), proc.exited]).then(([stderr, code]) => ({ code, stderr })) }
+  } catch (err) {
+    return { exited: Promise.resolve({ code: 127, stderr: `failed to start interceptor: ${(err as Error).message}` }) }
+  }
+}
+const macroDeps = { runs: macroRuns, spawnCli }
 // Runtime Agent surface: per-agent metadata for `macos runtime status`.
 // The agent's ws is stored in extensionWsMap under its runtime:<app> contextId so the
 // normal verb-routing / contexts / disambiguation paths work unchanged; this map
@@ -2187,6 +2215,14 @@ const socketHandlers: Bun.SocketHandler<undefined> = {
             continue
           }
 
+          if (action?.type === "macro") {
+            const { op, ...rest } = action as { op?: unknown; [k: string]: unknown }
+            handleMacroOp(String(op ?? ""), rest, macroDeps, CLI_MACRO_OPS).then((reply) => {
+              socketWriteFramed(socket, JSON.stringify({ id, result: reply }))
+            })
+            continue
+          }
+
           // Runtime Agent surface: list connected in-process agents.
           if (action?.type === "native_status") {
             socketWriteFramed(socket, JSON.stringify({ id, result: { success: true, data: [...nativeAgentMeta.values()] } }))
@@ -2550,6 +2586,19 @@ function startWsServer(): ReturnType<typeof Bun.serve> {
         // tags it so subsequent frames route to handleRunnerMessage (above).
         if (request.type === IOS_REGISTER_TYPE) {
           registerIosRunner(ws, request as RunnerRegistration)
+          return
+        }
+
+        // The browser extension asks for macros here. Only a socket that registered as
+        // an extension may; the reply carries the request's id.
+        if (request.type === "macro") {
+          const sock = ws as ContextSocket
+          const m = request as unknown as { id?: string; op?: unknown; [k: string]: unknown }
+          const registered = !!sock.__contextId && extensionWsMap.get(sock.__contextId) === sock
+          const { id: reqId, op, type: _t, ...rest } = m
+          const respond = (reply: unknown): void => { try { ws.send(JSON.stringify({ type: "macro_reply", id: reqId, ...(reply as object) })) } catch {} }
+          if (!registered) { respond({ success: false, error: "macro requests need a registered extension connection" }); return }
+          void handleMacroOp(String(op ?? ""), { ...rest, contextId: rest.contextId ?? sock.__contextId }, macroDeps, EXTENSION_MACRO_OPS).then(respond)
           return
         }
 

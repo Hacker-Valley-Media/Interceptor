@@ -57,7 +57,7 @@ const GLOBAL_VALUE = new Set(["--context", "--group", "--tab", "--frame", "--gro
 const GLOBAL_BOOL = new Set(["--any-tab", "--shared-group", "--json", "--ws", "--no-ws"])
 
 /** The step's command after any leading global flags (`--group x run f` is a run). */
-function commandWord(argv: string[]): string | undefined {
+export function commandWord(argv: string[]): string | undefined {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i], name = a.split("=", 1)[0]
     if (GLOBAL_VALUE.has(name)) { if (!a.includes("=")) i++; continue }
@@ -105,6 +105,30 @@ async function runStep(prefix: string[], step: Step): Promise<StepResult> {
 // instead of starting a chain of runs.
 const IN_RUN_ENV = "INTERCEPTOR_IN_RUN"
 
+export type StepGate = (index: number, step: Step) => Promise<"go" | "stop">
+
+/** Runs the steps in order; `gate` is asked before each one and may end the run there (the step in flight is never cut short). */
+export async function executeSteps(
+  steps: Step[],
+  prefix: string[],
+  opts: { keepGoing: boolean; full: boolean; jsonMode: boolean; gate?: StepGate; onStep?: (index: number, result: StepResult) => void },
+): Promise<{ results: StepResult[]; failed?: StepResult; stoppedBefore?: number }> {
+  const results: StepResult[] = []
+  let failed: StepResult | undefined
+  for (let i = 0; i < steps.length; i++) {
+    if (opts.gate && (await opts.gate(i, steps[i])) === "stop") return { results, failed, stoppedBefore: i }
+    const r = await runStep(prefix, steps[i])
+    results.push(r)
+    opts.onStep?.(i, r)
+    if (!opts.jsonMode) console.log(formatStep(r, i, steps.length, opts.full, i === steps.length - 1 || (r.code !== 0 && !opts.keepGoing)) + "\n")
+    if (r.code !== 0) {
+      failed ??= r
+      if (!opts.keepGoing) break
+    }
+  }
+  return { results, failed }
+}
+
 export async function runScript(filtered: string[], rawArgs: string[], opts: { jsonMode: boolean }): Promise<number> {
   if (process.env[IN_RUN_ENV] === "1") throw new Error("run cannot run another run")
   const src = filtered[1]
@@ -117,18 +141,8 @@ export async function runScript(filtered: string[], rawArgs: string[], opts: { j
   const steps = parseScript(text)
   if (!steps.length) throw new Error("run: the script has no commands")
   const prefix = globalFlags(rawArgs)
-  const results: StepResult[] = []
   const started = Date.now()
-  let failed: StepResult | undefined
-  for (let i = 0; i < steps.length; i++) {
-    const r = await runStep(prefix, steps[i])
-    results.push(r)
-    if (!opts.jsonMode) console.log(formatStep(r, i, steps.length, full, i === steps.length - 1 || (r.code !== 0 && !keepGoing)) + "\n")
-    if (r.code !== 0) {
-      failed ??= r
-      if (!keepGoing) break
-    }
-  }
+  const { results, failed } = await executeSteps(steps, prefix, { keepGoing, full, jsonMode: opts.jsonMode })
   const ok = results.filter(r => r.code === 0).length
   const secs = ((Date.now() - started) / 1000).toFixed(1)
   if (opts.jsonMode) {
