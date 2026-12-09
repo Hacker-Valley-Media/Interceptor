@@ -22,7 +22,8 @@ describe("cliCommand", () => {
   })
 
   test("a folder is never taken for the CLI", () => {
-    const support = join(ROOT, "Support2", "Interceptor")
+    // The daemon sits in a folder literally named `interceptor`, so `<dir>/../interceptor` is that folder on any disk.
+    const support = join(ROOT, "Support2", "interceptor")
     mkdirSync(support, { recursive: true })
     expect(cliCommand({ env: {}, execPath: join(support, "interceptor-daemon"), argv1: undefined, platform: "linux" })).toBeUndefined()
   })
