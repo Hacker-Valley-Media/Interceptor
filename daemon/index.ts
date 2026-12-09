@@ -39,7 +39,7 @@ import { cleanupOwnedRuntimeFiles, clearDaemonRuntimeFiles, constantTimeTokenEqu
 import { DAEMON_HEALTH_SERVICE, LEGACY_HEALTH_BODY, probeDaemonHealth } from "../shared/daemon-health"
 import { assertNoInstallMaintenance } from "../shared/install-maintenance"
 import { VERSION } from "../cli/version"
-import { handleMacroOp, CLI_MACRO_OPS, EXTENSION_MACRO_OPS, type CliProcess } from "./macro-ops"
+import { handleMacroOp, CLI_MACRO_OPS, CLI_MISSING, EXTENSION_MACRO_OPS, type CliProcess } from "./macro-ops"
 import { MacroRuns } from "./macro-runs"
 import { cliCommand, macroChildEnv } from "./macro-cli"
 import { actionLogSummary, inboundLogSummary, outboundLogSummary, isSecretBearing } from "./redact"
@@ -1476,7 +1476,7 @@ const macroRuns = new MacroRuns()
 
 function spawnCli(args: string[], env: Record<string, string>): CliProcess {
   const base = cliCommand()
-  if (!base?.length) return { exited: Promise.resolve({ code: 127, stderr: "interceptor CLI not found next to the daemon or in the installer's location" }) }
+  if (!base?.length) return { exited: Promise.resolve({ code: 127, stderr: CLI_MISSING }) }
   try {
     const proc = Bun.spawn([...base, ...args], { stdout: "ignore", stderr: "pipe", stdin: "ignore", env: macroChildEnv(process.env, env), windowsHide: true })
     return { exited: Promise.all([new Response(proc.stderr as ReadableStream).text(), proc.exited]).then(([stderr, code]) => ({ code, stderr })) }
@@ -1484,7 +1484,7 @@ function spawnCli(args: string[], env: Record<string, string>): CliProcess {
     return { exited: Promise.resolve({ code: 127, stderr: `failed to start interceptor: ${(err as Error).message}` }) }
   }
 }
-const macroDeps = { runs: macroRuns, spawnCli }
+const macroDeps = { runs: macroRuns, spawnCli, cliAvailable: () => !!cliCommand()?.length }
 // Runtime Agent surface: per-agent metadata for `macos runtime status`.
 // The agent's ws is stored in extensionWsMap under its runtime:<app> contextId so the
 // normal verb-routing / contexts / disambiguation paths work unchanged; this map

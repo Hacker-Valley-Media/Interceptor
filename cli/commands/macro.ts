@@ -100,6 +100,24 @@ type Row = { runId: string; macro: string; step: number; total: number; state: s
 const describeRun = (r: Row): string =>
   `run ${r.runId}  ${r.macro}  step ${r.step}/${r.total}  ${r.state}${r.failedLine ? `  (line ${r.failedLine})` : ""}${r.error ? `: ${r.error}` : ""}`
 
+/**
+ * Why a step failed, for the run row and the summary line. Under --json a step
+ * prints a JSON envelope whose first line is just `{`, so its `error` field wins.
+ */
+export function failureReason(stdout: string, stderr: string): string {
+  for (const text of [stdout, stderr]) {
+    try {
+      const parsed = JSON.parse(text) as { error?: unknown; data?: { error?: unknown } }
+      const e = parsed?.error ?? parsed?.data?.error
+      if (typeof e === "string" && e) return e
+      const status = (parsed?.data as { status?: unknown } | undefined)?.status
+      if (typeof status === "string" && status) return status
+    } catch { /* not a JSON envelope */ }
+  }
+  const lines = `${stdout}\n${stderr}`.split("\n").map(l => l.trim()).filter(Boolean)
+  return lines.find(l => /^(error|failed|unverifiable):/.test(l)) ?? lines[0] ?? ""
+}
+
 const POLL_MS = 250
 const HEARTBEAT_MS = 5000
 const sleep = (ms: number): Promise<void> => new Promise(r => setTimeout(r, ms))
@@ -151,8 +169,7 @@ async function runMacro(filtered: string[], rawArgs: string[], jsonMode: boolean
       return 2
     }
     if (out.failed) {
-      const lines = `${out.failed.stdout}\n${out.failed.stderr}`.split("\n").map(l => l.trim()).filter(Boolean)
-      const why = lines.find(l => /^(error|failed|unverifiable):/.test(l)) ?? lines[0] ?? ""
+      const why = failureReason(out.failed.stdout, out.failed.stderr)
       await daemon("finish", { runId, state: "failed", failedLine: out.failed.line, error: why })
       if (jsonMode) console.log(JSON.stringify({ success: false, data: { runId, macro: name, completed: ok, total: steps.length, failedLine: out.failed.line, steps: out.results } }, null, 2))
       else console.log(`macro '${name}': ${ok}/${steps.length} steps ok; ${keepGoing ? "first failure" : "stopped"} at line ${out.failed.line} (${out.failed.command}): ${why} (${secs} s)`)

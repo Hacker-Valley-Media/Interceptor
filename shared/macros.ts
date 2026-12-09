@@ -75,20 +75,30 @@ export function countSteps(text: string): number {
  * or --here such a line still goes to the recorded page. Read from the plan's
  * text so the CLI and the daemon (for runs the extension starts) agree.
  */
-export function recordedPageLoads(text: string): Array<{ line: number; command: string }> {
-  const out: Array<{ line: number; command: string }> = []
-  let first = true
+function planSteps(text: string): Array<{ line: number; words: string[] }> {
+  const out: Array<{ line: number; words: string[] }> = []
   text.split(/\r?\n/).forEach((raw, i) => {
     const t = raw.trim()
     if (!t || t.startsWith("#")) return
     const words = t.split(/\s+/).map(w => w.replace(/^["']|["']$/g, ""))
     if (words[0] === "interceptor") words.shift()
-    const opening = first
-    first = false
-    const loads = words[0] === "navigate" || (words[0] === "tab" && words[1] === "new")
-    if (loads && !(opening && words[0] === "tab")) out.push({ line: i + 1, command: words.slice(0, 3).join(" ") })
+    out.push({ line: i + 1, words })
   })
   return out
+}
+
+const opensTab = (words: string[]): boolean => words[0] === "tab" && words[1] === "new"
+
+/** Steps a run plays: with `here` the opening `tab new` is dropped, as `macro run --here` does. */
+export function countRunSteps(text: string, here: boolean): number {
+  const steps = planSteps(text)
+  return here && steps[0] && opensTab(steps[0].words) ? steps.length - 1 : steps.length
+}
+
+export function recordedPageLoads(text: string): Array<{ line: number; command: string }> {
+  return planSteps(text)
+    .filter((s, i) => (s.words[0] === "navigate" || opensTab(s.words)) && !(i === 0 && opensTab(s.words)))
+    .map(s => ({ line: s.line, command: s.words.slice(0, 3).join(" ") }))
 }
 
 /** The stderr warning for one such line, shared by the CLI and the extension's run reply. */

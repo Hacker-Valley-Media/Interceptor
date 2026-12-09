@@ -143,6 +143,23 @@ describe("monitor sparse format + renderer + plan generator", () => {
     expect(plan).toMatch(/api\/search/)
   })
 
+  test("buildPlan registers the page's elements with a read before each role:name click or type", () => {
+    writeFixture([
+      { event: "mon_start", sid: "alpha", s: 0, t: 1000, tid: 1, url: "https://example.com/" },
+      { event: "click", sid: "alpha", s: 1, t: 1100, ref: "e1", r: "button", n: "Search", tr: true },
+      { event: "input", sid: "alpha", s: 2, t: 1150, ref: "e2", r: "textbox", n: "Query", v: "bun docs", tr: true },
+      { event: "click", sid: "alpha", s: 3, t: 1200, ref: "e3", tr: true },
+      { event: "mon_stop", sid: "alpha", s: 4, t: 1300, evt: 4, mut: 0, net: 0, dur: 300 },
+    ])
+    const lines = buildPlan("alpha").split("\n").filter(l => l.startsWith("interceptor "))
+    expect(lines).toEqual([
+      'interceptor tab new "https://example.com/"', "interceptor wait-stable",
+      "interceptor read", 'interceptor click "button:Search"',
+      "interceptor read", 'interceptor type "textbox:Query" "bun docs"',
+      'interceptor click "e3"',
+    ])
+  })
+
   test("buildPlan ignores synthetic (tr:false) events", () => {
     writeFixture([
       { event: "mon_start", sid: "alpha", s: 0, t: 1000, tid: 1, url: "https://example.com/" },

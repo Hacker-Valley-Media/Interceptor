@@ -7,7 +7,7 @@
  * gets the second set only: it can start and steer runs but never write
  * another process's progress.
  */
-import { countSteps, deleteMacro, listMacros, macroNameError, readMacro, recordedPageLoads, recordedPageWarning, renameMacro } from "../shared/macros"
+import { countRunSteps, deleteMacro, listMacros, macroNameError, readMacro, recordedPageLoads, recordedPageWarning, renameMacro } from "../shared/macros"
 import { MacroRuns, type MacroRun } from "./macro-runs"
 
 export const EXTENSION_MACRO_OPS = ["list", "save", "rename", "delete", "run", "control", "status"] as const
@@ -21,11 +21,14 @@ export type MacroDeps = {
   runs: MacroRuns
   /** Starts `interceptor <args>` with extra environment. The daemon owns locating the CLI binary. */
   spawnCli: (args: string[], env: Record<string, string>) => CliProcess
+  /** False when the daemon cannot find the CLI, so a run is refused instead of registered and then failed. */
+  cliAvailable: () => boolean
 }
 
 type Args = Record<string, unknown>
 const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined)
 
+export const CLI_MISSING = "interceptor CLI not found next to the daemon or in the installer's location"
 export const MACRO_RUN_ID_ENV = "INTERCEPTOR_MACRO_RUN_ID"
 
 function startRun(args: Args, deps: MacroDeps): MacroRun {
@@ -57,7 +60,8 @@ function startRun(args: Args, deps: MacroDeps): MacroRun {
 
   // --url and Run here leave later page loads on the recorded page; the person starting the run is told.
   const warnings = url || hasTab ? recordedPageLoads(text).map(recordedPageWarning) : []
-  const run = deps.runs.register({ macro: name!, total: countSteps(text), source: "extension", warnings })
+  if (!deps.cliAvailable()) throw new Error(CLI_MISSING)
+  const run = deps.runs.register({ macro: name!, total: countRunSteps(text, hasTab), source: "extension", warnings })
   const child = deps.spawnCli(argv, { [MACRO_RUN_ID_ENV]: run.runId })
   void child.exited.then(({ code, stderr }) => {
     const row = deps.runs.get(run.runId)

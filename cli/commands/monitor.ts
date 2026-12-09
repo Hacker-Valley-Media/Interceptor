@@ -540,6 +540,10 @@ export function buildPlan(sid: string, includeSynthetic = false, includeBodies =
     replayTab = undefined
   }
 
+  // A role:name target resolves only against elements a read registered on the
+  // page, so a replayed tab fails its first click without one.
+  const READ_STEP = "interceptor read"
+
   type IndexedEvent = { ev: MonEvent; idx: number }
   const evList: IndexedEvent[] = events.map((ev, idx) => ({ ev, idx }))
 
@@ -575,6 +579,7 @@ export function buildPlan(sid: string, includeSynthetic = false, includeBodies =
         const name = ev.n || ""
         if (role && name) {
           const cmd = k === "click" ? "click" : k === "dblclick" ? "dblclick" : "rightclick"
+          lines.push(READ_STEP)
           lines.push(`interceptor ${cmd} "${escapeArg(role)}:${escapeArg(name)}"`)
         } else if (ev.ref) {
           const cmd = k === "click" ? "click" : k === "dblclick" ? "dblclick" : "rightclick"
@@ -595,6 +600,7 @@ export function buildPlan(sid: string, includeSynthetic = false, includeBodies =
         }
         const value = (ev.v as string) || ""
         if (role && name) {
+          lines.push(READ_STEP)
           lines.push(`interceptor type "${escapeArg(role)}:${escapeArg(name)}" "${escapeArg(value)}"`)
         } else if (ev.ref) {
           lines.push(`# ref ${ev.ref} (no accessible name)`)

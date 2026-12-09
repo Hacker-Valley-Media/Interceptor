@@ -12,7 +12,7 @@ const MACROS = join(TEMP, "macros")
 const ENV = { ...process.env, INTERCEPTOR_TEMP: TEMP, INTERCEPTOR_MONITOR_SESSIONS_DIR: join(TEMP, "sessions"), INTERCEPTOR_MACROS_DIR: MACROS }
 
 const { parseScript } = await import("../cli/commands/run")
-const { applyStart } = await import("../cli/commands/macro")
+const { applyStart, failureReason } = await import("../cli/commands/macro")
 const { recordedPageLoads } = await import("../shared/macros")
 const { macroNameError, listMacros, parseMacroHeader } = await import("../shared/macros")
 const { escapeArg } = await import("../cli/commands/monitor")
@@ -92,10 +92,10 @@ describe("save, list, show, rename, rm", () => {
     const rows = listMacros(MACROS)
     const row = rows.find(r => r.name === "sort-newest")!
     expect(row.site).toBe("groups.example.test")
-    expect(row.steps).toBe(5) // tab new, wait-stable, click, click, type
+    expect(row.steps).toBe(8) // tab new, wait-stable, then a read before each of click, click, type
     const out = cli("macro", "list")
     expect(out.code).toBe(0)
-    expect(out.stdout).toMatch(/sort-newest\s+groups\.example\.test\s+5\s+\d{4}-\d{2}-\d{2}T/)
+    expect(out.stdout).toMatch(/sort-newest\s+groups\.example\.test\s+8\s+\d{4}-\d{2}-\d{2}T/)
     expect(cli("macro", "show", "sort-newest").stdout).toContain("# Macro: sort-newest")
   })
 
@@ -141,6 +141,12 @@ describe("--url and --here on a plan built from a recorded session", () => {
     ].join("\n")
     expect(recordedPageLoads(text)).toEqual([{ line: 5, command: "navigate https://groups.example.test/g/knitting/post/1" }])
     expect(recordedPageLoads("interceptor navigate https://a.test/\ninterceptor click x")).toEqual([{ line: 1, command: "navigate https://a.test/" }])
+  })
+
+  test("a failed --json step keeps its error text as the reason, not the opening brace", () => {
+    expect(failureReason('{\n  "success": false,\n  "error": "no matching element found (score < 30)"\n}\n', "")).toBe("no matching element found (score < 30)")
+    expect(failureReason('{\n  "success": false,\n  "data": { "status": "failed", "checks": [] }\n}\n', "")).toBe("failed")
+    expect(failureReason("", "error: no tab\n")).toBe("error: no tab")
   })
 
   test("--url refuses non-http URLs and a macro with no opening tab", () => {
