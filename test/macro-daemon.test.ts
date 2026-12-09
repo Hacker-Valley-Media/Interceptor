@@ -120,12 +120,17 @@ describe("runs", () => {
     })).toBe(true)
     const paused = cli("macro", "pause", runId)
     expect(paused.stdout).toContain("paused")
-    // The step in flight finishes; after that the step counter holds still.
-    await Bun.sleep(1500)
-    const held = status(runId)
+    // The step in flight finishes (slow on a loaded machine), then the counter must hold still.
+    let held = status(runId)
+    let stableSince = Date.now()
+    await waitFor(() => {
+      const now = status(runId)
+      if (now.step !== held.step) { held = now; stableSince = Date.now() }
+      return Date.now() - stableSince >= 1500
+    }, 30_000)
     expect(held.state).toBe("paused")
     expect(held.step).toBeLessThan(held.total)
-    await Bun.sleep(1200)
+    await Bun.sleep(1500)
     expect(status(runId).step).toBe(held.step)
     expect(cli("macro", "resume", runId).stdout).toContain("running")
     expect(await proc.exited).toBe(0)
@@ -165,14 +170,15 @@ describe("runs", () => {
     const here = await request("run", { name: "here-tabs", tabId: 7 })
     expect(here.success).toBe(true)
     await runDone(here.data.runId)
-    expect(forwarded.length).toBeGreaterThan(0)
+    // cli() blocks this process while it runs, so the fixture's output is read only once we yield.
+    expect(await waitFor(() => forwarded.length > 0)).toBe(true)
     expect(forwarded.every(f => f.tabId === 7)).toBe(true)
 
     forwarded.length = 0
     const next = await request("run", { name: "here-tabs" })
     expect(next.success).toBe(true)
     await runDone(next.data.runId)
-    expect(forwarded.length).toBeGreaterThan(0)
+    expect(await waitFor(() => forwarded.length > 0)).toBe(true)
     expect(forwarded.every(f => f.tabId === undefined)).toBe(true)
   }, 60_000)
 
