@@ -1,9 +1,9 @@
-// Macro runs against a real daemon (captain's request: runs register with the
-// daemon, the CLI and the extension steer the same run, pause is checked
-// between steps, and a Run here tab id is allowed for that one run only).
-// A scripted WebSocket client stands in for the extension.
+// Macro runs against a real daemon: runs register with it, the CLI and the
+// extension steer the same run, pause is checked between steps, and a Run here
+// tab id applies to that one run only. A scripted extension process
+// (test/fixtures/macro-extension.ts) stands in for the browser.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { spawn } from "bun"
+import { spawn, type FileSink } from "bun"
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -39,6 +39,7 @@ const cli = (...args: string[]) => {
   const r = captureShell(process.execPath, ["run", "cli/index.ts", ...args], { env: ENV, timeout: 60_000 })
   return { code: r.status, stdout: r.stdout, stderr: r.stderr }
 }
+const sendToExt = (frame: unknown): void => { (fakeExt!.stdin as FileSink).write(JSON.stringify(frame) + "\n") }
 const waitEvent = async (pred: (e: Record<string, any>) => boolean): Promise<Record<string, any>> => {
   let found: Record<string, any> | undefined
   await waitFor(() => { found = events.find(pred); return !!found })
@@ -48,7 +49,7 @@ const waitEvent = async (pred: (e: Record<string, any>) => boolean): Promise<Rec
 }
 const request = async (op: string, args: Record<string, unknown> = {}): Promise<Record<string, any>> => {
   const id = crypto.randomUUID()
-  fakeExt!.stdin!.write(JSON.stringify({ send: { type: "macro", id, op, ...args } }) + "\n")
+  sendToExt({ send: { type: "macro", id, op, ...args } })
   return (await waitEvent(e => e.reply?.id === id)).reply
 }
 const writeMacro = (name: string, lines: string[]): void => {
@@ -62,7 +63,7 @@ beforeAll(async () => {
   fakeExt = spawn({ cmd: ["bun", "run", "test/fixtures/macro-extension.ts"], env: { ...ENV, FAKE_EXT_WS_PORT: String(WS_PORT) }, stdin: "pipe", stdout: "pipe", stderr: "inherit" })
   void (async () => {
     let buf = ""
-    for await (const chunk of fakeExt!.stdout as ReadableStream<Uint8Array>) {
+    for await (const chunk of fakeExt!.stdout as unknown as AsyncIterable<Uint8Array>) {
       buf += new TextDecoder().decode(chunk)
       let i: number
       while ((i = buf.indexOf("\n")) >= 0) {
@@ -84,7 +85,7 @@ afterAll(async () => {
 
 describe("extension requests", () => {
   test("a socket that never registered as an extension is refused", async () => {
-    fakeExt!.stdin!.write(JSON.stringify({ stranger: { type: "macro", id: "x1", op: "list" } }) + "\n")
+    sendToExt({ stranger: { type: "macro", id: "x1", op: "list" } })
     const { stranger } = await waitEvent(e => !!e.stranger)
     expect(stranger).toMatchObject({ type: "macro_reply", id: "x1", success: false })
   })
@@ -101,7 +102,9 @@ describe("extension requests", () => {
   test("save refuses a bad name and run refuses an unknown macro or run-only ops from the extension", async () => {
     expect(await request("save", { name: "Bad Name" })).toMatchObject({ success: false })
     expect(await request("run", { name: "missing" })).toMatchObject({ success: false })
-    expect(await request("progress", { runId: "a", step: 1 })).toMatchObject({ success: false })
+    // register would add a run row if the extension could call it
+    expect(await request("register", { macro: "forged-run", total: 1 })).toMatchObject({ success: false })
+    expect((await request("status")).data.map((r: { macro: string }) => r.macro)).not.toContain("forged-run")
   })
 })
 
@@ -153,21 +156,45 @@ describe("runs", () => {
     expect(r.stdout).toContain("1/3 steps ok")
   }, 60_000)
 
-  test("Run here from the extension carries its tab id to that run only", async () => {
+  test("Run here from the extension carries its tab id to that run only; the next extension run has none", async () => {
     writeMacro("here-tabs", ["interceptor tabs"])
+    const runDone = async (runId: string): Promise<void> => {
+      expect(await waitFor(() => (JSON.parse(cli("macro", "status", runId, "--json").stdout).data as { state: string }).state === "done")).toBe(true)
+    }
     forwarded.length = 0
-    const started = await request("run", { name: "here-tabs", tabId: 7 })
-    expect(started.success).toBe(true)
-    expect(await waitFor(() => forwarded.length >= 1)).toBe(true)
+    const here = await request("run", { name: "here-tabs", tabId: 7 })
+    expect(here.success).toBe(true)
+    await runDone(here.data.runId)
+    expect(forwarded.length).toBeGreaterThan(0)
     expect(forwarded.every(f => f.tabId === 7)).toBe(true)
 
-    await waitFor(() => (JSON.parse(cli("macro", "status", "--json").stdout).data as Array<{ state: string }>).every(r => r.state !== "running"))
     forwarded.length = 0
-    // Async: the scripted extension lives in this process and must answer while the CLI waits.
-    const child = spawn({ cmd: [process.execPath, "run", "cli/index.ts", "macro", "run", "here-tabs"], env: ENV, stdout: "pipe", stderr: "pipe" })
-    const plain = { code: await child.exited, stdout: await new Response(child.stdout).text() }
-    expect(plain.code).toBe(0)
+    const next = await request("run", { name: "here-tabs" })
+    expect(next.success).toBe(true)
+    await runDone(next.data.runId)
     expect(forwarded.length).toBeGreaterThan(0)
     expect(forwarded.every(f => f.tabId === undefined)).toBe(true)
+  }, 60_000)
+
+  test("--url warns on stderr, by line, about steps that still load a recorded page", () => {
+    writeMacro("warns", ['interceptor tab new "https://a.example.test/one"', "interceptor wait-stable", 'interceptor navigate "https://a.example.test/one/post/1"'])
+    const r = cli("macro", "run", "warns", "--url", "https://a.example.test/two")
+    expect(r.stderr).toContain("warning: line 6 (navigate https://a.example.test/one/post/1)")
+    expect(r.stderr).not.toContain("line 4")
+  }, 60_000)
+
+  test("a CLI run that is stopped prints the JSON envelope under --json", async () => {
+    writeMacro("json-stop", Array.from({ length: 8 }, () => "interceptor help macro"))
+    const proc = spawn({ cmd: [process.execPath, "run", "cli/index.ts", "macro", "run", "json-stop", "--json"], env: ENV, stdout: "pipe", stderr: "pipe" })
+    let runId = ""
+    await waitFor(() => {
+      const rows = JSON.parse(cli("macro", "status", "--json").stdout).data as Array<{ runId: string; macro: string }>
+      runId = rows.find(r => r.macro === "json-stop")?.runId ?? ""
+      return !!runId
+    })
+    cli("macro", "stop", runId)
+    const stdout = await new Response(proc.stdout).text()
+    expect(await proc.exited).toBe(2)
+    expect(JSON.parse(stdout)).toMatchObject({ success: false, data: { runId, macro: "json-stop", stopped: true, total: 8 } })
   }, 60_000)
 })

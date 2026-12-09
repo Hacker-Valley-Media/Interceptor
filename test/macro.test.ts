@@ -1,7 +1,6 @@
-// Saved macros (captain's request: "Add saved macros and `interceptor macro`"):
-// name rules, no overwrite without --force, and --url / --here on a plan built
-// from a recorded session. Runs the real CLI against an isolated macros folder
-// and monitor-session folder.
+// Saved macros: name rules, no overwrite without --force, and --url / --here on
+// a plan built from a recorded session. Runs the real CLI against an isolated
+// macros folder and monitor-session folder.
 import { afterAll, describe, expect, test } from "bun:test"
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -10,14 +9,12 @@ import { captureShell } from "./helpers/shell-capture"
 
 const TEMP = mkdtempSync(join(tmpdir(), "interceptor-macro-"))
 const MACROS = join(TEMP, "macros")
-process.env.INTERCEPTOR_TEMP = TEMP
-process.env.INTERCEPTOR_MONITOR_SESSIONS_DIR = join(TEMP, "sessions")
-process.env.INTERCEPTOR_MACROS_DIR = MACROS
-const ENV = { ...process.env }
+const ENV = { ...process.env, INTERCEPTOR_TEMP: TEMP, INTERCEPTOR_MONITOR_SESSIONS_DIR: join(TEMP, "sessions"), INTERCEPTOR_MACROS_DIR: MACROS }
 
 const { parseScript } = await import("../cli/commands/run")
-const { applyStart } = await import("../cli/commands/macro")
+const { applyStart, recordedPageSteps } = await import("../cli/commands/macro")
 const { macroNameError, listMacros, parseMacroHeader } = await import("../shared/macros")
+const { escapeArg } = await import("../cli/commands/monitor")
 
 afterAll(() => rmSync(TEMP, { recursive: true, force: true }))
 
@@ -52,6 +49,14 @@ describe("macro names", () => {
   })
 })
 
+describe("plan quoting", () => {
+  test("a recorded value with $, a backtick, a quote and a backslash is typed back unchanged", () => {
+    const recorded = 'Pay $5 `now` "soon" \\ done'
+    const [step] = parseScript(`interceptor type "textbox:Amount" "${escapeArg(recorded)}"`)
+    expect(step.argv).toEqual(["type", "textbox:Amount", recorded])
+  })
+})
+
 describe("save, list, show, rename, rm", () => {
   test("save writes the header and the exported plan; a second save is refused until --force", () => {
     recordSession("sess-save", 1_700_000_100_000)
@@ -83,7 +88,7 @@ describe("save, list, show, rename, rm", () => {
   })
 
   test("list shows name, start site, step count and saved date; show prints the file", () => {
-    const rows = listMacros()
+    const rows = listMacros(MACROS)
     const row = rows.find(r => r.name === "sort-newest")!
     expect(row.site).toBe("groups.example.test")
     expect(row.steps).toBe(5) // tab new, wait-stable, click, click, type
@@ -126,6 +131,15 @@ describe("--url and --here on a plan built from a recorded session", () => {
   test("--here drops the opening `tab new` and nothing else", () => {
     const steps = parseScript(plan())
     expect(applyStart(steps, { here: true })).toEqual(steps.slice(1))
+  })
+
+  test("page loads after the opening are named so --url / --here can warn about them", () => {
+    const steps = parseScript([
+      'interceptor tab new "https://groups.example.test/g/knitting"', "interceptor wait-stable",
+      'interceptor click "link:Post"', 'interceptor navigate "https://groups.example.test/g/knitting/post/1"', "interceptor wait-stable",
+    ].join("\n"))
+    expect(recordedPageSteps(applyStart(steps, { url: "https://groups.example.test/g/crochet" }), true).map(s => [s.line, s.argv[0]])).toEqual([[4, "navigate"]])
+    expect(recordedPageSteps(applyStart(steps, { here: true }), false).map(s => s.line)).toEqual([4])
   })
 
   test("--url refuses non-http URLs and a macro with no opening tab", () => {

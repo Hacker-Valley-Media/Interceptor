@@ -222,6 +222,14 @@ export function classify(surface: Surface, verb: string, args: string[]): Classi
 
   if (["macos","local","desktop"].includes(surface) && verb === "share") return mk(sub === "services" ? "read" : "destructive")
 
+  // macro run plays a file of commands in child processes that never pass this
+  // gate (as run does); macro rm deletes a saved file. Any position of the word
+  // counts, so a flag's value cannot hide it.
+  if ((surface === "browser" || surface === "local") && verb === "macro") {
+    if (args.includes("run")) return mk("exec")
+    if (args.includes("rm")) return mk("destructive")
+  }
+
   // 1. exec (highest) — exact sub, then whole verb.
   if (EXEC[key3]) return mk("exec")
   if (EXEC[key2]) return mk("exec")

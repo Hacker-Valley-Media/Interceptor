@@ -83,6 +83,15 @@ export function applyStart(steps: Step[], opts: { url?: string; here?: boolean }
   return steps
 }
 
+/**
+ * Steps after the opening that load a recorded page: a click that loaded a new
+ * page is recorded as `navigate "<url>"`, which replays to the recorded page,
+ * not the one --url or --here chose. Warned about, not rewritten.
+ */
+export function recordedPageSteps(steps: Step[], skipFirst: boolean): Step[] {
+  return steps.slice(skipFirst ? 1 : 0).filter(s => s.argv[0] === "navigate" || (s.argv[0] === "tab" && s.argv[1] === "new"))
+}
+
 type Reply = { success: boolean; data?: unknown; error?: string }
 
 async function daemon(op: string, args: Record<string, unknown> = {}): Promise<Reply> {
@@ -115,6 +124,11 @@ async function runMacro(filtered: string[], rawArgs: string[], jsonMode: boolean
   }
   const steps = applyStart(parsed, { url: p.url, here: p.flags.has("--here") })
   if (!steps.length) throw new Error(`macro '${name}' has nothing to run`)
+  if (p.url !== undefined || p.flags.has("--here")) {
+    for (const s of recordedPageSteps(steps, p.url !== undefined)) {
+      console.error(`warning: line ${s.line} (${s.argv.slice(0, 3).join(" ")}) loads a page from the recording, so the run leaves the page you chose here and acts on the recorded one`)
+    }
+  }
   const keepGoing = p.flags.has("--keep-going")
   const prefix = globalFlags(rawArgs)
 
@@ -143,7 +157,8 @@ async function runMacro(filtered: string[], rawArgs: string[], jsonMode: boolean
     const ok = out.results.filter(r => r.code === 0).length
     if (out.stoppedBefore !== undefined) {
       await daemon("finish", { runId, state: "stopped" })
-      console.log(`macro '${name}': stopped by request before step ${out.stoppedBefore + 1} of ${steps.length} (${ok} ok, ${secs} s)`)
+      if (jsonMode) console.log(JSON.stringify({ success: false, data: { runId, macro: name, stopped: true, completed: ok, total: steps.length, steps: out.results } }, null, 2))
+      else console.log(`macro '${name}': stopped by request before step ${out.stoppedBefore + 1} of ${steps.length} (${ok} ok, ${secs} s)`)
       return 2
     }
     if (out.failed) {

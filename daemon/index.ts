@@ -4,7 +4,7 @@ import {
 } from "node:fs"
 import { spawn, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { dirname, join } from "node:path"
+import { dirname } from "node:path"
 import { validateBinarySinkPath, binarySinkIntegrityError } from "./binary-sink"
 import { osClick, osKey, osType, osMove, generateBezierPath, translateCoords } from "./os-input-loader"
 import { BACKGROUND_OS_ACTIONS, confirmDelivery, deliverInBackground, deliverInOwnWindow, type BackgroundTarget } from "./os-background"
@@ -41,6 +41,7 @@ import { assertNoInstallMaintenance } from "../shared/install-maintenance"
 import { VERSION } from "../cli/version"
 import { handleMacroOp, CLI_MACRO_OPS, EXTENSION_MACRO_OPS, type CliProcess } from "./macro-ops"
 import { MacroRuns } from "./macro-runs"
+import { cliCommand, macroChildEnv } from "./macro-cli"
 import { actionLogSummary, inboundLogSummary, outboundLogSummary, isSecretBearing } from "./redact"
 import * as secrets from "./secrets"
 import {desktopSecretActionError,desktopSecretResultError} from "../shared/desktop-secret-validation"
@@ -1473,22 +1474,11 @@ const extensionWsMap = new Map<string, ContextSocket>()
 // Macro runs execute in `interceptor macro run` processes; the daemon keeps their rows.
 const macroRuns = new MacroRuns()
 
-/** The CLI that sits beside this daemon: the same install ships both. INTERCEPTOR_CLI_BIN overrides. */
-function cliCommand(): string[] | undefined {
-  const override = process.env.INTERCEPTOR_CLI_BIN
-  if (override) return [override]
-  const argv1 = process.argv[1]
-  if (argv1 && (argv1.endsWith(".ts") || argv1.endsWith(".js"))) return [process.execPath, join(dirname(argv1), "..", "cli", "index.ts")]
-  const dir = dirname(process.execPath)
-  const name = IS_WIN ? "interceptor.exe" : "interceptor"
-  return [join(dir, "..", name), join(dir, name), join(dir, "..", "dist", name)].filter(p => existsSync(p)).slice(0, 1)
-}
-
 function spawnCli(args: string[], env: Record<string, string>): CliProcess {
   const base = cliCommand()
-  if (!base?.length) return { exited: Promise.resolve({ code: 127, stderr: "interceptor CLI not found beside the daemon" }) }
+  if (!base?.length) return { exited: Promise.resolve({ code: 127, stderr: "interceptor CLI not found next to the daemon or in the installer's location" }) }
   try {
-    const proc = Bun.spawn([...base, ...args], { stdout: "ignore", stderr: "pipe", stdin: "ignore", env: { ...process.env, ...env }, windowsHide: true })
+    const proc = Bun.spawn([...base, ...args], { stdout: "ignore", stderr: "pipe", stdin: "ignore", env: macroChildEnv(process.env, env), windowsHide: true })
     return { exited: Promise.all([new Response(proc.stderr as ReadableStream).text(), proc.exited]).then(([stderr, code]) => ({ code, stderr })) }
   } catch (err) {
     return { exited: Promise.resolve({ code: 127, stderr: `failed to start interceptor: ${(err as Error).message}` }) }

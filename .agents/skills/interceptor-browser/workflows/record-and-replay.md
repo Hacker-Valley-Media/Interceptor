@@ -74,6 +74,7 @@ interceptor macro run sort-newest --here           # skip the opening tab; act o
 - A macro is the `--plan` text behind header comments (name, start URL, source session, saved date) in `~/.interceptor/macros/<name>.plan` (`INTERCEPTOR_MACROS_DIR` overrides the folder). Names use a-z, 0-9 and hyphens, 1 to 64 characters. `macro save` will not overwrite a name without `--force`.
 - `macro run` plays the file through the same engine as `interceptor run`: a failed step stops the run and names its line (`--keep-going` continues). `--context`, `--group` and `--tab` apply as for any command.
 - `macro pause|resume|stop [<runId>]` take effect between steps; the step in flight finishes. `macro status` lists runs; a run is registered with the daemon, so any client of the daemon steers the same one.
+- A click that loaded a new page is recorded as `navigate "<recorded URL>"`, which replays to the recorded page, not the one `--url` or `--here` chose. `macro run` with either flag prints a warning naming each such line on stderr; edit those lines (`macro show`) or leave link-driven flows to an agent.
 - Replay skips scrolling, focus and hover, and a step that clicks a page-specific title will not carry over to other pages. Read the page after the macro for anything it does not capture; loop over many pages by running the macro with `--url` for each.
 - Review a plan before trusting it: typed text is saved as plain text, and password fields become `TODO` lines you must fill in.
 

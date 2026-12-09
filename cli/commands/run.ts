@@ -14,7 +14,7 @@ import { selfPrefix } from "../mcp/adapter"
 export type Step = { line: number; text: string; argv: string[] }
 export type StepResult = { line: number; command: string; code: number; ms: number; stdout: string; stderr: string }
 
-/** Shell-style words: whitespace splits, '...' is literal, "..." allows \" and \\, \ escapes outside quotes. */
+/** Shell-style words: whitespace splits, '...' is literal, "..." allows \" \\ \$ and \` (the escapes `monitor export --plan` writes), \ escapes outside quotes. */
 export function splitLine(line: string): string[] {
   const out: string[] = []
   let cur = "", inWord = false, quote: "'" | "\"" | null = null
@@ -23,7 +23,7 @@ export function splitLine(line: string): string[] {
     if (quote === "'") { if (ch === "'") quote = null; else cur += ch; continue }
     if (quote === "\"") {
       if (ch === "\"") quote = null
-      else if (ch === "\\" && (line[i + 1] === "\"" || line[i + 1] === "\\")) cur += line[++i]
+      else if (ch === "\\" && ["\"", "\\", "$", "`"].includes(line[i + 1])) cur += line[++i]
       else cur += ch
       continue
     }

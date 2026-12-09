@@ -88,21 +88,25 @@ export class MacroRuns {
   }
 
   get(runId: string): MacroRun | undefined {
-    this.sweep()
     const run = this.runs.get(runId)
-    return run && { ...run }
+    return run && this.view(run)
   }
 
   list(): MacroRun[] {
-    this.sweep()
-    return [...this.runs.values()].map(r => ({ ...r })).sort((a, b) => b.startedAt - a.startedAt)
+    return [...this.runs.values()].map(r => this.view(r)).sort((a, b) => b.startedAt - a.startedAt)
   }
 
-  private sweep(): void {
-    const t = this.now()
-    for (const run of this.runs.values()) {
-      if (isActiveRunState(run.state) && t - run.updatedAt > MACRO_RUN_STALE_MS) run.state = "lost"
-    }
+  private silent(run: MacroRun): boolean {
+    return isActiveRunState(run.state) && this.now() - run.updatedAt > MACRO_RUN_STALE_MS
+  }
+
+  /**
+   * "lost" is only what a reader is shown. The stored state stays, because a
+   * process that slept through the gap (a closed laptop) is alive and polls
+   * again; overwriting it would leave a running run that cannot be paused or stopped.
+   */
+  private view(run: MacroRun): MacroRun {
+    return { ...run, state: this.silent(run) ? "lost" : run.state }
   }
 
   private require(runId: string): MacroRun {
@@ -113,16 +117,15 @@ export class MacroRuns {
 
   /** An explicit id, or the only active run. */
   private pick(runId?: string): MacroRun {
-    this.sweep()
     if (runId) return this.require(runId)
-    const active = [...this.runs.values()].filter(r => isActiveRunState(r.state))
+    const active = [...this.runs.values()].filter(r => isActiveRunState(r.state) && !this.silent(r))
     if (active.length === 0) throw new Error("no macro run is active")
     if (active.length > 1) throw new Error(`${active.length} macro runs are active (${active.map(r => r.runId).join(", ")}); name one`)
     return active[0]
   }
 
   private trim(): void {
-    const finished = [...this.runs.values()].filter(r => !isActiveRunState(r.state)).sort((a, b) => a.updatedAt - b.updatedAt)
+    const finished = [...this.runs.values()].filter(r => !isActiveRunState(r.state) || this.silent(r)).sort((a, b) => a.updatedAt - b.updatedAt)
     for (const r of finished.slice(0, Math.max(0, finished.length - KEEP_FINISHED))) this.runs.delete(r.runId)
   }
 }

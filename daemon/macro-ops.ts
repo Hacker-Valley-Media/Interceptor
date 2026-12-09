@@ -59,7 +59,7 @@ function startRun(args: Args, deps: MacroDeps): MacroRun {
   const child = deps.spawnCli(argv, { [MACRO_RUN_ID_ENV]: run.runId })
   void child.exited.then(({ code, stderr }) => {
     const row = deps.runs.get(run.runId)
-    if (row && (row.state === "running" || row.state === "paused" || row.state === "stopping")) {
+    if (row && row.state !== "done" && row.state !== "failed" && row.state !== "stopped") {
       const detail = stderr.trim().split("\n").filter(Boolean).pop()
       deps.runs.finish(run.runId, "failed", { error: detail ?? `run process exited with code ${code}` })
     }

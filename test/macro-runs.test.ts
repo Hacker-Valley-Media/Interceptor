@@ -1,5 +1,5 @@
-// The macro run registry (captain's request: run id, macro, step n of total, state;
-// pause/resume/stop checked between steps so the CLI and popup steer one run).
+// The macro run registry: run id, macro, step n of total and state, with
+// pause, resume and stop read between steps so every client steers one run.
 import { describe, expect, test } from "bun:test"
 import { MACRO_RUN_STALE_MS, MacroRuns } from "../daemon/macro-runs"
 
@@ -63,6 +63,17 @@ describe("MacroRuns", () => {
     expect(runs.get("run1")?.state).toBe("running")
     advance(2)
     expect(runs.get("run1")?.state).toBe("lost")
+  })
+
+  test("a run that was silent for a while is shown as lost but can still be paused and stopped", () => {
+    const { runs, advance } = registry()
+    runs.register({ macro: "m", total: 3, source: "extension" })
+    advance(MACRO_RUN_STALE_MS + 1) // a laptop slept; the process is alive
+    expect(runs.get("run1")?.state).toBe("lost")
+    expect(runs.control("pause", "run1").state).toBe("paused")
+    expect(runs.poll("run1").wanted).toBe("pause")
+    expect(runs.get("run1")?.state).toBe("paused")
+    expect(runs.control("stop", "run1").state).toBe("stopping")
   })
 
   test("unknown run ids are errors", () => {
