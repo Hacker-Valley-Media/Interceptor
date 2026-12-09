@@ -1,4 +1,5 @@
 import { CH } from "../page-channel"
+import { ACTIVE_SSE_STREAM_CAP, BoundedLog, NET_BUFFER_BUDGET_BYTES, SSE_STREAM_CAP_BYTES, capText, stringBytes } from "../net-capture-budget"
 const NET_BUFFER_CAP = 500
 type PassiveCapturedEntry = {
   url: string
@@ -17,7 +18,12 @@ type PassiveCapturedEntry = {
   source?: "webrequest"
   [key: string]: unknown
 }
-const netBuffer: PassiveCapturedEntry[] = []
+const netBuffer = new BoundedLog<PassiveCapturedEntry>(NET_BUFFER_CAP, NET_BUFFER_BUDGET_BYTES, entry => stringBytes(entry.body) + stringBytes(entry.url))
+
+function recordNetEntry(entry: PassiveCapturedEntry): void {
+  const capped = capText(typeof entry.body === "string" ? entry.body : "")
+  netBuffer.push({ ...entry, body: capped.body, truncated: entry.truncated === true || capped.truncated })
+}
 
 type CapturedHeaderEntry = { url: string; method: string; headers: Record<string, string>; type: string; timestamp: number }
 const capturedHeaders: CapturedHeaderEntry[] = []
@@ -51,9 +57,7 @@ pageCommState.__interceptorPageCommSnapshot = () => pageCommBuffer.slice()
 
 document.addEventListener(CH.net, ((e: CustomEvent) => {
   try {
-    const entry: PassiveCapturedEntry = { ...e.detail, tabUrl: location.href }
-    if (netBuffer.length >= NET_BUFFER_CAP) netBuffer.shift()
-    netBuffer.push(entry)
+    recordNetEntry({ ...e.detail, tabUrl: location.href })
   } catch {}
 }) as EventListener)
 
@@ -74,8 +78,8 @@ document.addEventListener(CH.pageComm, ((e: CustomEvent) => {
 }) as EventListener)
 
 // SSE stream buffer
-type SseStreamEntry = { url: string; method: string; status: number; chunks: string[]; startTime: number; lastChunkTime: number; totalBytes: number }
-type CompletedSseEntry = { url: string; method: string; status: number; body: string; startTime: number; endTime: number; totalChunks: number; totalBytes: number; duration: number }
+type SseStreamEntry = { url: string; method: string; status: number; chunks: string[]; startTime: number; lastChunkTime: number; totalBytes: number; bufferedBytes: number; truncated: boolean }
+type CompletedSseEntry = { url: string; method: string; status: number; body: string; startTime: number; endTime: number; totalChunks: number; totalBytes: number; duration: number; truncated: boolean }
 
 const activeStreams = new Map<string, SseStreamEntry>()
 const completedStreams: CompletedSseEntry[] = []
@@ -88,12 +92,22 @@ document.addEventListener(CH.sse, ((e: CustomEvent) => {
     const key = d.url
     let stream = activeStreams.get(key)
     if (!stream) {
-      stream = { url: d.url, method: d.method || "GET", status: d.status || 0, chunks: [], startTime: d.timestamp, lastChunkTime: d.timestamp, totalBytes: 0 }
+      if (activeStreams.size >= ACTIVE_SSE_STREAM_CAP) {
+        const oldest = activeStreams.keys().next().value
+        if (oldest !== undefined) activeStreams.delete(oldest)
+      }
+      stream = { url: d.url, method: d.method || "GET", status: d.status || 0, chunks: [], startTime: d.timestamp, lastChunkTime: d.timestamp, totalBytes: 0, bufferedBytes: 0, truncated: false }
       activeStreams.set(key, stream)
     }
-    stream.chunks.push(d.chunk)
+    const chunk = typeof d.chunk === "string" ? d.chunk : ""
     stream.lastChunkTime = d.timestamp
-    stream.totalBytes += d.chunk.length
+    stream.totalBytes += chunk.length
+    if (stream.bufferedBytes + chunk.length > SSE_STREAM_CAP_BYTES) {
+      stream.truncated = true
+      return
+    }
+    stream.chunks.push(chunk)
+    stream.bufferedBytes += chunk.length
   } catch {}
 }) as EventListener)
 
@@ -112,7 +126,8 @@ document.addEventListener(CH.sseDone, ((e: CustomEvent) => {
         endTime: Date.now(),
         totalChunks: stream.chunks.length,
         totalBytes: stream.totalBytes,
-        duration: d.duration
+        duration: d.duration,
+        truncated: stream.truncated
       }
       if (completedStreams.length >= COMPLETED_SSE_CAP) completedStreams.shift()
       completedStreams.push(completed)
@@ -131,7 +146,8 @@ document.addEventListener(CH.sseClose, ((e: CustomEvent) => {
           url: stream.url, method: stream.method, status: stream.status,
           body: stream.chunks.join(""), startTime: stream.startTime, endTime: Date.now(),
           totalChunks: stream.chunks.length, totalBytes: stream.totalBytes,
-          duration: Date.now() - stream.startTime
+          duration: Date.now() - stream.startTime,
+          truncated: stream.truncated
         }
         if (completedStreams.length >= COMPLETED_SSE_CAP) completedStreams.shift()
         completedStreams.push(completed)
@@ -145,14 +161,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // A third-party frame's request, observed by the background (frame-net.ts).
   if (msg.type === "net_buffer_push") {
     if (sender.id !== chrome.runtime.id || sender.tab || !msg.entry || typeof msg.entry.url !== "string") return false
-    if (netBuffer.length >= NET_BUFFER_CAP) netBuffer.shift()
-    netBuffer.push({ ...msg.entry, tabUrl: location.href })
+    recordNetEntry({ ...msg.entry, tabUrl: location.href })
     sendResponse({ success: true })
     return true
   }
   if (msg.type === "get_net_log") {
     try {
-      let entries = netBuffer.slice()
+      let entries = netBuffer.snapshot()
       if (msg.filter) {
         const pattern = msg.filter.toLowerCase()
         entries = entries.filter(e => e.url.toLowerCase().includes(pattern))
@@ -167,7 +182,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true
   }
   if (msg.type === "clear_net_log") {
-    netBuffer.length = 0
+    netBuffer.clear()
     capturedHeaders.length = 0
     pageCommBuffer.length = 0
     sendResponse({ success: true })
