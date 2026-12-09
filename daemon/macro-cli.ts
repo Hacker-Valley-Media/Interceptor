@@ -6,7 +6,7 @@ import { dirname, join } from "node:path"
 import { SESSION_ID_ENV_KEYS } from "../cli/parse"
 
 /** Where the macOS installer puts the CLI. The daemon sits in the support folder, the CLI does not. */
-export const MACOS_PKG_CLI_PATHS = ["/usr/local/bin/interceptor", "/Library/Application Support/Interceptor/interceptor"]
+export const MACOS_PKG_CLI_PATHS = ["/usr/local/bin/interceptor"]
 
 export type CliLookup = {
   env?: Record<string, string | undefined>

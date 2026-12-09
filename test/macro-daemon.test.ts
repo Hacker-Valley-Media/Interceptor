@@ -182,6 +182,16 @@ describe("runs", () => {
     expect(forwarded.every(f => f.tabId === undefined)).toBe(true)
   }, 60_000)
 
+  test("a run the extension starts with --url or Run here carries the recorded-page warning on its reply and status row", async () => {
+    writeMacro("warned-ext", ['interceptor tab new "https://a.example.test/one"', 'interceptor navigate "https://a.example.test/one/post/1"'])
+    const url = await request("run", { name: "warned-ext", url: "https://a.example.test/two" })
+    expect(url.success).toBe(true)
+    expect(url.data.warnings).toEqual([expect.stringContaining("line 5 (navigate https://a.example.test/one/post/1)")])
+    expect((await request("status", { runId: url.data.runId })).data.warnings).toEqual(url.data.warnings)
+    const plain = await request("run", { name: "warned-ext" })
+    expect(plain.data.warnings).toBeUndefined()
+  }, 60_000)
+
   test("--url warns on stderr, by line, about steps that still load a recorded page", () => {
     writeMacro("warns", ['interceptor tab new "https://a.example.test/one"', "interceptor wait-stable", 'interceptor navigate "https://a.example.test/one/post/1"'])
     const r = cli("macro", "run", "warns", "--url", "https://a.example.test/two")

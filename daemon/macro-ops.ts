@@ -7,7 +7,7 @@
  * gets the second set only: it can start and steer runs but never write
  * another process's progress.
  */
-import { countSteps, deleteMacro, listMacros, macroNameError, readMacro, renameMacro } from "../shared/macros"
+import { countSteps, deleteMacro, listMacros, macroNameError, readMacro, recordedPageLoads, recordedPageWarning, renameMacro } from "../shared/macros"
 import { MacroRuns, type MacroRun } from "./macro-runs"
 
 export const EXTENSION_MACRO_OPS = ["list", "save", "rename", "delete", "run", "control", "status"] as const
@@ -55,7 +55,9 @@ function startRun(args: Args, deps: MacroDeps): MacroRun {
   // tab group exist only on this one spawned run; nothing is stored for later.
   if (hasTab) argv.push("--tab", String(args.tabId), "--any-tab")
 
-  const run = deps.runs.register({ macro: name!, total: countSteps(text), source: "extension" })
+  // --url and Run here leave later page loads on the recorded page; the person starting the run is told.
+  const warnings = url || hasTab ? recordedPageLoads(text).map(recordedPageWarning) : []
+  const run = deps.runs.register({ macro: name!, total: countSteps(text), source: "extension", warnings })
   const child = deps.spawnCli(argv, { [MACRO_RUN_ID_ENV]: run.runId })
   void child.exited.then(({ code, stderr }) => {
     const row = deps.runs.get(run.runId)

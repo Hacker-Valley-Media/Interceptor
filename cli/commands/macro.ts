@@ -9,7 +9,7 @@
  * between steps: the step in flight always finishes.
  */
 import {
-  assertMacroName, countSteps, deleteMacro, formatMacro, listMacros, macrosDir, readMacro, renameMacro, writeMacro,
+  assertMacroName, countSteps, deleteMacro, formatMacro, listMacros, macrosDir, readMacro, recordedPageLoads, recordedPageWarning, renameMacro, writeMacro,
 } from "../../shared/macros"
 import { sendCommand } from "../transport"
 import { buildPlan, listSessions } from "./monitor"
@@ -83,15 +83,6 @@ export function applyStart(steps: Step[], opts: { url?: string; here?: boolean }
   return steps
 }
 
-/**
- * Steps after the opening that load a recorded page: a click that loaded a new
- * page is recorded as `navigate "<url>"`, which replays to the recorded page,
- * not the one --url or --here chose. Warned about, not rewritten.
- */
-export function recordedPageSteps(steps: Step[], skipFirst: boolean): Step[] {
-  return steps.slice(skipFirst ? 1 : 0).filter(s => s.argv[0] === "navigate" || (s.argv[0] === "tab" && s.argv[1] === "new"))
-}
-
 type Reply = { success: boolean; data?: unknown; error?: string }
 
 async function daemon(op: string, args: Record<string, unknown> = {}): Promise<Reply> {
@@ -125,9 +116,7 @@ async function runMacro(filtered: string[], rawArgs: string[], jsonMode: boolean
   const steps = applyStart(parsed, { url: p.url, here: p.flags.has("--here") })
   if (!steps.length) throw new Error(`macro '${name}' has nothing to run`)
   if (p.url !== undefined || p.flags.has("--here")) {
-    for (const s of recordedPageSteps(steps, p.url !== undefined)) {
-      console.error(`warning: line ${s.line} (${s.argv.slice(0, 3).join(" ")}) loads a page from the recording, so the run leaves the page you chose here and acts on the recorded one`)
-    }
+    for (const l of recordedPageLoads(text)) console.error(`warning: ${recordedPageWarning(l)}`)
   }
   const keepGoing = p.flags.has("--keep-going")
   const prefix = globalFlags(rawArgs)

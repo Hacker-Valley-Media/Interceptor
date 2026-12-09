@@ -22,11 +22,14 @@ export type MacroRun = {
   failedLine?: number
   error?: string
   source: "cli" | "extension"
+  /** Later steps that still load a recorded page under --url or Run here; shown to the person who started the run. */
+  warnings?: string[]
 }
 
 const ACTIVE: ReadonlySet<MacroRunState> = new Set(["running", "paused", "stopping"])
 const KEEP_FINISHED = 20
-// The run process polls every few seconds; silence this long means it died.
+// The run process polls every few seconds. Silence this long shows the run as lost, but it may only
+// have been asleep, so it keeps its stored state and can still be paused or stopped.
 export const MACRO_RUN_STALE_MS = 30_000
 
 export const isActiveRunState = (s: MacroRunState): boolean => ACTIVE.has(s)
@@ -35,11 +38,11 @@ export class MacroRuns {
   private runs = new Map<string, MacroRun>()
   constructor(private now: () => number = Date.now, private newId: () => string = () => crypto.randomUUID().slice(0, 8)) {}
 
-  register(input: { macro: string; total: number; source: MacroRun["source"]; runId?: string }): MacroRun {
+  register(input: { macro: string; total: number; source: MacroRun["source"]; runId?: string; warnings?: string[] }): MacroRun {
     const runId = input.runId ?? this.newId()
     if (this.runs.has(runId)) throw new Error(`run ${runId} is already registered`)
     const t = this.now()
-    const run: MacroRun = { runId, macro: input.macro, step: 0, total: input.total, state: "running", startedAt: t, updatedAt: t, source: input.source }
+    const run: MacroRun = { runId, macro: input.macro, step: 0, total: input.total, state: "running", startedAt: t, updatedAt: t, source: input.source, ...(input.warnings?.length ? { warnings: input.warnings } : {}) }
     this.runs.set(runId, run)
     this.trim()
     return { ...run }

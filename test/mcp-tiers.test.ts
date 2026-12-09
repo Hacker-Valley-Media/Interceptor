@@ -14,11 +14,13 @@ describe("classify — tier by (surface, verb, sub-verb)", () => {
       expect(classify(surface, "monitor", ["--file", "x", "task", "checkpoint", "task-id"]).tier).toBe("mutate")
     }
   })
-  test("macro run plays ungated child steps (exec); macro rm deletes a file (destructive)", () => {
+  test("macro run plays ungated child steps (exec); macro rm and macro save --force lose a file (destructive)", () => {
     for (const surface of ["browser", "local"] as const) {
       expect(classify(surface, "macro", ["run", "sort-newest"]).tier).toBe("exec")
       expect(classify(surface, "macro", ["--url", "https://a.test/", "run", "x"]).tier).toBe("exec")
       expect(classify(surface, "macro", ["rm", "sort-newest"]).tier).toBe("destructive")
+      expect(classify(surface, "macro", ["save", "x", "--force"]).tier).toBe("destructive")
+      expect(classify(surface, "macro", ["save", "x"]).tier).toBe("mutate")
       expect(classify(surface, "macro", ["pause"]).tier).toBe("mutate")
     }
     expect(gate(classify("browser", "macro", ["run", "x"]), parseAllow(undefined), true).allowed).toBe(false)

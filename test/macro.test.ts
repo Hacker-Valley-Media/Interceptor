@@ -12,7 +12,8 @@ const MACROS = join(TEMP, "macros")
 const ENV = { ...process.env, INTERCEPTOR_TEMP: TEMP, INTERCEPTOR_MONITOR_SESSIONS_DIR: join(TEMP, "sessions"), INTERCEPTOR_MACROS_DIR: MACROS }
 
 const { parseScript } = await import("../cli/commands/run")
-const { applyStart, recordedPageSteps } = await import("../cli/commands/macro")
+const { applyStart } = await import("../cli/commands/macro")
+const { recordedPageLoads } = await import("../shared/macros")
 const { macroNameError, listMacros, parseMacroHeader } = await import("../shared/macros")
 const { escapeArg } = await import("../cli/commands/monitor")
 
@@ -134,12 +135,12 @@ describe("--url and --here on a plan built from a recorded session", () => {
   })
 
   test("page loads after the opening are named so --url / --here can warn about them", () => {
-    const steps = parseScript([
-      'interceptor tab new "https://groups.example.test/g/knitting"', "interceptor wait-stable",
+    const text = [
+      '# Macro: knit', 'interceptor tab new "https://groups.example.test/g/knitting"', "interceptor wait-stable",
       'interceptor click "link:Post"', 'interceptor navigate "https://groups.example.test/g/knitting/post/1"', "interceptor wait-stable",
-    ].join("\n"))
-    expect(recordedPageSteps(applyStart(steps, { url: "https://groups.example.test/g/crochet" }), true).map(s => [s.line, s.argv[0]])).toEqual([[4, "navigate"]])
-    expect(recordedPageSteps(applyStart(steps, { here: true }), false).map(s => s.line)).toEqual([4])
+    ].join("\n")
+    expect(recordedPageLoads(text)).toEqual([{ line: 5, command: "navigate https://groups.example.test/g/knitting/post/1" }])
+    expect(recordedPageLoads("interceptor navigate https://a.test/\ninterceptor click x")).toEqual([{ line: 1, command: "navigate https://a.test/" }])
   })
 
   test("--url refuses non-http URLs and a macro with no opening tab", () => {

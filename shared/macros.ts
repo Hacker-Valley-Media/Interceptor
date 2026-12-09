@@ -69,6 +69,32 @@ export function countSteps(text: string): number {
   return text.split(/\r?\n/).filter(l => l.trim() && !l.trim().startsWith("#")).length
 }
 
+/**
+ * Lines after the opening `tab new` that load a page (`navigate`, `tab new`). A
+ * click that loaded a new page is recorded as `navigate "<url>"`, so under --url
+ * or --here such a line still goes to the recorded page. Read from the plan's
+ * text so the CLI and the daemon (for runs the extension starts) agree.
+ */
+export function recordedPageLoads(text: string): Array<{ line: number; command: string }> {
+  const out: Array<{ line: number; command: string }> = []
+  let first = true
+  text.split(/\r?\n/).forEach((raw, i) => {
+    const t = raw.trim()
+    if (!t || t.startsWith("#")) return
+    const words = t.split(/\s+/).map(w => w.replace(/^["']|["']$/g, ""))
+    if (words[0] === "interceptor") words.shift()
+    const opening = first
+    first = false
+    const loads = words[0] === "navigate" || (words[0] === "tab" && words[1] === "new")
+    if (loads && !(opening && words[0] === "tab")) out.push({ line: i + 1, command: words.slice(0, 3).join(" ") })
+  })
+  return out
+}
+
+/** The stderr warning for one such line, shared by the CLI and the extension's run reply. */
+export const recordedPageWarning = (l: { line: number; command: string }): string =>
+  `line ${l.line} (${l.command}) loads a page from the recording, so the run leaves the page you chose here and acts on the recorded one`
+
 function siteOf(url: string | undefined): string | undefined {
   if (!url) return undefined
   try { return new URL(url).host || url } catch { return url }
