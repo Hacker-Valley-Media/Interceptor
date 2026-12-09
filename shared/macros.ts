@@ -102,6 +102,20 @@ export function recordedPageLoads(text: string): Array<{ line: number; command: 
     .map(s => ({ line: s.line, command: s.words.slice(0, 3).join(" ") }))
 }
 
+const REF_ACTIONS = new Set(["click", "dblclick", "rightclick", "type"])
+
+/**
+ * Why a macro cannot run: a step that acts on a recorded element ref (`click "e3"`,
+ * written for an element with no accessible name). Refs are numbered in the order
+ * the recorder used them, but a replay's `read` numbers them in page order, so
+ * the ref could act on a different element. Undefined when the macro is safe.
+ */
+export function recordedRefError(name: string, text: string): string | undefined {
+  const hit = planSteps(text).find(s => REF_ACTIONS.has(s.words[0]) && /^e\d+$/.test(s.words[1] ?? ""))
+  if (!hit) return undefined
+  return `macro '${name}' line ${hit.line} (${hit.words.slice(0, 2).join(" ")}) acts on a recorded element ref, which can match a different element on replay; replace it with a role:name target (see: interceptor macro show ${name})`
+}
+
 /** The stderr warning for one such line, shared by the CLI and the extension's run reply. */
 export const recordedPageWarning = (l: { line: number; command: string }): string =>
   `line ${l.line} (${l.command}) loads a page from the recording, so the run leaves the page you chose here and acts on the recorded one`

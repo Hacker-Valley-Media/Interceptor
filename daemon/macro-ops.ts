@@ -7,7 +7,7 @@
  * gets the second set only: it can start and steer runs but never write
  * another process's progress.
  */
-import { countRunSteps, deleteMacro, listMacros, macroNameError, readMacro, recordedPageLoads, recordedPageWarning, renameMacro } from "../shared/macros"
+import { countRunSteps, deleteMacro, listMacros, macroNameError, readMacro, recordedPageLoads, recordedPageWarning, recordedRefError, renameMacro } from "../shared/macros"
 import { MacroRuns, type MacroRun } from "./macro-runs"
 
 export const EXTENSION_MACRO_OPS = ["list", "save", "rename", "delete", "run", "control", "status"] as const
@@ -36,6 +36,8 @@ function startRun(args: Args, deps: MacroDeps): MacroRun {
   const nameErr = macroNameError(name)
   if (nameErr) throw new Error(nameErr)
   const text = readMacro(name!)
+  const refError = recordedRefError(name!, text)
+  if (refError) throw new Error(refError)
   const argv = ["macro", "run", name!]
   const url = str(args.url)
   if (url) {

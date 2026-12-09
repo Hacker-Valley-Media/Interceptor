@@ -13,7 +13,7 @@ const ENV = { ...process.env, INTERCEPTOR_TEMP: TEMP, INTERCEPTOR_MONITOR_SESSIO
 
 const { parseScript } = await import("../cli/commands/run")
 const { applyStart, failureReason } = await import("../cli/commands/macro")
-const { recordedPageLoads } = await import("../shared/macros")
+const { recordedPageLoads, recordedRefError } = await import("../shared/macros")
 const { macroNameError, listMacros, parseMacroHeader } = await import("../shared/macros")
 const { escapeArg } = await import("../cli/commands/monitor")
 
@@ -147,6 +147,14 @@ describe("--url and --here on a plan built from a recorded session", () => {
     expect(failureReason('{\n  "success": false,\n  "error": "no matching element found (score < 30)"\n}\n', "")).toBe("no matching element found (score < 30)")
     expect(failureReason('{\n  "success": false,\n  "data": { "status": "failed", "checks": [] }\n}\n', "")).toBe("failed")
     expect(failureReason("", "error: no tab\n")).toBe("error: no tab")
+  })
+
+  test("a step on a recorded element ref is refused with its line named; role:name targets are fine", () => {
+    const text = ["# Macro: ref-flow", 'interceptor tab new "https://a.example.test/"', "interceptor read", 'interceptor click "button:Press"', "# ref e3 (no accessible name) — falling back to ref id, may be stale", 'interceptor click "e3"'].join("\n")
+    expect(recordedRefError("ref-flow", text)).toContain("line 6 (click e3)")
+    expect(recordedRefError("ref-flow", text)).toContain("role:name")
+    expect(recordedRefError("ok", text.split("\n").slice(0, 4).join("\n"))).toBeUndefined()
+    expect(recordedRefError("typed", 'interceptor type "e12" "hello"')).toContain("line 1 (type e12)")
   })
 
   test("--url refuses non-http URLs and a macro with no opening tab", () => {

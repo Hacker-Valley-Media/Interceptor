@@ -42,4 +42,12 @@ describe("run request", () => {
     const plain = await handleMacroOp("run", { name: "flow" }, d, EXTENSION_MACRO_OPS)
     expect(plain).toMatchObject({ success: true, data: { total: 4 } })
   }))
+
+  test("a macro with a recorded-ref step is refused with its line named, and no run is registered", () => withMacro(['interceptor tab new "https://a.example.test/"', 'interceptor click "e3"'], async () => {
+    const d = deps(true)
+    const reply = await handleMacroOp("run", { name: "flow" }, d, EXTENSION_MACRO_OPS)
+    expect(reply).toMatchObject({ success: false, error: expect.stringContaining("line 4 (click e3)") })
+    expect(d.runs.list()).toEqual([])
+    expect(d.spawned).toEqual([])
+  }))
 })

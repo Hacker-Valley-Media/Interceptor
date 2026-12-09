@@ -196,6 +196,14 @@ describe("runs", () => {
     expect(plain.data.warnings).toBeUndefined()
   }, 60_000)
 
+  test("macro run refuses a macro with a recorded-ref step before running anything", () => {
+    writeMacro("ref-flow", ['interceptor tab new "https://a.example.test/"', 'interceptor click "e3"'])
+    const r = cli("macro", "run", "ref-flow")
+    expect(r.code).not.toBe(0)
+    expect(r.stderr + r.stdout).toContain("line 5 (click e3)")
+    expect(r.stdout).not.toContain("[1/")
+  }, 60_000)
+
   test("--url warns on stderr, by line, about steps that still load a recorded page", () => {
     writeMacro("warns", ['interceptor tab new "https://a.example.test/one"', "interceptor wait-stable", 'interceptor navigate "https://a.example.test/one/post/1"'])
     const r = cli("macro", "run", "warns", "--url", "https://a.example.test/two")

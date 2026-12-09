@@ -75,6 +75,7 @@ interceptor macro run sort-newest --here           # skip the opening tab; act o
 - `macro run` plays the file through the same engine as `interceptor run`: a failed step stops the run and names its line (`--keep-going` continues). `--context`, `--group` and `--tab` apply as for any command.
 - `macro pause|resume|stop [<runId>]` take effect between steps; the step in flight finishes. `macro status` lists runs; a run is registered with the daemon, so any client of the daemon steers the same one.
 - A click that loaded a new page is recorded as `navigate "<recorded URL>"`, which replays to the recorded page, not the one `--url` or `--here` chose. `macro run` with either flag prints a warning naming each such line on stderr, and a run started from the extension carries the same warnings on its reply and status row; edit those lines (`macro show`) or leave link-driven flows to an agent.
+- A step on an element with no accessible name is recorded as a ref (`click "e3"`), which can match a different element on replay. `macro run` refuses such a macro and names the line; edit it (`macro show`) to a `role:name` target first.
 - Replay skips scrolling, focus and hover, and a step that clicks a page-specific title will not carry over to other pages. Read the page after the macro for anything it does not capture; loop over many pages by running the macro with `--url` for each.
 - Review a plan before trusting it: typed text is saved as plain text, and password fields become `TODO` lines you must fill in.
 

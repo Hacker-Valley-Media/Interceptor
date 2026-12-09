@@ -9,7 +9,7 @@
  * between steps: the step in flight always finishes.
  */
 import {
-  assertMacroName, countSteps, deleteMacro, formatMacro, listMacros, macrosDir, readMacro, recordedPageLoads, recordedPageWarning, renameMacro, writeMacro,
+  assertMacroName, countSteps, deleteMacro, formatMacro, listMacros, macrosDir, readMacro, recordedPageLoads, recordedPageWarning, recordedRefError, renameMacro, writeMacro,
 } from "../../shared/macros"
 import { sendCommand } from "../transport"
 import { buildPlan, listSessions } from "./monitor"
@@ -127,6 +127,8 @@ async function runMacro(filtered: string[], rawArgs: string[], jsonMode: boolean
   const name = assertMacroName(p.positional[0])
   if (p.url !== undefined && p.flags.has("--here")) throw new Error("pass --url or --here, not both")
   const text = readMacro(name)
+  const refError = recordedRefError(name, text)
+  if (refError) throw new Error(refError)
   const parsed = parseScript(text)
   for (const s of parsed) {
     if (["macro", "run"].includes(commandWord(s.argv) ?? "")) throw new Error(`macro '${name}' line ${s.line}: a macro cannot run another macro or script`)
