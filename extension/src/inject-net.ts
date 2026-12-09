@@ -1,5 +1,6 @@
 import { CH } from "./page-channel"
 import { claimRealm, emit, natives, on, ownString, replaceMethod, restack, stackSite, wrapApply, wrapConstruct } from "./inject-native"
+import { SSE_STREAM_CAP_BYTES, capText, isBinaryContentType, readCappedText } from "./net-capture-budget"
 
 // Page-world network capture, in every frame: the tab's own and frames from
 // other sites (an embedded widget, an ad, a payment frame),
@@ -104,6 +105,7 @@ if (claimRealm(CH.netHello)) {
   // apps that set "json" (LinkedIn's voyager-web company pages) or a binary type used
   // to lose the whole entry silently. Binary bodies are decoded only when textual.
   function xhrBodyText(xhr: XMLHttpRequest): string | Promise<string> {
+    if (isBinaryContentType(xhr.getResponseHeader("content-type") || "")) return ""
     // Text types, and answers served by an override (those define responseText on the instance).
     try { return xhr.responseText } catch {}
     const type = xhr.responseType
@@ -351,7 +353,6 @@ if (claimRealm(CH.netHello)) {
           const chunks: string[] = []
           let chunkSeq = 0
           const streamStart = Date.now()
-          const MAX_ACCUMULATE = 10 * 1024 * 1024
           let totalBytes = 0
           let truncated = false
 
@@ -382,7 +383,7 @@ if (claimRealm(CH.netHello)) {
                     const text = decoder.decode(value, { stream: true })
                     totalBytes += value.byteLength
                     if (!truncated) {
-                      if (totalBytes <= MAX_ACCUMULATE) {
+                      if (totalBytes <= SSE_STREAM_CAP_BYTES) {
                         chunks.push(text)
                       } else {
                         truncated = true
@@ -416,8 +417,10 @@ if (claimRealm(CH.netHello)) {
       }
 
       try {
-        const clone = response.clone()
-        clone.text().then((body) => {
+        const captured = isBinaryContentType(contentType) || response.bodyUsed
+          ? Promise.resolve({ body: "", truncated: response.body !== null })
+          : readCappedText(response.clone().body)
+        captured.then(({ body, truncated }) => {
           emit(document, CH.net, {
             url,
             method,
@@ -425,7 +428,7 @@ if (claimRealm(CH.netHello)) {
             body,
             type: "fetch",
             timestamp: Date.now(),
-            truncated: false,
+            truncated,
             contentType,
             requestHeaders: reqHeaders || {},
             responseHeaders,
@@ -543,7 +546,8 @@ if (claimRealm(CH.netHello)) {
           }
         }
       } catch {}
-      return (body) => {
+      return (text) => {
+        const { body, truncated } = capText(text)
         emit(document, CH.net, {
           url: xhrUrl,
           method: xhrMethod,
@@ -551,7 +555,7 @@ if (claimRealm(CH.netHello)) {
           body,
           type: "xhr",
           timestamp: Date.now(),
-          truncated: false,
+          truncated,
           contentType,
           requestHeaders: xhrHeaders,
           responseHeaders,
