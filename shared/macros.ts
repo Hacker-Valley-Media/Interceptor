@@ -69,12 +69,7 @@ export function countSteps(text: string): number {
   return text.split(/\r?\n/).filter(l => l.trim() && !l.trim().startsWith("#")).length
 }
 
-/**
- * Lines after the opening `tab new` that load a page (`navigate`, `tab new`). A
- * click that loaded a new page is recorded as `navigate "<url>"`, so under --url
- * or --here such a line still goes to the recorded page. Read from the plan's
- * text so the CLI and the daemon (for runs the extension starts) agree.
- */
+/** Every runnable line with its 1-based line number in the file and its words, quotes trimmed. */
 function planSteps(text: string): Array<{ line: number; words: string[] }> {
   const out: Array<{ line: number; words: string[] }> = []
   text.split(/\r?\n/).forEach((raw, i) => {
@@ -95,6 +90,12 @@ export function countRunSteps(text: string, here: boolean): number {
   return here && steps[0] && opensTab(steps[0].words) ? steps.length - 1 : steps.length
 }
 
+/**
+ * Lines after the opening `tab new` that load a page (`navigate`, `tab new`). A
+ * click that loaded a new page is recorded as `navigate "<url>"`, so under --url
+ * or --here such a line still goes to the recorded page. Read from the plan's
+ * text so the CLI and the daemon (for runs the extension starts) agree.
+ */
 export function recordedPageLoads(text: string): Array<{ line: number; command: string }> {
   return planSteps(text)
     .filter((s, i) => (s.words[0] === "navigate" || opensTab(s.words)) && !(i === 0 && opensTab(s.words)))
