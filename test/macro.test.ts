@@ -153,6 +153,7 @@ describe("--url and --here on a plan built from a recorded session", () => {
     const text = ["# Macro: ref-flow", 'interceptor tab new "https://a.example.test/"', "interceptor read", 'interceptor click "button:Press"', "# ref e3 (no accessible name) — falling back to ref id, may be stale", 'interceptor click "e3"'].join("\n")
     expect(recordedRefError("ref-flow", text)).toContain("line 6 (click e3)")
     expect(recordedRefError("ref-flow", text)).toContain("role:name")
+    expect(recordedRefError("ref-flow", text)).toContain("`interceptor read` line before it")
     expect(recordedRefError("ok", text.split("\n").slice(0, 4).join("\n"))).toBeUndefined()
     expect(recordedRefError("typed", 'interceptor type "e12" "hello"')).toContain("line 1 (type e12)")
   })
