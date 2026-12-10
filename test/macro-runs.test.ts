@@ -91,4 +91,11 @@ describe("MacroRuns", () => {
     }
     expect(runs.poll("run1").wanted).toBe("run")
   })
+
+  test("polling a run that already finished answers stop, so no further step starts", () => {
+    const { runs } = registry()
+    const r = runs.register({ macro: "m", total: 3, source: "cli" })
+    runs.finish(r.runId, "stopped")
+    expect(runs.poll(r.runId).wanted).toBe("stop")
+  })
 })

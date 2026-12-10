@@ -57,11 +57,14 @@ export class MacroRuns {
     return { ...run }
   }
 
-  /** What the run process should do next; also counts as its heartbeat. */
+  /**
+   * What the run process should do next; also counts as its heartbeat. Only a running run is told to go on:
+   * a finished row (the CLI reported its end while a step was still in flight) answers stop.
+   */
   poll(runId: string): { wanted: "run" | "pause" | "stop"; run: MacroRun } {
     const run = this.require(runId)
-    run.updatedAt = this.now()
-    const wanted = run.state === "paused" ? "pause" : run.state === "stopping" ? "stop" : "run"
+    if (isActiveRunState(run.state)) run.updatedAt = this.now()
+    const wanted = run.state === "running" ? "run" : run.state === "paused" ? "pause" : "stop"
     return { wanted, run: { ...run } }
   }
 
