@@ -17,6 +17,9 @@ import { commandWord, executeSteps, globalFlags, parseScript, type Step } from "
 
 const FLAGS_WITH_VALUE = new Set(["--url"])
 const BOOL_FLAGS = new Set(["--force", "--here", "--keep-going", "--full"])
+// Global flags the CLI front door leaves in the filtered args (see cli/normalize.ts); the macro command has no
+// normalizer entry, so it skips them here instead of calling them unknown. --frame carries a value.
+const GLOBAL_BOOL_FLAGS = new Set(["--json", "--ws", "--no-ws", "--any-tab", "--shared-group", "--changes", "--all-surfaces", "--help", "-h", "--no-skills-hint", "--no-research-hint"])
 
 /** Positional words after `macro <sub>`, and the macro flags; global flags are already stripped from `filtered`. */
 function parseArgs(filtered: string[]): { sub: string; positional: string[]; url?: string; flags: Set<string> } {
@@ -30,6 +33,8 @@ function parseArgs(filtered: string[]): { sub: string; positional: string[]; url
       if (v === undefined || v.startsWith("--")) throw new Error(`${a} needs a value`)
       url = v
     } else if (BOOL_FLAGS.has(a)) flags.add(a)
+    else if (GLOBAL_BOOL_FLAGS.has(a)) continue
+    else if (a === "--frame") i++
     else if (a.startsWith("--")) throw new Error(`unknown flag ${a} (see: interceptor help macro)`)
     else positional.push(a)
   }

@@ -22,6 +22,8 @@ describe("classify — tier by (surface, verb, sub-verb)", () => {
       expect(classify(surface, "macro", ["save", "x", "--force"]).tier).toBe("destructive")
       expect(classify(surface, "macro", ["save", "x"]).tier).toBe("mutate")
       expect(classify(surface, "macro", ["pause"]).tier).toBe("mutate")
+      expect(classify(surface, "macro", ["save", "run", "sid1"]).tier).toBe("mutate")
+      expect(classify(surface, "macro", ["show", "rm"]).tier).toBe("mutate")
     }
     expect(gate(classify("browser", "macro", ["run", "x"]), parseAllow(undefined), true).allowed).toBe(false)
   })

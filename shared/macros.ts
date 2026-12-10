@@ -111,7 +111,7 @@ const REF_ACTIONS = new Set(["click", "dblclick", "rightclick", "type"])
  * the ref could act on a different element. Undefined when the macro is safe.
  */
 export function recordedRefError(name: string, text: string): string | undefined {
-  const hit = planSteps(text).find(s => REF_ACTIONS.has(s.words[0]) && /^e\d+$/.test(s.words[1] ?? ""))
+  const hit = planSteps(text).find(s => REF_ACTIONS.has(s.words[0]) && /^\[?e\d+(?:_\d+)?(?:\]|\||$)/.test(s.words[1] ?? ""))
   if (!hit) return undefined
   return `macro '${name}' line ${hit.line} (${hit.words.slice(0, 2).join(" ")}) acts on a recorded element ref, which can match a different element on replay; replace it with a role:name target and put an \`interceptor read\` line before it, since a role:name target only matches elements a read registered (see: interceptor macro show ${name})`
 }

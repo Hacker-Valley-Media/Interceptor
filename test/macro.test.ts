@@ -97,6 +97,8 @@ describe("save, list, show, rename, rm", () => {
     expect(out.code).toBe(0)
     expect(out.stdout).toMatch(/sort-newest\s+groups\.example\.test\s+8\s+\d{4}-\d{2}-\d{2}T/)
     expect(cli("macro", "show", "sort-newest").stdout).toContain("# Macro: sort-newest")
+    expect(cli("macro", "list", "--no-skills-hint").code).toBe(0)
+    expect(cli("macro", "list", "--bogus").stderr).toContain("unknown flag --bogus")
   })
 
   test("rename keeps the plan and updates the header; rm removes it; unknown names fail", () => {
@@ -155,6 +157,8 @@ describe("--url and --here on a plan built from a recorded session", () => {
     expect(recordedRefError("ref-flow", text)).toContain("role:name")
     expect(recordedRefError("ref-flow", text)).toContain("`interceptor read` line before it")
     expect(recordedRefError("ok", text.split("\n").slice(0, 4).join("\n"))).toBeUndefined()
+    expect(recordedRefError("bracketed", 'interceptor click "[e3]"')).toContain("line 1")
+    expect(recordedRefError("framed", 'interceptor click "e2_7"')).toContain("line 1")
     expect(recordedRefError("typed", 'interceptor type "e12" "hello"')).toContain("line 1 (type e12)")
   })
 

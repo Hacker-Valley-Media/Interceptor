@@ -80,4 +80,15 @@ describe("MacroRuns", () => {
     const { runs } = registry()
     expect(() => runs.poll("nope")).toThrow("no macro run 'nope'")
   })
+
+  test("a silent live run is kept when more than 20 finished runs are registered after it", () => {
+    const { runs, advance } = registry()
+    runs.register({ macro: "slept", total: 3, source: "extension" })
+    advance(MACRO_RUN_STALE_MS + 1)
+    for (let i = 0; i < 22; i++) {
+      const r = runs.register({ macro: "done", total: 1, source: "cli" })
+      runs.finish(r.runId, "done")
+    }
+    expect(runs.poll("run1").wanted).toBe("run")
+  })
 })

@@ -128,7 +128,7 @@ export class MacroRuns {
   }
 
   private trim(): void {
-    const finished = [...this.runs.values()].filter(r => !isActiveRunState(r.state) || this.silent(r)).sort((a, b) => a.updatedAt - b.updatedAt)
+    const finished = [...this.runs.values()].filter(r => !isActiveRunState(r.state)).sort((a, b) => a.updatedAt - b.updatedAt)
     for (const r of finished.slice(0, Math.max(0, finished.length - KEEP_FINISHED))) this.runs.delete(r.runId)
   }
 }
