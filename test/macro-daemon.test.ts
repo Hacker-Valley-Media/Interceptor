@@ -137,6 +137,22 @@ describe("runs", () => {
     expect(status(runId)).toMatchObject({ state: "done", step: 8, total: 8 })
   }, 60_000)
 
+  test("a CLI run killed by SIGTERM is reported stopped, not lost", async () => {
+    writeMacro("killable", Array.from({ length: 8 }, () => "interceptor help macro"))
+    const proc = spawn({ cmd: [process.execPath, "run", "cli/index.ts", "macro", "run", "killable"], env: ENV, stdout: "pipe", stderr: "pipe" })
+    let runId = ""
+    expect(await waitFor(() => {
+      const rows = JSON.parse(cli("macro", "status", "--json").stdout).data as Array<{ runId: string; macro: string }>
+      runId = rows.find(r => r.macro === "killable")?.runId ?? ""
+      return !!runId
+    })).toBe(true)
+    cli("macro", "pause", runId)
+    await waitFor(() => status(runId).state === "paused", 30_000)
+    proc.kill("SIGTERM")
+    await proc.exited
+    expect(status(runId).state).toBe("stopped")
+  }, 60_000)
+
   test("stop ends the run before the next step and the process exits non-zero", async () => {
     writeMacro("stoppable", Array.from({ length: 8 }, () => "interceptor help macro"))
     const proc = spawn({ cmd: [process.execPath, "run", "cli/index.ts", "macro", "run", "stoppable"], env: ENV, stdout: "pipe", stderr: "pipe" })

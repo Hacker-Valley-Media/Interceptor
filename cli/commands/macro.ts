@@ -8,6 +8,7 @@
  * the extension popup pause, resume and stop the same run. Control is read
  * between steps: the step in flight always finishes.
  */
+import { FLAG_INVENTORY } from "../normalize"
 import {
   assertMacroName, countSteps, deleteMacro, formatMacro, listMacros, macrosDir, readMacro, recordedPageLoads, recordedPageWarning, recordedRefError, renameMacro, writeMacro,
 } from "../../shared/macros"
@@ -17,11 +18,12 @@ import { commandWord, executeSteps, globalFlags, parseScript, type Step } from "
 
 const FLAGS_WITH_VALUE = new Set(["--url"])
 const BOOL_FLAGS = new Set(["--force", "--here", "--keep-going", "--full"])
-// Global flags the CLI front door leaves in the filtered args (see cli/normalize.ts); the macro command has no
-// normalizer entry, so it skips them here instead of calling them unknown. --frame carries a value.
-const GLOBAL_BOOL_FLAGS = new Set(["--json", "--ws", "--no-ws", "--any-tab", "--shared-group", "--changes", "--all-surfaces", "--help", "-h", "--no-skills-hint", "--no-research-hint"])
 
-/** Positional words after `macro <sub>`, and the macro flags; global flags are already stripped from `filtered`. */
+/**
+ * Positional words after `macro <sub>`, and the macro flags. buildFilteredArgs strips the global value
+ * flags (--tab, --frame, ...) and some booleans; the macro command has no normalizer entry, so the
+ * global booleans it leaves in `filtered` are skipped here instead of refused as unknown.
+ */
 function parseArgs(filtered: string[]): { sub: string; positional: string[]; url?: string; flags: Set<string> } {
   const positional: string[] = []
   const flags = new Set<string>()
@@ -33,8 +35,7 @@ function parseArgs(filtered: string[]): { sub: string; positional: string[]; url
       if (v === undefined || v.startsWith("--")) throw new Error(`${a} needs a value`)
       url = v
     } else if (BOOL_FLAGS.has(a)) flags.add(a)
-    else if (GLOBAL_BOOL_FLAGS.has(a)) continue
-    else if (a === "--frame") i++
+    else if (FLAG_INVENTORY.globalBoolean.has(a)) continue
     else if (a.startsWith("--")) throw new Error(`unknown flag ${a} (see: interceptor help macro)`)
     else positional.push(a)
   }
@@ -154,6 +155,15 @@ async function runMacro(filtered: string[], rawArgs: string[], jsonMode: boolean
   // Between steps the gate asks the daemon; this timer keeps the run alive while a long step is in flight.
   const beat = setInterval(() => { void daemon("poll", { runId }).catch(() => {}) }, HEARTBEAT_MS)
   const started = Date.now()
+  // A run stopped by Ctrl-C or killed by a timeout would otherwise never report its end and show as lost.
+  const interrupted = (signal: NodeJS.Signals, code: number) => () => {
+    void daemon("finish", { runId, state: "stopped" }).catch(() => {}).finally(() => process.exit(code))
+    process.once(signal, () => process.exit(code))
+  }
+  const onInt = interrupted("SIGINT", 130)
+  const onTerm = interrupted("SIGTERM", 143)
+  process.once("SIGINT", onInt)
+  process.once("SIGTERM", onTerm)
   try {
     const out = await executeSteps(steps, prefix, {
       keepGoing, full: p.flags.has("--full"), jsonMode,
@@ -191,6 +201,8 @@ async function runMacro(filtered: string[], rawArgs: string[], jsonMode: boolean
     throw err
   } finally {
     clearInterval(beat)
+    process.off("SIGINT", onInt)
+    process.off("SIGTERM", onTerm)
   }
 }
 

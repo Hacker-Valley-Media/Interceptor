@@ -160,12 +160,13 @@ function subVerbOf(args: string[]): string {
 
 export type Classification = { tier: Tier; surface: Surface; verb: string; sub: string }
 
+// Subcommands of `interceptor macro`; the tier follows the first one named.
+const MACRO_SUBCOMMANDS = new Set(["save", "list", "show", "run", "pause", "resume", "stop", "status", "rename", "rm"])
+
 /**
  * Classify a call. `verb` is the top-level verb (for macos/ios this is args[0]
  * of the surface command, e.g. "vm"); `args` are the remaining tokens.
  */
-const MACRO_SUBCOMMANDS = new Set(["save", "list", "show", "run", "pause", "resume", "stop", "status", "rename", "rm"])
-
 export function classify(surface: Surface, verb: string, args: string[]): Classification {
   if (surface === "ios" && verb === "voiceover") {
     return { tier: args.length === 0 || ["status", "speech"].includes(args[0]) ? "read" : "mutate", surface, verb, sub: args[0] ?? "" }
