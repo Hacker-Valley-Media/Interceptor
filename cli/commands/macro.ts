@@ -156,7 +156,10 @@ async function runMacro(filtered: string[], rawArgs: string[], jsonMode: boolean
   const beat = setInterval(() => { void daemon("poll", { runId }).catch(() => {}) }, HEARTBEAT_MS)
   const started = Date.now()
   // A run stopped by Ctrl-C or killed by a timeout would otherwise never report its end and show as lost.
+  // The flag also covers a poll reply already in flight, which would otherwise start one more step.
+  let interruptedBySignal = false
   const interrupted = (signal: NodeJS.Signals, code: number) => () => {
+    interruptedBySignal = true
     void daemon("finish", { runId, state: "stopped" }).catch(() => {}).finally(() => process.exit(code))
     process.once(signal, () => process.exit(code))
   }
@@ -170,7 +173,7 @@ async function runMacro(filtered: string[], rawArgs: string[], jsonMode: boolean
       gate: async () => {
         for (;;) {
           const { wanted } = await must("poll", { runId }) as { wanted: "run" | "pause" | "stop" }
-          if (wanted === "stop") return "stop"
+          if (wanted === "stop" || interruptedBySignal) return "stop"
           if (wanted === "run") return "go"
           await sleep(POLL_MS)
         }
