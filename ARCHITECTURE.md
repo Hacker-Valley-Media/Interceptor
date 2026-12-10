@@ -181,6 +181,7 @@ Caps: 64 KiB per entry, JSON / text / XML / JS content types only, conservative 
 - `mon_attach` with `reason === "child_tab"` → `interceptor tab new "<url>"` + `interceptor wait-stable`
 - `mon_attach` with `reason === "focus_switch"` → `interceptor tab switch <tabId>` + `interceptor wait-stable`
 - `mut` between two actions → inserts `interceptor wait-stable`
+- every role:name `click`, `dblclick`, `rclick`, `input` / `change` → an `interceptor read` line first, because a `role:name` target resolves only against elements a read registered on the page (refs fall back to ids with no read)
 - `nav` with `typ === "hard" | "reload"` → `interceptor navigate "<url>"`
 - masked password `input` → `# TODO` line
 - correlated `fetch` / `xhr` with no persisted body → `# interceptor net log --filter ...` cue line

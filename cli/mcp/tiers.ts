@@ -160,6 +160,9 @@ function subVerbOf(args: string[]): string {
 
 export type Classification = { tier: Tier; surface: Surface; verb: string; sub: string }
 
+// Subcommands of `interceptor macro`; the tier follows the first one named.
+const MACRO_SUBCOMMANDS = new Set(["save", "list", "show", "run", "pause", "resume", "stop", "status", "rename", "rm"])
+
 /**
  * Classify a call. `verb` is the top-level verb (for macos/ios this is args[0]
  * of the surface command, e.g. "vm"); `args` are the remaining tokens.
@@ -221,6 +224,16 @@ export function classify(surface: Surface, verb: string, args: string[]): Classi
   }
 
   if (["macos","local","desktop"].includes(surface) && verb === "share") return mk(sub === "services" ? "read" : "destructive")
+
+  // macro run plays a file of commands in child processes that never pass this
+  // gate (as run does); macro rm deletes a saved file, and macro save --force
+  // replaces one. The subcommand is the first argument that names one, so a
+  // macro called "run" or a flag's value cannot change the tier.
+  if ((surface === "browser" || surface === "local") && verb === "macro") {
+    const subcommand = args.find(a => MACRO_SUBCOMMANDS.has(a))
+    if (subcommand === "run") return mk("exec")
+    if (subcommand === "rm" || (subcommand === "save" && args.includes("--force"))) return mk("destructive")
+  }
 
   // 1. exec (highest) — exact sub, then whole verb.
   if (EXEC[key3]) return mk("exec")

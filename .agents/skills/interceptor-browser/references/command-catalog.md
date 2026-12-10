@@ -310,6 +310,20 @@ EOF
 # one command per line, no interceptor prefix; stops at the first failure (--keep-going to continue, --full for whole outputs)
 ```
 
+
+## Macros
+
+```bash
+interceptor macro save <name> [<sid>] [--force]      # Save a recorded session (newest stopped by default) as a named macro
+interceptor macro list                               # name, start site, step count, saved date
+interceptor macro show <name>                        # Print the saved plan
+interceptor macro run <name> [--url <url> | --here] [--keep-going]   # Replay; --url swaps the opening `tab new`, --here drops it
+interceptor macro pause|resume|stop [<runId>]        # Between steps; the step in flight finishes
+interceptor macro status [<runId>]                   # Runs: id, macro, step n of total, state
+interceptor macro rename <old> <new>
+interceptor macro rm <name>
+# files: ~/.interceptor/macros/<name>.plan (INTERCEPTOR_MACROS_DIR overrides); names a-z 0-9 hyphen, 1-64 chars
+```
 ## Batch + Raw
 
 ```bash

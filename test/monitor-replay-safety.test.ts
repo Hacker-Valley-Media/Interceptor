@@ -30,7 +30,7 @@ test('replay exports preserve literal arguments and keep captured text inside co
       {event:'mon_attach',reason:'child_tab',u:payload},
     ])appendSessionEvent(sid,{sid,...event} as unknown as MonitorEvent)
     appendSessionNetArtifact(sid,{sid,kind:'fetch',cause:4,url:comment,contentType:comment,bodyPreview:comment})
-    const expected=[['tab','new',payload],['wait-stable'],['click','button:'+payload],['type','textbox:'+payload,payload],['keys',payload],['click',reference],['type',reference,payload],['keys','Enter'],['navigate',payload],['wait-stable'],['tab','new',payload],['wait-stable']]
+    const expected=[['tab','new',payload],['wait-stable'],['read'],['click','button:'+payload],['read'],['type','textbox:'+payload,payload],['keys',payload],['click',reference],['type',reference,payload],['keys','Enter'],['navigate',payload],['wait-stable'],['tab','new',payload],['wait-stable']]
     const results=[]
     for(const bodies of [false,true]){
       const plan=buildPlan(sid,false,bodies)

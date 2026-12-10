@@ -58,14 +58,28 @@ interceptor monitor export <sid> --json            # Raw JSONL (for piping into 
 
 ## Replay
 
-For now, replay is human-readable rather than fully automated. Read the `--plan` output as a checklist:
-1. Identify each step's selector and action.
-2. Map to `interceptor` commands (`open`, `act`, `type`, `keys`, `navigate`, `wait`, `wait-stable`).
-3. Re-execute as a sequence. Use `interceptor batch '[{"type":"click",...}, ...]'` to send multi-action sequences in a single round-trip.
+Check for a saved macro first: `interceptor macro list`. A macro is a replay plan kept by name, so a flow the user already demonstrated is one command instead of a rediscovery.
 
-Plan replay across multiple agents:
-- Save the plan to a `.md` file and hand it to another agent.
-- For regression testing, compare current behavior against the captured plan's selectors and values.
+Save a plan you just exported as a macro, then replay it:
+
+```bash
+interceptor macro save sort-newest <sid>           # <sid> optional: defaults to the newest stopped session
+interceptor macro list                             # name, start site, steps, saved date
+interceptor macro show sort-newest                 # the plan text, with header comments
+interceptor macro run sort-newest                  # opens the recorded start URL in your tab group
+interceptor macro run sort-newest --url https://example.com/g/other   # same steps on another page
+interceptor macro run sort-newest --here           # skip the opening tab; act on the current target tab
+```
+
+- A macro is the `--plan` text behind header comments (name, start URL, source session, saved date) in `~/.interceptor/macros/<name>.plan` (`INTERCEPTOR_MACROS_DIR` overrides the folder). Names use a-z, 0-9 and hyphens, 1 to 64 characters. `macro save` will not overwrite a name without `--force`.
+- `macro run` plays the file through the same engine as `interceptor run`: a failed step stops the run and names its line (`--keep-going` continues). `--context`, `--group` and `--tab` apply as for any command.
+- `macro pause|resume|stop [<runId>]` take effect between steps; the step in flight finishes. `macro status` lists runs; a run is registered with the daemon, so any client of the daemon steers the same one.
+- A click that loaded a new page is recorded as `navigate "<recorded URL>"`, which replays to the recorded page, not the one `--url` or `--here` chose. `macro run` with either flag prints a warning naming each such line on stderr, and a run started from the extension carries the same warnings on its reply and status row; edit those lines (`macro show`) or leave link-driven flows to an agent.
+- A step on an element with no accessible name is recorded as a ref (`click "e3"`), which can match a different element on replay. `macro run` refuses such a macro and names the line; edit it (`macro show`) to a `role:name` target first, and put an `interceptor read` line before the edited step, because a `role:name` target only matches elements a read registered on the page.
+- Replay skips scrolling, focus and hover, and a step that clicks a page-specific title will not carry over to other pages. Read the page after the macro for anything it does not capture; loop over many pages by running the macro with `--url` for each.
+- Review a plan before trusting it: typed text is saved as plain text, and password fields become `TODO` lines you must fill in.
+
+A plan can still be read as a checklist and sent with `interceptor batch '[...]'`, or handed to another agent as a file.
 
 ## When NOT to record
 

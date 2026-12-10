@@ -97,7 +97,7 @@ export function deriveSessionGroupLabel(sessionId: string): string | undefined {
 
 export type GroupScope = { label: string | undefined; soft: boolean }
 
-const SESSION_ID_ENV_KEYS = [
+export const SESSION_ID_ENV_KEYS = [
   "INTERCEPTOR_SESSION_ID",
   "MAESTRO_COWORKING_SESSION_ID",
   "CLAUDE_CODE_SESSION_ID",
