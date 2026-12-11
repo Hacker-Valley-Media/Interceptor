@@ -481,10 +481,96 @@ export async function ungroupBeforeClose(tabIds: number[]): Promise<void> {
   }
 }
 
-/** chrome.tabs.remove that deletes, rather than saves, a managed group it empties. */
-export async function removeTabsAndEmptiedGroups(tabIds: number[]): Promise<void> {
+// ── Never take a profile's last window ──────────────────────────────────────
+// When a profile's last window closes, Chrome unloads the profile: its
+// extensions stop, so the context drops from the daemon until a person opens
+// that profile again (`interceptor contexts open <id>`). Seen in a throwaway
+// Chrome: the profile's keep-alive list emptied and the extension's socket
+// closed 6 ms after chrome.tabs.remove took its last tab, with another profile
+// still open and also when it was the last profile in use. On Windows and
+// Linux the last window of the last profile quits the browser. So a close that
+// would leave the profile no tab in a normal window first opens a blank one.
+
+export type ProfileTab = { id: number; windowId: number; normal: boolean; incognito: boolean }
+export type SurvivorPlan = { kind: "none" } | { kind: "tab"; windowId: number } | { kind: "window" }
+
+/** Shown with a close that left a blank tab behind. */
+export const KEPT_WINDOW_NOTE = "these were the profile's last tabs, so a blank tab keeps its window open and the context connected"
+
+/**
+ * What keeps the profile open when the `closing` tabs go. Only a regular
+ * (not incognito) tab in a normal window counts as left: groups and agent tabs
+ * live there, and a popup or app window is no place to work. The blank tab
+ * goes in the window of a closing normal tab, so that window is the one that
+ * stays; with none (only popup tabs close) a new window is opened, unless
+ * another window still holds the profile.
+ */
+export function planProfileSurvivor(tabs: ProfileTab[], closing: ReadonlySet<number>): SurvivorPlan {
+  const going = tabs.filter((t) => closing.has(t.id))
+  if (going.length === 0) return { kind: "none" } // nothing to close exists; tabs.remove reports it
+  const staying = tabs.filter((t) => !closing.has(t.id) && !t.incognito)
+  if (staying.some((t) => t.normal)) return { kind: "none" }
+  const home = going.find((t) => t.normal && !t.incognito)
+  if (home) return { kind: "tab", windowId: home.windowId }
+  return staying.length > 0 ? { kind: "none" } : { kind: "window" }
+}
+
+/** planProfileSurvivor over the profile's live tabs. MV2/Electron (no windows API) owns its one window: never. */
+export async function profileSurvivorPlan(tabIds: number[]): Promise<SurvivorPlan> {
+  if (!chrome.windows || typeof chrome.windows.getAll !== "function") return { kind: "none" }
+  const [all, normal] = await Promise.all([chrome.tabs.query({}), chrome.tabs.query({ windowType: "normal" })])
+  const normalIds = new Set(normal.map((t) => t.id))
+  const tabs = all
+    .filter((t): t is chrome.tabs.Tab & { id: number } => typeof t.id === "number" && typeof t.windowId === "number")
+    .map((t) => ({ id: t.id, windowId: t.windowId, normal: normalIds.has(t.id), incognito: t.incognito === true }))
+  return planProfileSurvivor(tabs, new Set(tabIds))
+}
+
+export type CloseResult = { keptBlankTab?: number }
+
+/** The unqueued close: blank tab first when needed, then ungroup and remove. Callers hold the close queue. */
+export async function removeKeepingProfile(tabIds: number[]): Promise<CloseResult> {
+  const plan = await profileSurvivorPlan(tabIds)
+  let keptBlankTab: number | undefined
+  if (plan.kind !== "none") {
+    try {
+      keptBlankTab = plan.kind === "tab"
+        ? (await chrome.tabs.create({ windowId: plan.windowId, active: false })).id
+        : (await chrome.windows.create({ focused: false }))?.tabs?.[0]?.id
+    } catch (err) {
+      throw new Error(`nothing was closed: these are the profile's last tabs, and the blank tab that keeps its window open could not be opened (${err instanceof Error ? err.message : String(err)})`)
+    }
+  }
   await ungroupBeforeClose(tabIds)
   await chrome.tabs.remove(tabIds)
+  return keptBlankTab === undefined ? {} : { keptBlankTab }
+}
+
+// One close at a time: two agents closing the profile's last two groups at once
+// would each count the other's tabs as the ones that stay. A close that hangs
+// (a wedged chrome.* call) holds the next one for at most CLOSE_QUEUE_WAIT_MS.
+const CLOSE_QUEUE_WAIT_MS = 5_000
+let closeQueue: Promise<unknown> = Promise.resolve()
+
+export function serializeClose<T>(close: () => Promise<T>): Promise<T> {
+  const prior = closeQueue
+  const run = (async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([prior, new Promise((resolve) => { timer = setTimeout(resolve, CLOSE_QUEUE_WAIT_MS) })])
+    clearTimeout(timer)
+    return close()
+  })()
+  closeQueue = run.catch(() => {})
+  return run
+}
+
+/**
+ * chrome.tabs.remove that deletes, rather than saves, a managed group it
+ * empties, and never closes the profile's last window. Every agent close goes
+ * through here (tab close, group close, the idle sweep, the reopen race).
+ */
+export function removeTabsAndEmptiedGroups(tabIds: number[]): Promise<CloseResult> {
+  return serializeClose(() => removeKeepingProfile(tabIds))
 }
 
 export async function isTabInInterceptorGroup(tabId: number): Promise<boolean> {

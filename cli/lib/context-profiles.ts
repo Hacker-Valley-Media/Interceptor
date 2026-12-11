@@ -1,0 +1,506 @@
+/**
+ * cli/lib/context-profiles.ts — `interceptor contexts open [<id>]`: find the
+ * browser profile that holds a context and open it.
+ *
+ * A context lives as long as its profile is open. When a profile's last window
+ * closes, Chrome unloads the profile and the extension stops, so the context
+ * drops from the daemon until the profile is opened again.
+ *
+ * Which profile holds which context is on disk. The extension keeps its id in
+ * chrome.storage.local under "contextId" (extension/src/background/transport.ts),
+ * which Chromium stores as a LevelDB in
+ *   <user data>/<profile dir>/Local Extension Settings/<extension id>/
+ * with the value JSON-encoded. Names come from "Local State" profile.info_cache.
+ * The reader below handles both places a LevelDB keeps a key: the write-ahead
+ * log (*.log) and the sorted tables a flush writes (*.ldb, *.sst; blocks may be
+ * snappy-compressed). The newest value is the one with the highest sequence
+ * number; a deletion there means no id. Checked against databases written by
+ * Chrome for Testing 156 (a table plus a log, a renamed id).
+ */
+
+import { spawn, spawnSync } from "node:child_process"
+import { readdirSync, readFileSync } from "node:fs"
+import { join } from "node:path"
+import { readLockFile } from "../../daemon/lifecycle"
+import { LEGACY_DEVELOPMENT_EXTENSION_ID, STORE_EXTENSION_ID } from "../../shared/extension-identity"
+import { LOCK_PATH } from "../../shared/platform"
+import { REPAIR_BROWSERS, instancePid, userDataDir, winExe, type RepairBrowser } from "./extension-repair"
+
+// ── LevelDB (read-only) ────────────────────────────────────────────────────
+
+function varint(buf: Uint8Array, at: number): [number, number] {
+  let value = 0
+  let shift = 0
+  for (let p = at; p < buf.length && shift < 64; p++) {
+    const b = buf[p]
+    value += (b & 0x7f) * 2 ** shift
+    if (b < 0x80) return [value, p + 1]
+    shift += 7
+  }
+  throw new Error("truncated varint")
+}
+
+const u32 = (buf: Uint8Array, at: number) => (buf[at] | (buf[at + 1] << 8) | (buf[at + 2] << 16)) + buf[at + 3] * 2 ** 24
+/** Sequence numbers are 56 bits; a double holds them exactly below 2^53. */
+const u64 = (buf: Uint8Array, at: number) => u32(buf, at) + u32(buf, at + 4) * 2 ** 32
+
+/** Snappy block format (the raw format, not the framing one). */
+export function snappyUncompress(src: Uint8Array): Uint8Array {
+  const [length, start] = varint(src, 0)
+  const out = new Uint8Array(length)
+  let o = 0
+  let p = start
+  while (p < src.length) {
+    const tag = src[p++]
+    if ((tag & 3) === 0) {
+      let n = tag >>> 2
+      if (n >= 60) {
+        const bytes = n - 59
+        n = 0
+        for (let i = 0; i < bytes; i++) n += src[p + i] * 2 ** (8 * i)
+        p += bytes
+      }
+      n += 1
+      if (p + n > src.length || o + n > length) throw new Error("snappy: literal out of range")
+      out.set(src.subarray(p, p + n), o)
+      o += n
+      p += n
+      continue
+    }
+    let n: number
+    let offset: number
+    if ((tag & 3) === 1) {
+      n = ((tag >>> 2) & 7) + 4
+      offset = ((tag >>> 5) << 8) | src[p++]
+    } else if ((tag & 3) === 2) {
+      n = (tag >>> 2) + 1
+      offset = src[p] | (src[p + 1] << 8)
+      p += 2
+    } else {
+      n = (tag >>> 2) + 1
+      offset = u32(src, p)
+      p += 4
+    }
+    if (offset === 0 || offset > o || o + n > length) throw new Error("snappy: copy out of range")
+    for (let i = 0; i < n; i++, o++) out[o] = out[o - offset]
+  }
+  if (o !== length) throw new Error("snappy: short output")
+  return out
+}
+
+type Entry = { key: string; seq: number; value: Uint8Array | null }
+
+const LOG_BLOCK = 32768
+const latin1 = new TextDecoder("latin1")
+
+/** Write batches from a LevelDB log: 32 KiB blocks of fragmented records. */
+export function logEntries(buf: Uint8Array): Entry[] {
+  const out: Entry[] = []
+  let record: Uint8Array[] = []
+  let p = 0
+  while (p + 7 <= buf.length) {
+    const left = LOG_BLOCK - (p % LOG_BLOCK)
+    if (left < 7) { p += left; continue } // a block's tail too short for a header is padding
+    const length = buf[p + 4] | (buf[p + 5] << 8)
+    const type = buf[p + 6]
+    if (type === 0 || type > 4 || p + 7 + length > buf.length) { p += left; continue } // zero fill or a torn write
+    const fragment = buf.subarray(p + 7, p + 7 + length)
+    p += 7 + length
+    if (type === 1) record = [fragment] // FULL
+    else if (type === 2) { record = [fragment]; continue } // FIRST
+    else if (type === 3) { record.push(fragment); continue } // MIDDLE
+    else record.push(fragment) // LAST
+    const parts = record
+    record = []
+    const batch = parts.length === 1 ? parts[0] : Uint8Array.from(parts.flatMap((part) => [...part]))
+    if (batch.length < 12) continue
+    const seq = u64(batch, 0)
+    const count = u32(batch, 8)
+    let q = 12
+    try {
+      for (let i = 0; i < count; i++) {
+        const tag = batch[q++]
+        let keyLength: number
+        ;[keyLength, q] = varint(batch, q)
+        const key = latin1.decode(batch.subarray(q, q + keyLength))
+        q += keyLength
+        let value: Uint8Array | null = null
+        if (tag === 1) {
+          let valueLength: number
+          ;[valueLength, q] = varint(batch, q)
+          value = batch.subarray(q, q + valueLength)
+          q += valueLength
+        } else if (tag !== 0) break
+        out.push({ key, seq: seq + i, value })
+      }
+    } catch {} // a torn batch keeps what it parsed
+  }
+  return out
+}
+
+function tableBlock(buf: Uint8Array, offset: number, size: number): Uint8Array {
+  const data = buf.subarray(offset, offset + size)
+  const compression = buf[offset + size]
+  if (compression === 0) return data
+  if (compression === 1) return snappyUncompress(data)
+  throw new Error(`table block compression ${compression} is not supported`)
+}
+
+function blockEntries(block: Uint8Array): Array<[Uint8Array, Uint8Array]> {
+  const restarts = u32(block, block.length - 4)
+  const end = block.length - 4 - 4 * restarts
+  const out: Array<[Uint8Array, Uint8Array]> = []
+  let key = new Uint8Array(0)
+  let p = 0
+  while (p < end) {
+    let shared: number, unshared: number, valueLength: number
+    ;[shared, p] = varint(block, p)
+    ;[unshared, p] = varint(block, p)
+    ;[valueLength, p] = varint(block, p)
+    const next = new Uint8Array(shared + unshared)
+    next.set(key.subarray(0, shared))
+    next.set(block.subarray(p, p + unshared), shared)
+    key = next
+    p += unshared
+    out.push([key, block.subarray(p, p + valueLength)])
+    p += valueLength
+  }
+  return out
+}
+
+const TABLE_MAGIC = [0x57, 0xfb, 0x80, 0x8b, 0x24, 0x75, 0x47, 0xdb]
+
+/** Every entry of a LevelDB table: the index block names the data blocks. */
+export function tableEntries(buf: Uint8Array): Entry[] {
+  const footer = buf.length - 48
+  if (footer < 0 || TABLE_MAGIC.some((b, i) => buf[buf.length - 8 + i] !== b)) throw new Error("not a LevelDB table")
+  let p = footer
+  ;[, p] = varint(buf, p) // metaindex offset
+  ;[, p] = varint(buf, p) // metaindex size
+  let indexOffset: number, indexSize: number
+  ;[indexOffset, p] = varint(buf, p)
+  ;[indexSize] = varint(buf, p)
+  const out: Entry[] = []
+  for (const [, handle] of blockEntries(tableBlock(buf, indexOffset, indexSize))) {
+    const [offset, q] = varint(handle, 0)
+    const [size] = varint(handle, q)
+    for (const [internalKey, value] of blockEntries(tableBlock(buf, offset, size))) {
+      if (internalKey.length < 8) continue
+      const trailer = u64(internalKey, internalKey.length - 8)
+      const type = trailer % 256
+      out.push({
+        key: latin1.decode(internalKey.subarray(0, internalKey.length - 8)),
+        seq: Math.floor(trailer / 256),
+        value: type === 1 ? value : null,
+      })
+    }
+  }
+  return out
+}
+
+/**
+ * The newest value of `key` in the LevelDB at `dir`, as text; null when the key
+ * is absent or deleted. Files that cannot be read or parsed are skipped: a
+ * table being written while the browser runs must not hide the log.
+ * Throws only when the folder itself is refused (macOS privacy), so the caller
+ * can say so.
+ */
+export function readLevelDbValue(dir: string, key: string): string | null {
+  let files: string[]
+  try {
+    files = readdirSync(dir)
+  } catch (err) {
+    const code = (err as { code?: string }).code
+    if (code === "EPERM" || code === "EACCES") throw err
+    return null
+  }
+  let best: Entry | null = null
+  for (const name of files) {
+    const isLog = name.endsWith(".log") && name !== "LOG"
+    if (!isLog && !name.endsWith(".ldb") && !name.endsWith(".sst")) continue
+    let entries: Entry[]
+    try {
+      const buf = new Uint8Array(readFileSync(join(dir, name)))
+      entries = isLog ? logEntries(buf) : tableEntries(buf)
+    } catch {
+      continue
+    }
+    for (const e of entries) if (e.key === key && (!best || e.seq > best.seq)) best = e
+  }
+  return best?.value ? new TextDecoder().decode(best.value) : null
+}
+
+// ── profiles ───────────────────────────────────────────────────────────────
+
+export type ContextProfile = {
+  browser: RepairBrowser
+  userData: string
+  profileDir: string
+  profileName: string
+  extensionId: string
+  contextId: string
+}
+
+const EXTENSION_IDS = [STORE_EXTENSION_ID, LEGACY_DEVELOPMENT_EXTENSION_ID]
+
+/**
+ * Every Chromium profile on this computer whose Interceptor storage holds a
+ * context id. Browsers whose data folder is refused go in `blocked`.
+ */
+export function findContextProfiles(only?: string, blocked: RepairBrowser[] = []): ContextProfile[] {
+  const out: ContextProfile[] = []
+  for (const browser of REPAIR_BROWSERS) {
+    if (only && browser.key !== only) continue
+    const userData = userDataDir(browser)
+    if (!userData) continue
+    let cache: Record<string, { name?: string }> = {}
+    try {
+      cache = JSON.parse(readFileSync(join(userData, "Local State"), "utf8"))?.profile?.info_cache ?? {}
+    } catch (err) {
+      const code = (err as { code?: string }).code
+      if (code === "EPERM" || code === "EACCES") blocked.push(browser)
+      continue
+    }
+    try {
+      for (const profileDir of Object.keys(cache)) {
+        for (const extensionId of EXTENSION_IDS) {
+          const raw = readLevelDbValue(join(userData, profileDir, "Local Extension Settings", extensionId), "contextId")
+          let contextId: unknown
+          try { contextId = raw === null ? null : JSON.parse(raw) } catch { continue }
+          if (typeof contextId !== "string" || contextId.length === 0) continue
+          out.push({ browser, userData, profileDir, profileName: cache[profileDir]?.name || profileDir, extensionId, contextId })
+        }
+      }
+    } catch {
+      blocked.push(browser)
+    }
+  }
+  return out
+}
+
+/** Pick the profile for `contextId`: one match, or an error that names the choices. */
+export function pickContextProfile(contextId: string, profiles: ContextProfile[], blocked: RepairBrowser[] = []): { profile: ContextProfile } | { error: string } {
+  const matches = profiles.filter((p) => p.contextId === contextId)
+  const where = (p: ContextProfile) => `${p.browser.label} profile "${p.profileName}" (${p.browser.key}, ${p.profileDir})`
+  const unread = blocked.length ? `; could not read ${blocked.map((b) => b.label).join(", ")} (macOS privacy: give this terminal Full Disk Access)` : ""
+  // One profile can hold both the store copy and the old development copy with the same id.
+  const distinct = [...new Map(matches.map((p) => [`${p.browser.key}\0${p.profileDir}`, p])).values()]
+  if (distinct.length === 1) return { profile: distinct[0] }
+  if (distinct.length > 1) {
+    return { error: `context '${contextId}' is in more than one profile: ${distinct.map(where).join("; ")}. Pass --browser <key> or --profile <dir> to pick one.` }
+  }
+  const known = [...new Map(profiles.map((p) => [`${p.contextId}\0${p.browser.key}\0${p.profileDir}`, p])).values()]
+  const list = known.length ? ` Contexts found: ${known.map((p) => `${p.contextId} = ${where(p)}`).join("; ")}.` : " No profile on this computer has Interceptor storage."
+  return { error: `no browser profile holds context '${contextId}'.${list}${unread}` }
+}
+
+/**
+ * Open the profile in its browser. A running browser gets the profile handed to
+ * it (a second start with --profile-directory opens a window for that profile
+ * and exits); a closed one starts with it. macOS starts it with `open -g`, so
+ * LaunchServices does not bring it forward, though the browser itself may.
+ */
+export function openContextProfile(p: ContextProfile): string | null {
+  const args = [
+    ...(process.env[p.browser.overrideEnv] ? [`--user-data-dir=${p.userData}`] : []),
+    `--profile-directory=${p.profileDir}`,
+  ]
+  if (process.platform === "darwin") {
+    if (!p.browser.bundleId) return `${p.browser.label} has no known app id on macOS`
+    // -n: with the browser already running, a plain `open` hands the arguments to nobody.
+    const r = spawnSync("/usr/bin/open", ["-n", "-g", "-b", p.browser.bundleId, "--args", ...args], { encoding: "utf8" })
+    return r.status === 0 ? null : (r.stderr || `open exited with ${r.status}`).trim()
+  }
+  const exe = process.platform === "win32"
+    ? winExe(p.browser)
+    : (p.browser.exe?.linux ?? []).map((name) => Bun.which(name)).find((path): path is string => !!path) ?? null
+  if (!exe) return `could not find ${p.browser.label}'s program`
+  // No windowsHide: it would start a closed browser with its first window hidden.
+  spawn(exe, args, { detached: true, stdio: "ignore" }).unref()
+  return null
+}
+
+/** Poll until `contextId` is connected or the deadline passes; `tick` runs between polls. */
+export async function waitForContext(contextId: string, timeoutMs: number, connected: () => Promise<string[]>, pollMs = 500, tick: () => void = () => {}): Promise<boolean> {
+  const end = Date.now() + timeoutMs
+  for (;;) {
+    tick()
+    if ((await connected().catch((): string[] => [])).includes(contextId)) return true
+    if (Date.now() >= end) return false
+    await new Promise((r) => setTimeout(r, pollMs))
+  }
+}
+
+// ── focus (macOS) ──────────────────────────────────────────────────────────
+// A profile handed to a running browser opens a window, and the browser brings
+// itself forward (seen in Chrome for Testing 156: 0.4 s after the open, with
+// `open -g`). The person is working in another app meanwhile, so it goes back
+// in front as soon as the browser takes it.
+
+export type FrontApp = { pid: number; bundleId?: string; name?: string }
+
+export type FocusControl = {
+  front(): FrontApp | null
+  /** Bring `app` back in front; true when it is. */
+  restore(app: FrontApp): boolean
+}
+
+const lsappinfo = (args: string[]) => spawnSync("/usr/bin/lsappinfo", args, { encoding: "utf8" }).stdout ?? ""
+
+export const macFocus: FocusControl = {
+  front() {
+    const asn = lsappinfo(["front"]).trim()
+    if (!asn.startsWith("ASN:")) return null
+    const info = lsappinfo(["info", "-only", "bundleid,pid,name", asn])
+    const pid = Number(info.match(/"pid"=(\d+)/)?.[1])
+    if (!(pid > 0)) return null
+    return { pid, bundleId: info.match(/"CFBundleIdentifier"="([^"]*)"/)?.[1], name: info.match(/"LSDisplayName"="([^"]*)"/)?.[1] }
+  },
+  restore(app) {
+    // AppKit by pid first: it sends the app no Apple Event, so it needs no
+    // Automation consent and the app is not asked to reopen a window.
+    spawnSync("/usr/bin/osascript", ["-l", "JavaScript", "-e",
+      `ObjC.import('AppKit'); const a = $.NSRunningApplication.runningApplicationWithProcessIdentifier(${app.pid}); a.isNil() ? false : a.activateWithOptions(2)`])
+    if (this.front()?.pid === app.pid) return true
+    // macOS can refuse an activation a background process asks for; LaunchServices does not.
+    if (app.bundleId) spawnSync("/usr/bin/open", ["-b", app.bundleId])
+    return this.front()?.pid === app.pid
+  },
+}
+
+/** How long after the open the browser is watched for coming forward. */
+const FOCUS_WATCH_MS = 3_000
+/** The browser can come forward twice (app, then window); more is a person choosing it. */
+const MAX_RESTORES = 2
+
+/**
+ * Puts `before` back in front when the browser takes it as the profile opens:
+ * only in the first FOCUS_WATCH_MS after the open, at most MAX_RESTORES times,
+ * never after a restore failed, and never once another app is in front. A
+ * person who switches to the browser keeps it.
+ */
+export function focusKeeper(focus: FocusControl | null, browserBundleId: string | undefined, now: () => number = Date.now) {
+  const before = focus?.front() ?? null
+  const active = !!(focus && before && browserBundleId && before.bundleId !== browserBundleId)
+  const until = now() + FOCUS_WATCH_MS
+  let restores = 0
+  let stopped = false
+  let state: "untouched" | "restored" | "lost" = "untouched"
+  const watching = () => active && !stopped && state !== "lost" && restores < MAX_RESTORES && now() < until
+  return {
+    active,
+    get watching() { return watching() },
+    check() {
+      if (!watching() || !focus || !before) return
+      const front = focus.front()
+      if (!front || front.pid === before.pid) return
+      if (front.bundleId !== browserBundleId) { stopped = true; return } // the person moved on
+      restores++
+      state = focus.restore(before) ? "restored" : "lost"
+    },
+    get state() { return state },
+    get before() { return before },
+  }
+}
+
+export const CONTEXTS_OPEN_USAGE = "interceptor contexts open [<id>] [--browser <key>] [--profile <dir|name>] [--timeout <ms>]   (no id: the --context / INTERCEPTOR_CONTEXT one)"
+
+const VALUE_FLAGS = ["--browser", "--profile", "--timeout"]
+
+/**
+ * A context can be missing while its profile is open: its extension is
+ * reconnecting, which after a daemon restart takes as long as the reconnect
+ * backoff (1 s doubling to 30 s, plus up to 30% jitter:
+ * extension/src/background/reconnect-lifecycle.ts). Opening the profile then
+ * only adds a window. So while the browser runs, wait until the daemon has been
+ * up that long, and at least MIN_GRACE_MS (a restarted service worker is back
+ * within it). With the browser not running, nothing can be reconnecting.
+ */
+const RECONNECT_WINDOW_MS = 40_000
+const MIN_GRACE_MS = 3_000
+
+export function reconnectGraceMs(browserRunning: boolean, daemonStartedAt: number | null, now = Date.now()): number {
+  if (!browserRunning) return 0
+  if (daemonStartedAt === null || !Number.isFinite(daemonStartedAt)) return MIN_GRACE_MS
+  return Math.min(RECONNECT_WINDOW_MS, Math.max(MIN_GRACE_MS, RECONNECT_WINDOW_MS - (now - daemonStartedAt)))
+}
+
+/** Windows keeps no SingletonLock link to read, so there it counts as running. */
+function browserRunning(p: ContextProfile): boolean {
+  return process.platform === "win32" || instancePid(p.userData, p.browser) !== null
+}
+
+/**
+ * `contexts open [<id>]`. Exit 0 once the context is connected (it already was,
+ * or it came back), 1 otherwise. Never opens a profile twice in one call.
+ */
+export async function runContextsOpen(
+  args: string[],
+  jsonMode: boolean,
+  fallbackId: string | undefined,
+  connected: () => Promise<string[]>,
+  deps: { find?: typeof findContextProfiles; open?: typeof openContextProfile; focus?: FocusControl | null; graceMs?: number; log?: (line: string) => void; err?: (line: string) => void } = {},
+): Promise<number> {
+  const log = deps.log ?? ((l: string) => console.log(l))
+  const err = deps.err ?? ((l: string) => console.error(l))
+  const fail = (message: string, extra: Record<string, unknown> = {}) => {
+    if (jsonMode) log(JSON.stringify({ success: false, error: message, ...extra }))
+    else err(`error: ${message}`)
+    return 1
+  }
+  const valueOf = (flag: string) => { const i = args.indexOf(flag); return i === -1 ? undefined : args[i + 1] }
+  const browserKey = valueOf("--browser")
+  const profileArg = valueOf("--profile")
+  const timeoutArg = valueOf("--timeout")
+  const timeoutMs = timeoutArg === undefined ? 30_000 : Number(timeoutArg)
+  const positional = args.filter((a, i) => !a.startsWith("--") && !VALUE_FLAGS.includes(args[i - 1]))
+  const unknown = args.find((a) => a.startsWith("--") && ![...VALUE_FLAGS, "--json"].includes(a))
+  const missingValue = VALUE_FLAGS.some((f) => args.includes(f) && (valueOf(f) === undefined || valueOf(f)!.startsWith("--")))
+  if (unknown || missingValue || positional.length > 1 || !(timeoutMs > 0) || (browserKey !== undefined && !REPAIR_BROWSERS.some((b) => b.key === browserKey))) {
+    return fail(`usage: ${CONTEXTS_OPEN_USAGE}; --browser takes one of ${REPAIR_BROWSERS.map((b) => b.key).join(", ")}`)
+  }
+  const contextId = positional[0] ?? fallbackId
+  if (!contextId) return fail(`name the context to open. Usage: ${CONTEXTS_OPEN_USAGE}`)
+
+  if ((await connected().catch((): string[] => [])).includes(contextId)) {
+    if (jsonMode) log(JSON.stringify({ success: true, contextId, connected: true, opened: false }))
+    else log(`context '${contextId}' is connected; nothing to open`)
+    return 0
+  }
+  const blocked: RepairBrowser[] = []
+  const found = (deps.find ?? findContextProfiles)(browserKey, blocked)
+    .filter((c) => profileArg === undefined || c.profileDir === profileArg || c.profileName === profileArg)
+  const picked = pickContextProfile(contextId, found, blocked)
+  if ("error" in picked) return fail(picked.error)
+  const p = picked.profile
+  const where = `${p.browser.label} profile "${p.profileName}"`
+  const profile = { browser: p.browser.key, profile: p.profileDir, profileName: p.profileName }
+  const daemonStartedAt = Date.parse(readLockFile(LOCK_PATH)?.startedAt ?? "")
+  const graceMs = deps.graceMs ?? reconnectGraceMs(browserRunning(p), daemonStartedAt)
+  if (graceMs > MIN_GRACE_MS && !jsonMode) {
+    err(`waiting up to ${Math.round(graceMs / 1000)} s for context '${contextId}' to reconnect before opening its profile (the daemon started ${Math.round((Date.now() - daemonStartedAt) / 1000)} s ago)`)
+  }
+  if (await waitForContext(contextId, graceMs, connected, 500)) {
+    if (jsonMode) log(JSON.stringify({ success: true, contextId, ...profile, connected: true, opened: false, reconnected: true }))
+    else log(`context '${contextId}' came back by itself (it was reconnecting; ${where} is open); nothing opened`)
+    return 0
+  }
+  const keeper = focusKeeper(deps.focus !== undefined ? deps.focus : process.platform === "darwin" ? macFocus : null, p.browser.bundleId)
+  const launchError = (deps.open ?? openContextProfile)(p)
+  if (launchError) return fail(`could not open ${where}: ${launchError}`, { contextId, ...profile })
+  const started = Date.now()
+  const back = await waitForContext(contextId, timeoutMs, connected, 100, keeper.check)
+  const waitedMs = Date.now() - started
+  // The window can come forward just after the context connects.
+  while (keeper.watching) { keeper.check(); await new Promise((r) => setTimeout(r, 100)) }
+  const front = keeper.state === "untouched" ? undefined
+    : keeper.state === "restored" ? `${p.browser.label} came forward; ${keeper.before?.name ?? "the previous app"} is back in front`
+    : `${p.browser.label} came forward and ${keeper.before?.name ?? "the previous app"} could not be put back in front`
+  const focusData = front ? { focus: keeper.state, focusNote: front } : {}
+  if (!back) {
+    return fail(`opened ${where}, but context '${contextId}' did not connect within ${Math.round(timeoutMs / 1000)} s. Do not open it again: run 'interceptor diagnose extension' and check that Interceptor is switched on in that profile.${front ? ` (${front})` : ""}`, { contextId, ...profile, opened: true, connected: false, ...focusData })
+  }
+  if (jsonMode) log(JSON.stringify({ success: true, contextId, ...profile, opened: true, connected: true, waitedMs, ...focusData }))
+  else log(`context '${contextId}' is back: opened ${where} (connected after ${(waitedMs / 1000).toFixed(1)} s)${front ? `; ${front}` : ""}`)
+  return 0
+}

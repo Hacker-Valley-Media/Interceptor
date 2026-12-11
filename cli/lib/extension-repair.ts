@@ -500,7 +500,7 @@ export function copyToClipboard(text: string): void {
   else if (PLATFORM === "win32") spawnSync("powershell.exe", ["-NoProfile", "-Command", "Set-Clipboard -Value $env:IX_CLIP"], { env: { ...process.env, IX_CLIP: text }, windowsHide: true })
 }
 
-function winExe(b: RepairBrowser): string | null {
+export function winExe(b: RepairBrowser): string | null {
   const roots = [process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.LOCALAPPDATA].filter(Boolean) as string[]
   for (const rel of b.exe?.win32 ?? []) for (const root of roots) if (existsSync(join(root, rel))) return join(root, rel)
   return null

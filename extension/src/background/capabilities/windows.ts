@@ -1,4 +1,4 @@
-import { addTabToInterceptorGroup, addTabToNamedGroup, GROUP_LABEL_RE, hydrateNamedGroups, hasTabGroupApi, readoptNamedGroups, isTabInInterceptorGroup, labelForGroupId, moveNamedGroupToWindow, ungroupBeforeClose } from "../tab-group"
+import { addTabToInterceptorGroup, addTabToNamedGroup, GROUP_LABEL_RE, hydrateNamedGroups, hasTabGroupApi, readoptNamedGroups, isTabInInterceptorGroup, labelForGroupId, moveNamedGroupToWindow, ungroupBeforeClose, profileSurvivorPlan, removeKeepingProfile, serializeClose, KEPT_WINDOW_NOTE } from "../tab-group"
 
 type ActionResult = { success: boolean; error?: string; data?: unknown; tabId?: number }
 
@@ -46,6 +46,21 @@ function windowIdFromAction(action: { [key: string]: unknown }): number | undefi
   return typeof action.windowId === "number" && Number.isFinite(action.windowId)
     ? action.windowId
     : undefined
+}
+
+/**
+ * For a window whose tabs could not be read: whether it may be the profile's
+ * last normal window. Unknown counts as yes. No windows API (MV2/Electron,
+ * whose one window the app owns) counts as no.
+ */
+async function mayBeProfilesLastWindow(windowId: number): Promise<boolean> {
+  if (!chrome.windows || typeof chrome.windows.getAll !== "function") return false
+  try {
+    const windows = await withWindowTimeout("window_close", chrome.windows.getAll({ windowTypes: ["normal"] }), WINDOW_CLOSE_PREP_TIMEOUT_MS)
+    return !windows.some((w) => w.id !== windowId && w.incognito !== true)
+  } catch {
+    return true
+  }
 }
 
 function windowUpdateInfoFromAction(action: { [key: string]: unknown }): chrome.windows.UpdateInfo {
@@ -181,16 +196,34 @@ export async function handleWindowActions(
       case "window_close": {
         const windowId = windowIdFromAction(action)
         if (windowId === undefined) return { success: false, error: "window_close requires a window id" }
-        // A window that closes with a managed group inside leaves that group
-        // behind as a closed saved group (issue #301). The ungroup is bounded
-        // and best effort: a hung or failed tab query must not keep the
-        // window open.
-        await withWindowTimeout("window_close", (async () => {
-          const windowTabs = await chrome.tabs.query({ windowId })
-          await ungroupBeforeClose(windowTabs.map(t => t.id).filter((id): id is number => typeof id === "number"))
-        })(), WINDOW_CLOSE_PREP_TIMEOUT_MS).catch(() => {})
-        await withWindowTimeout("window_close", chrome.windows.remove(windowId))
-        return { success: true }
+        // In the close queue, so a group close running at the same time cannot
+        // count this window's tabs as the ones that stay.
+        return await serializeClose(async (): Promise<ActionResult> => {
+          // The profile's last window is emptied to a blank tab instead of
+          // closed: closing it unloads the profile and this context with it.
+          let lastWindowTabs: number[] | null = null
+          let checked = false
+          // A window that closes with a managed group inside leaves that group
+          // behind as a closed saved group (issue #301). The ungroup is bounded
+          // and best effort: a hung or failed tab query must not keep the
+          // window open, unless it may be the profile's last one (below).
+          await withWindowTimeout("window_close", (async () => {
+            const windowTabs = await chrome.tabs.query({ windowId })
+            const ids = windowTabs.map(t => t.id).filter((id): id is number => typeof id === "number")
+            if ((await profileSurvivorPlan(ids)).kind !== "none") lastWindowTabs = ids
+            checked = true
+            if (!lastWindowTabs) await ungroupBeforeClose(ids)
+          })(), WINDOW_CLOSE_PREP_TIMEOUT_MS).catch(() => {})
+          if (lastWindowTabs) {
+            const { keptBlankTab } = await withWindowTimeout("window_close", removeKeepingProfile(lastWindowTabs))
+            return { success: true, data: { windowId, keptBlankTab, note: KEPT_WINDOW_NOTE } }
+          }
+          if (!checked && await mayBeProfilesLastWindow(windowId)) {
+            return { success: false, error: `window ${windowId} was not closed: its tabs could not be read, and it may be the profile's last window (closing that closes the profile and this context). Retry, or close your tabs with 'interceptor group close'.` }
+          }
+          await withWindowTimeout("window_close", chrome.windows.remove(windowId))
+          return { success: true }
+        })
       }
 
       case "window_focus": {

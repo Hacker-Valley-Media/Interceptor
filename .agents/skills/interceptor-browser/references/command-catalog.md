@@ -243,7 +243,7 @@ interceptor read --group <label>         # Any command scopes to that group's ta
                                          # No explicit scope: supported agent shells get a soft session group (s-<hash16>).
 interceptor open <url> --shared-group     # Suppress session scope; use the shared default Interceptor group.
 interceptor group list                   # All live tab groups: label, title, color, tab count; "own": true marks yours
-interceptor group close <label>          # Atomically close every tab in a named group and delete the group (other groups untouched)
+interceptor group close <label>          # Atomically close every tab in a named group and delete the group (other groups untouched); the profile's last tabs leave a blank tab
 interceptor group close                  # Close your own group. Leave other agents' s- groups alone; they close themselves when unused
 interceptor group prune [--dry-run]      # Delete every CLOSED saved group Interceptor left on the bookmarks bar (`<brand>` and `<brand>-<label>`).
                                          # Full install only: a closed saved group has no extension API, so prune opens each chip's menu
@@ -329,6 +329,7 @@ interceptor contexts                                # List IDs of all connected 
 interceptor contexts --verbose                      # Also kind, version, store/unpacked, extension ID, transports
 interceptor contexts rename <name> --context <id>   # Restore a context name after an extension ID change (the new ID starts empty)
 interceptor contexts default <name>                 # Saved default when several contexts are connected and none is named (--clear removes)
+interceptor contexts open <id>                      # Reopen the profile of a context that is gone and wait until it connects (no id: the --context one)
 export INTERCEPTOR_CONTEXT=<id>                     # Lane default when several profiles are connected (--context overrides)
 interceptor --context <id> read                     # Route command to a specific profile
 interceptor --context <id> open <url>

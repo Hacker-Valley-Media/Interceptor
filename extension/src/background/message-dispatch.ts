@@ -1,7 +1,8 @@
 import { sendToHost, activeTransport, connectToHost, connectWsChannel } from "./transport"
 import {
   SENSITIVE_ACTIONS, verifyTabUrl, hasTabGroupApi, hydrateNamedGroups, readoptNamedGroups, labelForGroupId,
-  GROUP_LABEL_RE, ensureNamedGroup, isTabInNamedGroup, isTabInAnyManagedGroup, anyManagedGroupKnown, transferringTabOwner
+  GROUP_LABEL_RE, ensureNamedGroup, isTabInNamedGroup, isTabInAnyManagedGroup, anyManagedGroupKnown, transferringTabOwner,
+  removeTabsAndEmptiedGroups
 } from "./tab-group"
 import { routeAction } from "./router"
 import { needsTab } from "./no-tab-actions"
@@ -275,7 +276,7 @@ export async function handleDaemonMessage(msg: {
         const newId = (created?.data as { tabId?: number } | undefined)?.tabId
         // A group close that landed while the tab was being created wins.
         if (created?.success && typeof newId === "number" && await reopenFloor(groupLabel!) >= reaped.closedAt) {
-          await chrome.tabs.remove(newId).catch(() => undefined)
+          await removeTabsAndEmptiedGroups([newId]).catch(() => undefined)
         } else if (created?.success && typeof newId === "number") {
           await setReopenFloor(groupLabel!)
           await waitForTabLoad(newId).catch(() => undefined)

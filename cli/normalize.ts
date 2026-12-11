@@ -124,7 +124,7 @@ const VALUE_FLAGS_BY_CMD: Record<string, string[]> = {
   // singles
   eval: [], save: SAVE, brand: BRAND, group: ["--app", "--brand"], batch: BATCH, raw: BATCH,
   monitor: MONITOR, scene: SCENE, sse: SSE, override: ["--status", "--body", "--delay", "--content-type"],
-  upgrade: [], init: [], research: RESEARCH, extensions: [], contexts: [],
+  upgrade: [], init: [], research: RESEARCH, extensions: [], contexts: ["--browser", "--profile", "--timeout"],
   skills: SKILLS, daemon: DAEMON, manifest: [],
   keepawake: POWER, idle: POWER,
   verify: ["--app", "--ax-text", "--contains", "--count", "--file", "--gone", "--min-bytes", "--modified-within", "--selector", "--text", "--timeout", "--url", "--window-title"],
