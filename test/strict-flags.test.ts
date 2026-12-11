@@ -189,7 +189,7 @@ describe("every module-consumed flag is declared (reverse direction)", () => {
 describe("the whole inventory is accepted (table-driven)", () => {
   for (const [cmd, valueFlags] of Object.entries(FLAG_INVENTORY.value)) {
     test(`every declared flag parses for '${cmd}'`, () => {
-      const prefix = cmd === "tab" ? [cmd, "new"] : [cmd]
+      const prefix = cmd === "tab" ? [cmd, "new"] : cmd === "contexts" ? [cmd, "open"] : [cmd]
       for (const flag of valueFlags) {
         normalizeArgsSplit([...prefix, flag, "x"])
       }

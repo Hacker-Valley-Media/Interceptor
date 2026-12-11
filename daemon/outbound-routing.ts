@@ -111,7 +111,7 @@ export function validateContextRouting(input: {
         : iosContexts.length ? "iOS device" : "CDP app"
       return { ok: false, code: "target_ambiguous", error: `no extensions connected; a ${label} context exists — use --context ${auxContexts.length === 1 ? auxContexts[0] : "<id>"} (${auxContexts.join(", ")})` }
     }
-    return { ok: false, code: "target_gone", error: "no extensions connected" }
+    return { ok: false, code: "target_gone", error: "no extensions connected; if a browser profile closed, reopen it: interceptor contexts open" }
   }
 
   return {

@@ -609,7 +609,7 @@ Meta:
   interceptor contexts rename <name>         Name the targeted context (what the popup does); use --context <id> to pick it
   interceptor contexts default <name>        Save the context to use when a command names none and several are connected
   interceptor contexts default [--clear]     Show or remove the saved default (~/.interceptor/config.json, or $INTERCEPTOR_CONFIG)
-  interceptor contexts open [<id>] [--browser <key>] [--profile <dir>] [--timeout <ms>]  Reopen the browser profile of a context that is gone (its last window closed) and wait until it connects; while the browser runs it first waits for one that is only reconnecting (up to 40 s after a daemon restart); no id: the --context / INTERCEPTOR_CONTEXT one
+  interceptor contexts open [<id>] [--browser <key>] [--profile <dir|name>] [--timeout <ms>]  Reopen the browser profile of a context that is gone (its last window closed) and wait until it connects; while the browser runs it first waits for one that is only reconnecting (up to 40 s after a daemon restart); no id: the --context / INTERCEPTOR_CONTEXT one, else the only one on this computer
   interceptor init                           First-run preflight: verify daemon, bridge, and extension are reachable
   interceptor init --verbose                 Same as 'init', plus a per-component reachability breakdown
   interceptor status                         Check daemon status (local — no connection needed)

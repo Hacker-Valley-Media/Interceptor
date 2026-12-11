@@ -5,9 +5,10 @@ import { namedGroups } from "../extension/src/background/tab-group"
 // Sweep-level tests for `closeGroupWhenDone`. The guard math is covered pure in
 // tab-lifecycle.test.ts; what these pin down is the wiring the pure functions
 // cannot see: that purge mode reaches chrome.tabs.remove with the WHOLE group
-// (no dirty-state veto, no guard veto), that it mints a survivor tab when the
-// group is the entire profile OR the count is unreadable, that it waits while a
-// person is present without re-stamping, and that it drops the group's stamp.
+// (no dirty-state veto, no guard veto), that the close keeps a blank tab when
+// the group is the entire profile and closes nothing when the profile's tabs
+// cannot be read, that it waits while a person is present without re-stamping,
+// and that it drops the group's stamp.
 
 const GROUP_ID = 7
 const LABEL = "lane1"
@@ -28,8 +29,8 @@ function installChrome(opts: {
   groupTabs: unknown[]
   profileTabs: number
   focused?: boolean // is the browser's window 1 the OS-focused window? default: no
-  countRejects?: boolean // the normal-window count query fails
-  createRejects?: boolean // the survivor tab cannot be created
+  countRejects?: boolean // the profile's normal-window tab query fails
+  createRejects?: boolean // the blank tab cannot be created
   liveGroups?: Array<{ id: number; title: string; windowId: number }> // what the tab strip really holds
 }) {
   const calls: Calls = { removed: [], createArgs: [], queries: [], sessionRemoved: [], sessionSet: [], scripted: 0 }
@@ -38,8 +39,11 @@ function installChrome(opts: {
     if (typeof key !== "string") return { ...store }
     return key in store ? { [key]: store[key] } : {}
   }
-  const allTabs = () =>
-    Array.from({ length: opts.profileTabs }, (_, i) => ({ id: 1000 + i, windowId: 1 }))
+  // The profile: the group's tabs plus other tabs, `profileTabs` in all.
+  const allTabs = () => [
+    ...(opts.groupTabs as Array<{ id: number; windowId: number }>),
+    ...Array.from({ length: Math.max(0, opts.profileTabs - opts.groupTabs.length) }, (_, i) => ({ id: 1000 + i, windowId: 1 })),
+  ]
 
   ;(globalThis as { chrome: unknown }).chrome = {
     tabGroups: {
@@ -60,7 +64,10 @@ function installChrome(opts: {
         return { id: 9999 }
       },
     },
-    windows: { getLastFocused: async () => ({ id: 1, focused: opts.focused === true }) },
+    windows: {
+      getLastFocused: async () => ({ id: 1, focused: opts.focused === true }),
+      getAll: async () => [{ id: 1, type: "normal" }],
+    },
     scripting: {
       // Every page reads as dirty, so the guarded sweep keeps whatever G2-G5 let through.
       executeScript: async () => { calls.scripted += 1; return [{ result: true }] },
@@ -124,7 +131,7 @@ describe("closeGroupWhenDone sweep", () => {
     expect(calls.sessionSet.some((s) => STAMP_KEY in s)).toBe(false)
   })
 
-  test("mints a survivor tab, in the group's own window, when the group is the entire profile", async () => {
+  test("keeps a blank tab, in the group's own window, when the group is the entire profile", async () => {
     const calls = installChrome({ policy: PURGE, groupTabs: STUCK_TABS, profileTabs: 3 })
     await runTabLifecycleSweep(NOW)
     expect(calls.createArgs).toEqual([{ windowId: 1, active: false }])
@@ -137,14 +144,15 @@ describe("closeGroupWhenDone sweep", () => {
     expect(calls.queries).toContainEqual({ windowType: "normal" })
   })
 
-  test("an unreadable tab count still mints the survivor before removing anything", async () => {
+  test("an unreadable profile skips the group: nothing removed, stamp untouched", async () => {
     const calls = installChrome({ policy: PURGE, groupTabs: STUCK_TABS, profileTabs: 12, countRejects: true })
     await runTabLifecycleSweep(NOW)
-    expect(calls.createArgs).toHaveLength(1)
-    expect(calls.removed).toEqual([[1, 2, 3]])
+    expect(calls.createArgs).toEqual([])
+    expect(calls.removed).toEqual([])
+    expect(stampTouched(calls)).toBe(false)
   })
 
-  test("a survivor that cannot be created skips the group: nothing removed, stamp untouched", async () => {
+  test("a blank tab that cannot be created skips the group: nothing removed, stamp untouched", async () => {
     const calls = installChrome({ policy: PURGE, groupTabs: STUCK_TABS, profileTabs: 3, createRejects: true })
     await runTabLifecycleSweep(NOW)
     expect(calls.createArgs).toHaveLength(1)

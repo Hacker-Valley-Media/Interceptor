@@ -24,7 +24,8 @@ import { join } from "node:path"
 import { readLockFile } from "../../daemon/lifecycle"
 import { LEGACY_DEVELOPMENT_EXTENSION_ID, STORE_EXTENSION_ID } from "../../shared/extension-identity"
 import { LOCK_PATH } from "../../shared/platform"
-import { REPAIR_BROWSERS, instancePid, userDataDir, winExe, type RepairBrowser } from "./extension-repair"
+import { CONTEXTS_OPEN_FLAGS } from "../normalize"
+import { REPAIR_BROWSERS, instancePid, runViaBridge, takeLock, userDataDir, winExe, type RepairBrowser } from "./extension-repair"
 
 // ── LevelDB (read-only) ────────────────────────────────────────────────────
 
@@ -112,7 +113,7 @@ export function logEntries(buf: Uint8Array): Entry[] {
     else record.push(fragment) // LAST
     const parts = record
     record = []
-    const batch = parts.length === 1 ? parts[0] : Uint8Array.from(parts.flatMap((part) => [...part]))
+    const batch = parts.length === 1 ? parts[0] : Buffer.concat(parts)
     if (batch.length < 12) continue
     const seq = u64(batch, 0)
     const count = u32(batch, 8)
@@ -261,35 +262,39 @@ export function findContextProfiles(only?: string, blocked: RepairBrowser[] = []
       if (code === "EPERM" || code === "EACCES") blocked.push(browser)
       continue
     }
-    try {
-      for (const profileDir of Object.keys(cache)) {
-        for (const extensionId of EXTENSION_IDS) {
-          const raw = readLevelDbValue(join(userData, profileDir, "Local Extension Settings", extensionId), "contextId")
-          let contextId: unknown
-          try { contextId = raw === null ? null : JSON.parse(raw) } catch { continue }
-          if (typeof contextId !== "string" || contextId.length === 0) continue
-          out.push({ browser, userData, profileDir, profileName: cache[profileDir]?.name || profileDir, extensionId, contextId })
+    for (const profileDir of Object.keys(cache)) {
+      for (const extensionId of EXTENSION_IDS) {
+        // One unreadable profile must not hide the browser's other profiles.
+        let raw: string | null
+        try {
+          raw = readLevelDbValue(join(userData, profileDir, "Local Extension Settings", extensionId), "contextId")
+        } catch {
+          if (!blocked.includes(browser)) blocked.push(browser)
+          continue
         }
+        let contextId: unknown
+        try { contextId = raw === null ? null : JSON.parse(raw) } catch { continue }
+        if (typeof contextId !== "string" || contextId.length === 0) continue
+        out.push({ browser, userData, profileDir, profileName: cache[profileDir]?.name || profileDir, extensionId, contextId })
       }
-    } catch {
-      blocked.push(browser)
     }
   }
   return out
 }
 
 /** Pick the profile for `contextId`: one match, or an error that names the choices. */
-export function pickContextProfile(contextId: string, profiles: ContextProfile[], blocked: RepairBrowser[] = []): { profile: ContextProfile } | { error: string } {
+export function pickContextProfile(contextId: string, profiles: ContextProfile[], blocked: RepairBrowser[] = [], everyProfile: ContextProfile[] = profiles): { profile: ContextProfile } | { error: string } {
   const matches = profiles.filter((p) => p.contextId === contextId)
   const where = (p: ContextProfile) => `${p.browser.label} profile "${p.profileName}" (${p.browser.key}, ${p.profileDir})`
-  const unread = blocked.length ? `; could not read ${blocked.map((b) => b.label).join(", ")} (macOS privacy: give this terminal Full Disk Access)` : ""
+  const why = process.platform === "darwin" ? "macOS privacy: give this terminal Full Disk Access" : "permission denied"
+  const unread = blocked.length ? `; could not read ${blocked.map((b) => b.label).join(", ")} (${why})` : ""
   // One profile can hold both the store copy and the old development copy with the same id.
   const distinct = [...new Map(matches.map((p) => [`${p.browser.key}\0${p.profileDir}`, p])).values()]
   if (distinct.length === 1) return { profile: distinct[0] }
   if (distinct.length > 1) {
     return { error: `context '${contextId}' is in more than one profile: ${distinct.map(where).join("; ")}. Pass --browser <key> or --profile <dir> to pick one.` }
   }
-  const known = [...new Map(profiles.map((p) => [`${p.contextId}\0${p.browser.key}\0${p.profileDir}`, p])).values()]
+  const known = [...new Map(everyProfile.map((p) => [`${p.contextId}\0${p.browser.key}\0${p.profileDir}`, p])).values()]
   const list = known.length ? ` Contexts found: ${known.map((p) => `${p.contextId} = ${where(p)}`).join("; ")}.` : " No profile on this computer has Interceptor storage."
   return { error: `no browser profile holds context '${contextId}'.${list}${unread}` }
 }
@@ -317,13 +322,21 @@ export async function openContextProfile(p: ContextProfile): Promise<string | nu
   if (!exe) return `could not find ${p.browser.label}'s program`
   // No windowsHide: it would start a closed browser with its first window hidden.
   // A launch failure (a wrapper script whose interpreter is gone) arrives as an
-  // 'error' event after spawn returns; unheard, it would end the CLI.
+  // 'error' event after spawn returns; unheard, it would end the CLI. A browser
+  // that cannot start (no display on Linux) exits non-zero at once; one handed
+  // to a running browser exits 0; a browser that starts keeps running.
   return await new Promise<string | null>((resolve) => {
     const child = spawn(exe, args, { detached: true, stdio: "ignore" })
-    child.once("error", (e) => resolve(e.message))
-    child.once("spawn", () => { child.unref(); resolve(null) })
+    let watch: ReturnType<typeof setTimeout> | undefined
+    const settle = (result: string | null) => { clearTimeout(watch); child.unref(); resolve(result) }
+    child.once("error", (e) => settle(e.message))
+    child.once("exit", (code, signal) => settle(code === 0 ? null : `${p.browser.label} exited at once (${signal ?? `exit code ${code}`})`))
+    child.once("spawn", () => { watch = setTimeout(() => settle(null), LAUNCH_WATCH_MS) })
   })
 }
+
+/** How long a launch on Windows and Linux is watched for an exit that means it failed. */
+const LAUNCH_WATCH_MS = 1_500
 
 /** Poll until `contextId` is connected or the deadline passes; `tick` runs between polls. */
 export async function waitForContext(contextId: string, timeoutMs: number, connected: () => Promise<string[]>, pollMs = 500, tick: () => void = () => {}): Promise<boolean> {
@@ -366,10 +379,18 @@ export const macFocus: FocusControl = {
     // Automation consent and the app is not asked to reopen a window.
     spawnSync("/usr/bin/osascript", ["-l", "JavaScript", "-e",
       `ObjC.import('AppKit'); const a = $.NSRunningApplication.runningApplicationWithProcessIdentifier(${app.pid}); a.isNil() ? false : a.activateWithOptions(2)`])
-    if (this.front()?.pid === app.pid) return true
+    // The activation lands asynchronously: give it a moment before the fallback.
+    const isFront = () => {
+      for (let i = 0; i < 6; i++) {
+        if (this.front()?.pid === app.pid) return true
+        Bun.sleepSync(50)
+      }
+      return false
+    }
+    if (isFront()) return true
     // macOS can refuse an activation a background process asks for; LaunchServices does not.
     if (app.bundleId) spawnSync("/usr/bin/open", ["-b", app.bundleId])
-    return this.front()?.pid === app.pid
+    return isFront()
   },
 }
 
@@ -380,20 +401,23 @@ const MAX_RESTORES = 2
 
 /**
  * Puts `before` back in front when the browser takes it as the profile opens:
- * only in the first FOCUS_WATCH_MS after the open, at most MAX_RESTORES times,
- * never after a restore failed, and never once another app is in front. A
- * person who switches to the browser keeps it.
+ * only in the first FOCUS_WATCH_MS after the open (`started()`, once the
+ * launch returned), at most MAX_RESTORES times, never after a restore failed,
+ * and never once another app is in front. A person who switches to the browser
+ * keeps it.
  */
 export function focusKeeper(focus: FocusControl | null, browserBundleId: string | undefined, now: () => number = Date.now) {
   const before = focus?.front() ?? null
   const active = !!(focus && before && browserBundleId && before.bundleId !== browserBundleId)
-  const until = now() + FOCUS_WATCH_MS
+  let until = now() + FOCUS_WATCH_MS
   let restores = 0
   let stopped = false
   let state: "untouched" | "restored" | "lost" = "untouched"
   const watching = () => active && !stopped && state !== "lost" && restores < MAX_RESTORES && now() < until
   return {
     active,
+    /** The open returned: the watch runs FOCUS_WATCH_MS from now. */
+    started() { until = now() + FOCUS_WATCH_MS },
     get watching() { return watching() },
     check() {
       if (!watching() || !focus || !before) return
@@ -408,9 +432,8 @@ export function focusKeeper(focus: FocusControl | null, browserBundleId: string 
   }
 }
 
-export const CONTEXTS_OPEN_USAGE = "interceptor contexts open [<id>] [--browser <key>] [--profile <dir|name>] [--timeout <ms>]   (no id: the --context / INTERCEPTOR_CONTEXT one)"
+export const CONTEXTS_OPEN_USAGE = "interceptor contexts open [<id>] [--browser <key>] [--profile <dir|name>] [--timeout <ms>]   (no id: the --context / INTERCEPTOR_CONTEXT one, else the only one on this computer)"
 
-const VALUE_FLAGS = ["--browser", "--profile", "--timeout"]
 
 /**
  * A context can be missing while its profile is open: its extension is
@@ -435,16 +458,30 @@ function browserRunning(p: ContextProfile): boolean {
   return process.platform === "win32" || instancePid(p.userData, p.browser) !== null
 }
 
+const messageOf = (e: unknown) => e instanceof Error ? e.message : String(e)
+const duration = (ms: number) => ms < 1_000 ? `${ms} ms` : `${Math.round(ms / 1000)} s`
+
 /**
  * `contexts open [<id>]`. Exit 0 once the context is connected (it already was,
- * or it came back), 1 otherwise. Never opens a profile twice in one call.
+ * or it came back), 1 otherwise. Opens a profile at most once, across parallel
+ * calls too.
  */
 export async function runContextsOpen(
   args: string[],
   jsonMode: boolean,
   fallbackId: string | undefined,
   connected: () => Promise<string[]>,
-  deps: { find?: typeof findContextProfiles; open?: (p: ContextProfile) => string | null | Promise<string | null>; focus?: FocusControl | null; graceMs?: number; log?: (line: string) => void; err?: (line: string) => void } = {},
+  deps: {
+    find?: typeof findContextProfiles
+    open?: (p: ContextProfile) => string | null | Promise<string | null>
+    focus?: FocusControl | null
+    graceMs?: number
+    /** Re-runs the command where the browsers' data can be read (macOS 27); null: nowhere. */
+    viaBridge?: ((argv: string[]) => Promise<number | null>) | null
+    lock?: (name: string) => boolean
+    log?: (line: string) => void
+    err?: (line: string) => void
+  } = {},
 ): Promise<number> {
   const log = deps.log ?? ((l: string) => console.log(l))
   const err = deps.err ?? ((l: string) => console.error(l))
@@ -457,44 +494,86 @@ export async function runContextsOpen(
   const browserKey = valueOf("--browser")
   const profileArg = valueOf("--profile")
   const timeoutArg = valueOf("--timeout")
-  const timeoutMs = timeoutArg === undefined ? 30_000 : Number(timeoutArg)
-  const positional = args.filter((a, i) => !a.startsWith("--") && !VALUE_FLAGS.includes(args[i - 1]))
-  const unknown = args.find((a) => a.startsWith("--") && ![...VALUE_FLAGS, "--json"].includes(a))
-  const missingValue = VALUE_FLAGS.some((f) => args.includes(f) && (valueOf(f) === undefined || valueOf(f)!.startsWith("--")))
-  if (unknown || missingValue || positional.length > 1 || !(Number.isFinite(timeoutMs) && timeoutMs > 0) || (browserKey !== undefined && !REPAIR_BROWSERS.some((b) => b.key === browserKey))) {
-    return fail(`usage: ${CONTEXTS_OPEN_USAGE}; --browser takes one of ${REPAIR_BROWSERS.map((b) => b.key).join(", ")}`)
+  const timeoutMs = timeoutArg === undefined ? 30_000 : /^\d+$/.test(timeoutArg) ? Number(timeoutArg) : Number.NaN
+  const positional = args.filter((a, i) => !a.startsWith("--") && !CONTEXTS_OPEN_FLAGS.includes(args[i - 1]))
+  const unknown = args.find((a) => a.startsWith("--") && ![...CONTEXTS_OPEN_FLAGS, "--json"].includes(a))
+  const missingValue = CONTEXTS_OPEN_FLAGS.some((f) => args.includes(f) && (valueOf(f) === undefined || valueOf(f)!.startsWith("--")))
+  if (unknown || missingValue || positional.length > 1 || !(timeoutMs > 0) || (browserKey !== undefined && !REPAIR_BROWSERS.some((b) => b.key === browserKey))) {
+    return fail(`usage: ${CONTEXTS_OPEN_USAGE}; --timeout is in milliseconds; --browser takes one of ${REPAIR_BROWSERS.map((b) => b.key).join(", ")}`)
   }
-  const contextId = positional[0] ?? fallbackId
-  if (!contextId) return fail(`name the context to open. Usage: ${CONTEXTS_OPEN_USAGE}`)
+  let contextId = positional[0] ?? fallbackId
 
-  if ((await connected().catch((): string[] => [])).includes(contextId)) {
-    if (jsonMode) log(JSON.stringify({ success: true, contextId, connected: true, opened: false }))
-    else log(`context '${contextId}' is connected; nothing to open`)
+  // A daemon that cannot answer is not a context that is gone.
+  let before: string[]
+  try {
+    before = await connected()
+  } catch (e) {
+    return fail(`could not ask the daemon which contexts are connected (${messageOf(e)}); nothing was opened`)
+  }
+  const alreadyConnected = (id: string) => {
+    if (jsonMode) log(JSON.stringify({ success: true, contextId: id, connected: true, opened: false }))
+    else log(`context '${id}' is connected; nothing to open`)
     return 0
   }
+  if (contextId && before.includes(contextId)) return alreadyConnected(contextId)
+
   const blocked: RepairBrowser[] = []
-  const found = (deps.find ?? findContextProfiles)(browserKey, blocked)
-    .filter((c) => profileArg === undefined || c.profileDir === profileArg || c.profileName === profileArg)
-  const picked = pickContextProfile(contextId, found, blocked)
-  if ("error" in picked) return fail(picked.error)
+  const everyProfile = (deps.find ?? findContextProfiles)(browserKey, blocked)
+  // macOS 27 refuses this read without per-app access to the browser's data.
+  // The bridge may have it: the command runs again as its child.
+  const viaBridge = deps.viaBridge !== undefined ? deps.viaBridge : process.platform === "darwin" ? runViaBridge : null
+  if (blocked.length && viaBridge) {
+    const exit = await viaBridge(["contexts", "open",
+      ...(contextId ? [contextId] : []),
+      ...(browserKey !== undefined ? ["--browser", browserKey] : []),
+      ...(profileArg !== undefined ? ["--profile", profileArg] : []),
+      ...(timeoutArg !== undefined ? ["--timeout", timeoutArg] : []),
+      ...(jsonMode ? ["--json"] : [])])
+    if (exit !== null) return exit
+  }
+  const found = everyProfile.filter((c) => profileArg === undefined || c.profileDir === profileArg || c.profileName === profileArg)
+  if (!contextId) {
+    // No id named: with one context on this computer, that is the one.
+    const ids = [...new Set(found.map((c) => c.contextId))]
+    if (ids.length !== 1) return fail(`name the context to open${ids.length ? ` (found: ${ids.join(", ")})` : ""}. Usage: ${CONTEXTS_OPEN_USAGE}`)
+    contextId = ids[0]
+    if (before.includes(contextId)) return alreadyConnected(contextId)
+  }
+  const picked = pickContextProfile(contextId, found, blocked, everyProfile)
+  if ("error" in picked) {
+    const narrowed = [browserKey !== undefined && `--browser ${browserKey}`, profileArg !== undefined && `--profile "${profileArg}"`].filter(Boolean)
+    const scope = narrowed.length && picked.error.startsWith("no browser profile") ? ` (searched only ${narrowed.join(" ")}; drop it to search every profile)` : ""
+    return fail(`${picked.error}${scope}`)
+  }
+  const id = contextId
   const p = picked.profile
   const where = `${p.browser.label} profile "${p.profileName}"`
   const profile = { browser: p.browser.key, profile: p.profileDir, profileName: p.profileName }
   const daemonStartedAt = Date.parse(readLockFile(LOCK_PATH)?.startedAt ?? "")
   const graceMs = deps.graceMs ?? reconnectGraceMs(browserRunning(p), daemonStartedAt)
   if (graceMs > MIN_GRACE_MS && !jsonMode) {
-    err(`waiting up to ${Math.round(graceMs / 1000)} s for context '${contextId}' to reconnect before opening its profile (the daemon started ${Math.round((Date.now() - daemonStartedAt) / 1000)} s ago)`)
+    err(`waiting up to ${Math.round(graceMs / 1000)} s for context '${id}' to reconnect before opening its profile (the daemon started ${Math.round((Date.now() - daemonStartedAt) / 1000)} s ago)`)
   }
-  if (await waitForContext(contextId, graceMs, connected, 500)) {
-    if (jsonMode) log(JSON.stringify({ success: true, contextId, ...profile, connected: true, opened: false, reconnected: true }))
-    else log(`context '${contextId}' came back by itself (it was reconnecting; ${where} is open); nothing opened`)
+  if (await waitForContext(id, graceMs, connected, 500)) {
+    if (jsonMode) log(JSON.stringify({ success: true, contextId: id, ...profile, connected: true, opened: false, reconnected: true }))
+    else log(`context '${id}' came back by itself (it was reconnecting; ${where} is open); nothing opened`)
     return 0
+  }
+  // Lanes that share a context hit the same error at once: one of them opens it.
+  if (!(deps.lock ?? takeLock)(`contexts-open-${id.replace(/[^\w.-]/g, "_")}`)) {
+    if (await waitForContext(id, timeoutMs, connected, 100)) {
+      if (jsonMode) log(JSON.stringify({ success: true, contextId: id, ...profile, connected: true, opened: false }))
+      else log(`context '${id}' is back: another command opened ${where}`)
+      return 0
+    }
+    return fail(`another command is opening ${where}, and context '${id}' did not connect within ${duration(timeoutMs)}. Do not open it again: run 'interceptor diagnose extension'.`, { contextId: id, ...profile, opened: false, connected: false })
   }
   const keeper = focusKeeper(deps.focus !== undefined ? deps.focus : process.platform === "darwin" ? macFocus : null, p.browser.bundleId)
   const launchError = await (deps.open ?? openContextProfile)(p)
-  if (launchError) return fail(`could not open ${where}: ${launchError}`, { contextId, ...profile })
+  if (launchError) return fail(`could not open ${where}: ${launchError}`, { contextId: id, ...profile })
+  keeper.started()
   const started = Date.now()
-  const back = await waitForContext(contextId, timeoutMs, connected, 100, keeper.check)
+  const back = await waitForContext(id, timeoutMs, connected, 100, keeper.check)
   const waitedMs = Date.now() - started
   // The window can come forward just after the context connects.
   while (keeper.watching) { keeper.check(); await new Promise((r) => setTimeout(r, 100)) }
@@ -503,9 +582,9 @@ export async function runContextsOpen(
     : `${p.browser.label} came forward and ${keeper.before?.name ?? "the previous app"} could not be put back in front`
   const focusData = front ? { focus: keeper.state, focusNote: front } : {}
   if (!back) {
-    return fail(`opened ${where}, but context '${contextId}' did not connect within ${Math.round(timeoutMs / 1000)} s. Do not open it again: run 'interceptor diagnose extension' and check that Interceptor is switched on in that profile.${front ? ` (${front})` : ""}`, { contextId, ...profile, opened: true, connected: false, ...focusData })
+    return fail(`opened ${where}, but context '${id}' did not connect within ${duration(timeoutMs)}. Do not open it again: run 'interceptor diagnose extension' and check that Interceptor is switched on in that profile.${front ? ` (${front})` : ""}`, { contextId: id, ...profile, opened: true, connected: false, ...focusData })
   }
-  if (jsonMode) log(JSON.stringify({ success: true, contextId, ...profile, opened: true, connected: true, waitedMs, ...focusData }))
-  else log(`context '${contextId}' is back: opened ${where} (connected after ${(waitedMs / 1000).toFixed(1)} s)${front ? `; ${front}` : ""}`)
+  if (jsonMode) log(JSON.stringify({ success: true, contextId: id, ...profile, opened: true, connected: true, waitedMs, ...focusData }))
+  else log(`context '${id}' is back: opened ${where} (connected after ${(waitedMs / 1000).toFixed(1)} s)${front ? `; ${front}` : ""}`)
   return 0
 }

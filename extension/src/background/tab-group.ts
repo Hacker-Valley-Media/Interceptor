@@ -469,10 +469,9 @@ export async function ungroupBeforeClose(tabIds: number[]): Promise<void> {
     if (interceptorGroupId !== null) managed.add(interceptorGroupId)
     const closing = new Set(tabIds)
     const emptied: number[] = []
-    for (const groupId of managed) {
-      const members = (await chrome.tabs.query({ groupId }))
-        .map((t) => t.id)
-        .filter((id): id is number => typeof id === "number")
+    const groups = await Promise.all([...managed].map((groupId) => chrome.tabs.query({ groupId })))
+    for (const group of groups) {
+      const members = group.map((t) => t.id).filter((id): id is number => typeof id === "number")
       if (members.length > 0 && members.every((id) => closing.has(id))) emptied.push(...members)
     }
     if (emptied.length > 0) await chrome.tabs.ungroup(emptied as [number, ...number[]])
@@ -528,9 +527,16 @@ export async function profileSurvivorPlan(tabIds: number[]): Promise<SurvivorPla
 
 export type CloseResult = { keptBlankTab?: number }
 
+const messageOf = (err: unknown) => err instanceof Error ? err.message : String(err)
+
 /** The unqueued close: blank tab first when needed, then ungroup and remove. Callers hold the close queue. */
 export async function removeKeepingProfile(tabIds: number[]): Promise<CloseResult> {
-  const plan = await profileSurvivorPlan(tabIds)
+  let plan: SurvivorPlan
+  try {
+    plan = await profileSurvivorPlan(tabIds)
+  } catch (err) {
+    throw new Error(`nothing was closed: the profile's tabs could not be read to check whether these are its last (${messageOf(err)}). Retry.`)
+  }
   let keptBlankTab: number | undefined
   if (plan.kind !== "none") {
     try {
@@ -538,28 +544,40 @@ export async function removeKeepingProfile(tabIds: number[]): Promise<CloseResul
         ? (await chrome.tabs.create({ windowId: plan.windowId, active: false })).id
         : (await chrome.windows.create({ focused: false }))?.tabs?.[0]?.id
     } catch (err) {
-      throw new Error(`nothing was closed: these are the profile's last tabs, and the blank tab that keeps its window open could not be opened (${err instanceof Error ? err.message : String(err)})`)
+      throw new Error(`nothing was closed: these are the profile's last tabs, and the blank tab that keeps its window open could not be opened (${messageOf(err)})`)
     }
   }
   await ungroupBeforeClose(tabIds)
-  await chrome.tabs.remove(tabIds)
+  try {
+    await chrome.tabs.remove(tabIds)
+  } catch (err) {
+    if (keptBlankTab === undefined) throw err
+    throw new Error(`${messageOf(err)} (blank tab ${keptBlankTab} was opened first to keep the profile open)`)
+  }
   return keptBlankTab === undefined ? {} : { keptBlankTab }
 }
 
 // One close at a time: two agents closing the profile's last two groups at once
 // would each count the other's tabs as the ones that stay. A close waits at most
 // CLOSE_QUEUE_WAIT_MS for its turn; past that it is refused and never runs, and
-// the queue stays behind the close still running, so none can overtake it.
+// the queue stays behind the close still running, so none can overtake it. A
+// close holds the queue at most CLOSE_RUN_LIMIT_MS: a chrome.* call can hang for
+// good in a long-lived MV3 worker (capabilities/windows.ts), and a hung close
+// must not refuse every later one. Wait plus run stays inside the CLI's 15 s.
 export const CLOSE_QUEUE_WAIT_MS = 5_000
+export const CLOSE_RUN_LIMIT_MS = 8_000
 let closeQueue: Promise<unknown> = Promise.resolve()
 
-export function serializeClose<T>(close: () => Promise<T>, waitMs = CLOSE_QUEUE_WAIT_MS): Promise<T> {
+export function serializeClose<T>(close: () => Promise<T>, waitMs = CLOSE_QUEUE_WAIT_MS, runMs = CLOSE_RUN_LIMIT_MS): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   let expired = false
   const turn = closeQueue.then(() => {
     clearTimeout(timer)
     if (expired) throw new Error("nothing was closed: an earlier close is still running")
-    return close()
+    return new Promise<T>((resolve, reject) => {
+      const limit = setTimeout(() => reject(new Error(`the close did not finish within ${runMs / 1000} s (the browser may be stuck); it may still complete, so list the tabs before retrying`)), runMs)
+      close().then(resolve, reject).finally(() => clearTimeout(limit))
+    })
   })
   closeQueue = turn.catch(() => {})
   const refused = new Promise<never>((_, reject) => {

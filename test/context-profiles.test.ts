@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
@@ -145,6 +145,20 @@ describe("which profile holds a context", () => {
     expect(findContextProfiles("brave").map((p) => p.contextId)).toEqual(["brave-main"])
   })
 
+  test("one unreadable profile does not hide the browser's other profiles", () => {
+    profile("chrome", "Profile 1", "Work", "work")
+    profile("chrome", "Profile 2", "Test", "test")
+    const locked = join(root, "chrome", "Profile 1", "Local Extension Settings", STORE_EXTENSION_ID)
+    chmodSync(locked, 0o000)
+    try {
+      const blocked: unknown[] = []
+      expect(findContextProfiles(undefined, blocked as never).map((p) => p.contextId)).toEqual(["test"])
+      expect(blocked.length).toBe(1)
+    } finally {
+      chmodSync(locked, 0o755)
+    }
+  })
+
   test("a profile the browser no longer lists is not offered", () => {
     profile("chrome", "Profile 1", "Work", "work")
     mkdirSync(join(root, "chrome", "Profile 9", "Local Extension Settings", STORE_EXTENSION_ID), { recursive: true })
@@ -166,8 +180,8 @@ describe("which profile holds a context", () => {
 describe("contexts open", () => {
   let openedAt = Number.POSITIVE_INFINITY
   /** `before`: what each poll sees until the open; `after`: from the open on. */
-  function run(args: string[], opts: { before?: string[][]; after?: string[][]; fallback?: string; focus?: FocusControl; graceMs?: number; extra?: () => void }) {
-    profile("chrome", "Profile 1", "Work", "work")
+  function run(args: string[], opts: { before?: string[][]; after?: string[][]; fallback?: string; focus?: FocusControl; graceMs?: number; extra?: () => void; lock?: (name: string) => boolean; viaBridge?: (argv: string[]) => Promise<number | null>; skipProfile?: boolean }) {
+    if (!opts.skipProfile) profile("chrome", "Profile 1", "Work", "work")
     opts.extra?.()
     openedAt = Number.POSITIVE_INFINITY
     const opened: string[] = []
@@ -179,6 +193,8 @@ describe("contexts open", () => {
     return runContextsOpen(args, false, opts.fallback, connected, {
       focus: opts.focus ?? null, // never the real front app
       graceMs: opts.graceMs ?? 0,
+      viaBridge: opts.viaBridge ?? null, // never the real bridge
+      lock: opts.lock ?? (() => true), // never the real state folder
       open: (p) => { opened.push(`${p.browser.key}/${p.profileDir}`); openedAt = Date.now(); return null },
       log: (l) => out.push(l),
       err: (l) => out.push(l),
@@ -231,7 +247,59 @@ describe("contexts open", () => {
     const r = await run(["work", "--timeout", "300"], {})
     expect(r.code).toBe(1)
     expect(r.opened).toEqual(["chrome/Profile 1"])
-    expect(r.out).toMatch(/did not connect within .*Do not open it again: run 'interceptor diagnose extension'/)
+    expect(r.out).toMatch(/did not connect within 300 ms\. Do not open it again: run 'interceptor diagnose extension'/)
+  })
+
+  test("with no id and one context on this computer, that context is the one", async () => {
+    const r = await run([], { after: [["work"]] })
+    expect(r).toMatchObject({ code: 0, opened: ["chrome/Profile 1"] })
+  })
+
+  test("with no id and several contexts, it names them and opens nothing", async () => {
+    const r = await run([], { extra: () => profile("chrome", "Profile 2", "Test", "test") })
+    expect(r.code).toBe(1)
+    expect(r.opened).toEqual([])
+    expect(r.out).toMatch(/name the context to open \(found: (work, test|test, work)\)/)
+  })
+
+  test("a daemon that cannot answer opens nothing", async () => {
+    profile("chrome", "Profile 1", "Work", "work")
+    const out: string[] = []
+    const opened: string[] = []
+    const code = await runContextsOpen(["work"], false, undefined, async () => { throw new Error("connection refused") }, {
+      focus: null, graceMs: 0, viaBridge: null, lock: () => true,
+      open: (p) => { opened.push(p.profileDir); return null },
+      log: (l) => out.push(l), err: (l) => out.push(l),
+    })
+    expect(code).toBe(1)
+    expect(opened).toEqual([])
+    expect(out.join("\n")).toMatch(/could not ask the daemon .*connection refused.*nothing was opened/)
+  })
+
+  test("a --profile that matches nothing says only that profile was searched", async () => {
+    const r = await run(["work", "--profile", "Nope"], {})
+    expect(r.code).toBe(1)
+    expect(r.out).toMatch(/searched only --profile "Nope"; drop it to search every profile/)
+  })
+
+  test("a second command opening the same context waits for the first, and never opens it too", async () => {
+    const lockNames: string[] = []
+    const r = await run(["work"], { before: [[], [], ["work"]], lock: (name) => { lockNames.push(name); return false } })
+    expect(r).toMatchObject({ code: 0, opened: [] })
+    expect(r.out).toMatch(/another command opened/)
+    expect(lockNames).toEqual(["contexts-open-work"])
+  })
+
+  test("a browser whose data this process cannot read is asked through the bridge, with the same flags", async () => {
+    const asked: string[][] = []
+    const chromeDir = join(root, "chrome", "Profile 1", "Local Extension Settings", STORE_EXTENSION_ID)
+    const r = await run(["work", "--timeout", "500"], {
+      viaBridge: async (argv) => { asked.push(argv); return 0 },
+      extra: () => chmodSync(chromeDir, 0o000),
+    })
+    chmodSync(chromeDir, 0o755)
+    expect(asked).toEqual([["contexts", "open", "work", "--timeout", "500"]])
+    expect(r).toMatchObject({ code: 0, opened: [] })
   })
 
   test("a launch that fails after it starts is reported as a failed open", async () => {
@@ -240,6 +308,8 @@ describe("contexts open", () => {
     const code = await runContextsOpen(["work"], false, undefined, async () => [], {
       focus: null,
       graceMs: 0,
+      viaBridge: null,
+      lock: () => true,
       open: async () => "ENOENT: no such file or directory, posix_spawn '/usr/bin/google-chrome'",
       log: (l) => out.push(l),
       err: (l) => out.push(l),
@@ -249,7 +319,7 @@ describe("contexts open", () => {
   })
 
   test("bad flags are refused before anything opens", async () => {
-    for (const args of [["work", "--bogus"], ["work", "--browser", "netscape"], ["work", "--timeout", "0"], ["work", "--timeout", "Infinity"], ["a", "b"], ["work", "--timeout"], ["work", "--profile"], ["work", "--browser", "--json"]]) {
+    for (const args of [["work", "--bogus"], ["work", "--browser", "netscape"], ["work", "--timeout", "0"], ["work", "--timeout", "Infinity"], ["work", "--timeout", "1e3"], ["work", "--timeout", "0x10"], ["work", "--timeout", "10s"], ["a", "b"], ["work", "--timeout"], ["work", "--profile"], ["work", "--browser", "--json"]]) {
       const r = await run(args, {})
       expect(r.code).toBe(1)
       expect(r.opened).toEqual([])
@@ -327,6 +397,14 @@ describe("the focus keeper never fights the person", () => {
     k.check()
     expect(restored).toEqual([])
     expect(k.watching).toBe(false)
+  })
+
+  test("the first seconds count from when the open returned, not from before it", () => {
+    const { k, restored, clock } = keeper([term, chrome])
+    clock.t = 10_000 // a slow launch
+    k.started()
+    k.check()
+    expect(restored).toEqual([10])
   })
 
   test("not once the person moved to another app", () => {

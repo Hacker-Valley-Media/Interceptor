@@ -43,7 +43,7 @@ describe("daemon outbound transport routing", () => {
     expect(validateContextRouting({
       connectedContexts: [],
       nativeRelayAvailable: false,
-    })).toEqual({ ok: false, code: "target_gone", error: "no extensions connected" })
+    })).toEqual({ ok: false, code: "target_gone", error: "no extensions connected; if a browser profile closed, reopen it: interceptor contexts open" })
   })
 
   test("requires explicit context when multiple websocket contexts are connected", () => {

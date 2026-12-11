@@ -451,9 +451,10 @@ function addAcks(keys: string[]): void {
 }
 
 /** One dialog at a time: two installs in a row must not stack two prompts.
- *  A lock left by a process that died is taken over. Exported for tests. */
-export function takeLock(): boolean {
-  const lock = join(stateDir(), "extension-repair.lock")
+ *  A lock left by a process that died is taken over. `name` keeps other uses
+ *  (contexts open) apart. Exported for tests. */
+export function takeLock(name = "extension-repair"): boolean {
+  const lock = join(stateDir(), `${name}.lock`)
   try { mkdirSync(stateDir(), { recursive: true }) } catch {}
   let holder = 0
   try { holder = Number(readFileSync(lock, "utf8").trim()) || 0 } catch {}
@@ -626,14 +627,15 @@ function bridgeRequest(action: Record<string, unknown>, timeoutMs: number): Prom
 
 const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
 
-/** Runs this same command as a child of the bridge and relays its output.
- *  Returns its exit code, or null when there is no bridge to ask. */
-async function runViaBridge(args: string[]): Promise<number | null> {
-  if (!existsSync(BRIDGE_APP)) return null
+/** Runs `interceptor <argv>` as a child of the bridge, whose access to the
+ *  browsers' data (macOS 27) the child inherits, and relays its output. Returns
+ *  its exit code, or null when there is no bridge to ask or this already is that child. */
+export async function runViaBridge(argv: string[]): Promise<number | null> {
+  if (!existsSync(BRIDGE_APP) || process.env[VIA_BRIDGE_ENV] === "1") return null
   const self = basename(process.execPath) === "bun" ? [process.argv[1]] : []
   const log = join(stateDir(), `extension-repair-bridge-${process.pid}.log`)
   try { mkdirSync(stateDir(), { recursive: true }) } catch {}
-  const command = [process.execPath, ...self, "diagnose", "extension", ...args].map(shq).join(" ")
+  const command = [process.execPath, ...self, ...argv].map(shq).join(" ")
   // In the background so the bridge's script deadline never cuts a repair short.
   const sh = `( /usr/bin/env ${VIA_BRIDGE_ENV}=1 ${command}; echo "__exit=$?" ) > ${shq(log)} 2>&1 & echo $!`
   let pid = 0
@@ -728,7 +730,7 @@ export async function runExtensionRepairCommand(args: string[], jsonMode: boolea
   const blocked: RepairBrowser[] = []
   const findings = findProblems(only, blocked, quiet || skipDirect)
   if (PLATFORM === "darwin" && blocked.length && !quiet && process.env[VIA_BRIDGE_ENV] !== "1") {
-    const exit = await runViaBridge([...args, ...(jsonMode ? ["--json"] : [])])
+    const exit = await runViaBridge(["diagnose", "extension", ...args, ...(jsonMode ? ["--json"] : [])])
     if (exit !== null) { process.exitCode = exit; return }
   }
   const needsLegacy = findings.some(f => f.autoFix || f.kind === "both-ids" || f.kind === "old-id-only")

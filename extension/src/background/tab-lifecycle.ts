@@ -201,13 +201,9 @@ export function selectSweepCandidates(tabs: SweepTab[], ctx: SweepContext): numb
  * the group when the session is done" that still spares those tabs does not
  * delete the group, which is the complaint this option answers.
  *
- * The one thing it will not do is take the browser down with the group.
- * `chrome.tabs.remove` of a window's last tab closes that window, and on
- * Windows/Linux closing the last window quits the browser (taking the service
- * worker, the daemon connection, and every other agent lane with it). So when
- * the purge would close every tab in the profile's NORMAL windows (groups only
- * live there; popup/app/DevTools tabs are not a usable browser window), a blank
- * survivor tab is created first, ungrouped, so the group still disappears.
+ * The one thing it will not do is take the profile down with the group: the
+ * close goes through removeTabsAndEmptiedGroups, which opens a blank tab first
+ * when these are the profile's last tabs, inside the close queue.
  *
  * And it waits for a person. The idle stamp only sees CLI commands, so someone
  * who took over an agent tab (login, captcha, watching a render, listening to a
@@ -218,13 +214,11 @@ export function selectSweepCandidates(tabs: SweepTab[], ctx: SweepContext): numb
  */
 export function planGroupPurge(
   tabs: SweepTab[],
-  remainingNormalTabs: number,
   focusedWindowId: number | null = null
-): { closeIds: number[]; needsSurvivorTab: boolean; deferred: boolean } {
+): { closeIds: number[]; deferred: boolean } {
   const deferred = tabs.some((t) =>
     t.audible || (t.active && focusedWindowId !== null && t.windowId === focusedWindowId))
-  const closeIds = deferred ? [] : tabs.map((t) => t.id)
-  return { closeIds, needsSurvivorTab: closeIds.length > 0 && closeIds.length >= remainingNormalTabs, deferred }
+  return { closeIds: deferred ? [] : tabs.map((t) => t.id), deferred }
 }
 
 // --- G9: dirty-form guard -----------------------------------------------------
@@ -389,27 +383,12 @@ export async function runTabLifecycleSweep(now = Date.now()): Promise<void> {
       }))
     let closeIds: number[]
     if (purge) {
-      // Re-read the profile tab count per purge: an earlier group in this same
-      // tick may already have closed tabs, and a stale-high count is exactly the
-      // case where the survivor tab would be skipped and the browser could quit.
-      // An unreadable count is treated as 0 for the same reason: assume the purge
-      // empties the profile and mint the survivor.
-      const remaining = await chrome.tabs.query({ windowType: "normal" }).then((t) => t.length).catch(() => 0)
-      const plan = planGroupPurge(sweepTabs, remaining, focusedWindowId)
+      const plan = planGroupPurge(sweepTabs, focusedWindowId)
       if (plan.deferred) {
         console.log(`tab-lifecycle purge: '${label || "(default)"}' is in use (focused or playing sound), re-checking next tick`)
         continue
       }
       closeIds = plan.closeIds
-      if (plan.needsSurvivorTab) {
-        try {
-          // In the group's own window, so that window is the one that survives.
-          await chrome.tabs.create({ windowId: sweepTabs[0]?.windowId, active: false })
-        } catch (err) {
-          console.warn("tab-lifecycle purge: survivor tab failed, skipping group to keep the browser alive:", err)
-          continue
-        }
-      }
     } else {
       closeIds = selectSweepCandidates(sweepTabs, { focusedWindowId, windowTabCounts })
     }

@@ -204,6 +204,36 @@ describe("no agent close takes the profile's last window", () => {
     }
   })
 
+  test("a window whose profile check fails is still ungrouped before it closes", async () => {
+    const { log } = installProfile([{ id: 1, groupId: LANE, windowId: 1 }, { id: 2, groupId: -1, windowId: 2 }])
+    const chromeMock = g.chrome as { tabs: Record<string, (q?: { windowId?: number; groupId?: number }) => Promise<unknown>> }
+    const query = chromeMock.tabs.query
+    // The window's own tabs and the groups read fine; the profile-wide read fails.
+    chromeMock.tabs.query = async (q = {}) => {
+      if (q.windowId === undefined && q.groupId === undefined) throw new Error("Tabs cannot be queried right now")
+      return query(q)
+    }
+    const result = await handleWindowActions({ type: "window_close", windowId: 1 }, 0)
+    expect(result.success).toBe(true)
+    expect(log).toEqual(["ungroup 1", "close window 1"])
+  })
+
+  test("a refused window close leaves its groups alone, even when its slow read finishes later", async () => {
+    const { log, tabs } = installProfile([{ id: 1, groupId: LANE, windowId: 1 }, { id: 2, groupId: -1, windowId: 2 }])
+    const chromeMock = g.chrome as { tabs: Record<string, (q?: { windowId?: number }) => Promise<unknown>>; windows: Record<string, unknown> }
+    const query = chromeMock.tabs.query
+    chromeMock.tabs.query = async (q = {}) => {
+      if (q.windowId === 1) await new Promise((r) => setTimeout(r, 3_100)) // past the 3 s read bound
+      return query(q)
+    }
+    chromeMock.windows.getAll = async () => { throw new Error("windows wedged") }
+    const result = await handleWindowActions({ type: "window_close", windowId: 1 }, 0)
+    expect(result.success).toBe(false)
+    await new Promise((r) => setTimeout(r, 200)) // the slow read finishes
+    expect(log).toEqual([])
+    expect(tabs.find((t) => t.id === 1)?.groupId).toBe(LANE)
+  }, 10_000)
+
   test("a close still waiting when its wait ends is refused, never run, and later closes stay behind the running one", async () => {
     let release!: () => void
     const order: string[] = []
@@ -211,13 +241,24 @@ describe("no agent close takes the profile's last window", () => {
     const second = serializeClose(async () => { order.push("second ran"); return "second" }, 20)
     await expect(second).rejects.toThrow(/nothing was closed: an earlier close was still running/)
     const third = serializeClose(async () => { order.push("third ran"); return "third" }, 1_000)
-    await new Promise((r) => setTimeout(r, 30))
-    expect(order).toEqual([])
-    release()
+    try {
+      await new Promise((r) => setTimeout(r, 30))
+      expect(order).toEqual([])
+    } finally {
+      release() // a failed check must not leave the module's queue held for later tests
+    }
     expect(await first).toBe("first")
     expect(await third).toBe("third")
     expect(order).toEqual(["first done", "third ran"])
   })
+
+  test("a close that never settles holds the queue only until its run limit", async () => {
+    const hung = serializeClose(() => new Promise<string>(() => {}), 1_000, 30)
+    const next = serializeClose(async () => "next", 1_000, 1_000)
+    await expect(hung).rejects.toThrow(/did not finish within .* s .*list the tabs before retrying/)
+    expect(await next).toBe("next")
+  })
+
 
   test("a window close and a group close at once still leave one tab", async () => {
     const { tabs } = installProfile([{ id: 1, groupId: LANE, windowId: 1 }, { id: 2, groupId: -1, windowId: 2 }])

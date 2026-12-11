@@ -96,6 +96,9 @@ const BRAND = ["--title", "--color"]
 // contract instead of leaving a lax, order-dependent island.
 const POWER = ["--interval", "--since"]
 
+/** The value flags of `contexts open`, the only `contexts` verb that takes any. */
+export const CONTEXTS_OPEN_FLAGS = ["--browser", "--profile", "--timeout"]
+
 const VALUE_FLAGS_BY_CMD: Record<string, string[]> = {
   // compound
   open: COMPOUND, read: COMPOUND, act: [...COMPOUND, "--until"], inspect: COMPOUND,
@@ -124,7 +127,7 @@ const VALUE_FLAGS_BY_CMD: Record<string, string[]> = {
   // singles
   eval: [], save: SAVE, brand: BRAND, group: ["--app", "--brand"], batch: BATCH, raw: BATCH,
   monitor: MONITOR, scene: SCENE, sse: SSE, override: ["--status", "--body", "--delay", "--content-type"],
-  upgrade: [], init: [], research: RESEARCH, extensions: [], contexts: ["--browser", "--profile", "--timeout"],
+  upgrade: [], init: [], research: RESEARCH, extensions: [], contexts: CONTEXTS_OPEN_FLAGS,
   skills: SKILLS, daemon: DAEMON, manifest: [],
   keepawake: POWER, idle: POWER,
   verify: ["--app", "--ax-text", "--contains", "--count", "--file", "--gone", "--min-bytes", "--modified-within", "--selector", "--text", "--timeout", "--url", "--window-title"],
@@ -319,6 +322,11 @@ export function normalizeArgsSplit(filtered: string[]): NormalizedArgs {
     // includes single-dash tokens ("-100", "-h" is handled upstream) — they
     // are values/positionals in this grammar, never short-option groups
     positionals.push(tok)
+  }
+
+  if (cmd === "contexts" && positionals[0] !== "open") {
+    const unsupported = CONTEXTS_OPEN_FLAGS.find((flag) => flags.includes(flag))
+    if (unsupported) throw new Error(`flag '${unsupported}' is only valid with 'contexts open'.`)
   }
 
   if (cmd === "tab") {
