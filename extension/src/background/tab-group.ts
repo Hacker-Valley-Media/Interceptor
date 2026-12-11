@@ -504,10 +504,11 @@ export const KEPT_WINDOW_NOTE = "these were the profile's last tabs, so a blank 
  * stays; with none (only popup tabs close) a new window is opened, unless
  * another window still holds the profile.
  */
-export function planProfileSurvivor(tabs: ProfileTab[], closing: ReadonlySet<number>): SurvivorPlan {
+export function planProfileSurvivor(tabs: ProfileTab[], closing: ReadonlySet<number>, leaving: ReadonlySet<number> = new Set()): SurvivorPlan {
   const going = tabs.filter((t) => closing.has(t.id))
   if (going.length === 0) return { kind: "none" } // nothing to close exists; tabs.remove reports it
-  const staying = tabs.filter((t) => !closing.has(t.id) && !t.incognito)
+  // `leaving`: tabs another close is still removing. They may go any moment, so they do not count as staying.
+  const staying = tabs.filter((t) => !closing.has(t.id) && !leaving.has(t.id) && !t.incognito)
   if (staying.some((t) => t.normal)) return { kind: "none" }
   const home = going.find((t) => t.normal && !t.incognito)
   if (home) return { kind: "tab", windowId: home.windowId }
@@ -522,21 +523,51 @@ export async function profileSurvivorPlan(tabIds: number[]): Promise<SurvivorPla
   const tabs = all
     .filter((t): t is chrome.tabs.Tab & { id: number } => typeof t.id === "number" && typeof t.windowId === "number")
     .map((t) => ({ id: t.id, windowId: t.windowId, normal: normalIds.has(t.id), incognito: t.incognito === true }))
-  return planProfileSurvivor(tabs, new Set(tabIds))
+  return planProfileSurvivor(tabs, new Set(tabIds), new Set(removing.keys()))
+}
+
+/** A close's turn in the queue. `timedOut` turns true once it ran past its run limit and the queue moved on. */
+export type CloseTurn = { readonly timedOut: boolean }
+
+// Tabs whose removal was asked for and has not settled, with how many asks.
+// Closes run one at a time, so this matters only once a close ran past its
+// limit while its removal was in flight: those tabs may still go, so no later
+// close may count them as the ones that keep the profile open.
+const removing = new Map<number, number>()
+
+/** Throws when `turn` ran out: a close past its limit must change nothing more, since later closes have planned without it. */
+function stillOurTurn(turn: CloseTurn | undefined): void {
+  if (turn?.timedOut) throw new Error("this close ran past its time limit and stopped before changing anything more")
+}
+
+/** Runs `remove` for `tabIds` unless `turn` ran out; until it settles, those tabs count as going for every other close. */
+export async function removeInTurn<T>(turn: CloseTurn | undefined, tabIds: number[], remove: () => Promise<T>): Promise<T> {
+  stillOurTurn(turn)
+  for (const id of tabIds) removing.set(id, (removing.get(id) ?? 0) + 1)
+  try {
+    return await remove()
+  } finally {
+    for (const id of tabIds) {
+      const left = (removing.get(id) ?? 1) - 1
+      if (left > 0) removing.set(id, left)
+      else removing.delete(id)
+    }
+  }
 }
 
 export type CloseResult = { keptBlankTab?: number }
 
 const messageOf = (err: unknown) => err instanceof Error ? err.message : String(err)
 
-/** The unqueued close: blank tab first when needed, then ungroup and remove. Callers hold the close queue. */
-export async function removeKeepingProfile(tabIds: number[]): Promise<CloseResult> {
+/** The unqueued close: blank tab first when needed, then ungroup and remove. Callers hold the close queue and pass its turn. */
+export async function removeKeepingProfile(tabIds: number[], turn?: CloseTurn): Promise<CloseResult> {
   let plan: SurvivorPlan
   try {
     plan = await profileSurvivorPlan(tabIds)
   } catch (err) {
     throw new Error(`nothing was closed: the profile's tabs could not be read to check whether these are its last (${messageOf(err)}). Retry.`)
   }
+  stillOurTurn(turn)
   let keptBlankTab: number | undefined
   if (plan.kind !== "none") {
     try {
@@ -547,9 +578,10 @@ export async function removeKeepingProfile(tabIds: number[]): Promise<CloseResul
       throw new Error(`nothing was closed: these are the profile's last tabs, and the blank tab that keeps its window open could not be opened (${messageOf(err)})`)
     }
   }
+  stillOurTurn(turn)
   await ungroupBeforeClose(tabIds)
   try {
-    await chrome.tabs.remove(tabIds)
+    await removeInTurn(turn, tabIds, () => chrome.tabs.remove(tabIds))
   } catch (err) {
     if (keptBlankTab === undefined) throw err
     throw new Error(`${messageOf(err)} (blank tab ${keptBlankTab} was opened first to keep the profile open)`)
@@ -564,19 +596,26 @@ export async function removeKeepingProfile(tabIds: number[]): Promise<CloseResul
 // close holds the queue at most CLOSE_RUN_LIMIT_MS: a chrome.* call can hang for
 // good in a long-lived MV3 worker (capabilities/windows.ts), and a hung close
 // must not refuse every later one. Wait plus run stays inside the CLI's 15 s.
+// A close past its limit is not cancelled, so it must not overlap the next: its
+// turn is marked timed out, it stops before its next change (stillOurTurn), and
+// a removal already in flight keeps its tabs counted as going (removeInTurn).
 export const CLOSE_QUEUE_WAIT_MS = 5_000
 export const CLOSE_RUN_LIMIT_MS = 8_000
 let closeQueue: Promise<unknown> = Promise.resolve()
 
-export function serializeClose<T>(close: () => Promise<T>, waitMs = CLOSE_QUEUE_WAIT_MS, runMs = CLOSE_RUN_LIMIT_MS): Promise<T> {
+export function serializeClose<T>(close: (turn: CloseTurn) => Promise<T>, waitMs = CLOSE_QUEUE_WAIT_MS, runMs = CLOSE_RUN_LIMIT_MS): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   let expired = false
   const turn = closeQueue.then(() => {
     clearTimeout(timer)
     if (expired) throw new Error("nothing was closed: an earlier close is still running")
+    const state = { timedOut: false }
     return new Promise<T>((resolve, reject) => {
-      const limit = setTimeout(() => reject(new Error(`the close did not finish within ${runMs / 1000} s (the browser may be stuck); it may still complete, so list the tabs before retrying`)), runMs)
-      close().then(resolve, reject).finally(() => clearTimeout(limit))
+      const limit = setTimeout(() => {
+        state.timedOut = true // before the queue moves on, so the next close never plans around a step this one could still take
+        reject(new Error(`the close did not finish within ${runMs / 1000} s (the browser may be stuck); it may still complete, so list the tabs before retrying`))
+      }, runMs)
+      close(state).then(resolve, reject).finally(() => clearTimeout(limit))
     })
   })
   closeQueue = turn.catch(() => {})
@@ -595,7 +634,21 @@ export function serializeClose<T>(close: () => Promise<T>, waitMs = CLOSE_QUEUE_
  * through here (tab close, group close, the idle sweep, the reopen race).
  */
 export function removeTabsAndEmptiedGroups(tabIds: number[]): Promise<CloseResult> {
-  return serializeClose(() => removeKeepingProfile(tabIds))
+  return serializeClose((turn) => removeKeepingProfile(tabIds, turn))
+}
+
+/** How long a close nobody waits on (removeTabsLater) waits for its turn. */
+export const CLOSE_LATER_WAIT_MS = 60_000
+
+/**
+ * A queued close that no caller waits on, for cleanup that must not be dropped
+ * when the queue is busy past CLOSE_QUEUE_WAIT_MS (the reopen race). It still
+ * runs in the queue: a close outside it could count tabs that another close is
+ * about to remove as the ones that stay.
+ */
+export function removeTabsLater(tabIds: number[], waitMs = CLOSE_LATER_WAIT_MS): void {
+  void serializeClose((turn) => removeKeepingProfile(tabIds, turn), waitMs)
+    .catch((err) => console.warn(`removeTabsLater: tab(s) ${tabIds.join(",")} were not closed:`, err))
 }
 
 export async function isTabInInterceptorGroup(tabId: number): Promise<boolean> {

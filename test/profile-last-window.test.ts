@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import {
   namedGroups,
   planProfileSurvivor,
+  removeKeepingProfile,
   removeTabsAndEmptiedGroups,
+  removeTabsLater,
   serializeClose,
   KEPT_WINDOW_NOTE,
   type ProfileTab,
@@ -259,6 +261,62 @@ describe("no agent close takes the profile's last window", () => {
     expect(await next).toBe("next")
   })
 
+
+  /** A gate a mock call waits on, and a promise that settles once the call is waiting. */
+  function gate() {
+    let open!: () => void
+    let entered!: () => void
+    const opened = new Promise<void>((r) => { open = r })
+    const reached = new Promise<void>((r) => { entered = r })
+    return { open, reached, wait: async () => { entered(); await opened } }
+  }
+
+  test("a close past its limit stops before it removes, so it cannot take the tab a later close kept", async () => {
+    // Two tabs: closing A plans that B stays, then hangs; B's close then plans that A stays.
+    const { tabs, log } = installProfile([{ id: 1, groupId: LANE, windowId: 1 }, { id: 2, groupId: OTHER, windowId: 1 }])
+    const chromeMock = g.chrome as { tabs: Record<string, (ids: number | number[]) => Promise<unknown>> }
+    const ungroup = chromeMock.tabs.ungroup
+    const hang = gate()
+    chromeMock.tabs.ungroup = async (ids) => { if ([ids].flat().includes(1)) await hang.wait(); return ungroup(ids) }
+    const first = serializeClose((turn) => removeKeepingProfile([1], turn), 1_000, 200)
+    await hang.reached
+    await expect(first).rejects.toThrow(/did not finish within/)
+    await serializeClose((turn) => removeKeepingProfile([2], turn), 1_000, 1_000)
+    hang.open()
+    await new Promise((r) => setTimeout(r, 30))
+    expect(log.includes("remove 1")).toBe(false)
+    expect(tabs.map((t) => t.id)).toEqual([1])
+  })
+
+  test("tabs a timed-out close is still removing count as going, so a later close keeps a blank tab", async () => {
+    const { tabs, log } = installProfile([{ id: 1, groupId: LANE, windowId: 1 }, { id: 2, groupId: OTHER, windowId: 1 }])
+    const chromeMock = g.chrome as { tabs: Record<string, (ids: number | number[]) => Promise<unknown>> }
+    const remove = chromeMock.tabs.remove
+    const hang = gate()
+    chromeMock.tabs.remove = async (ids) => { if ([ids].flat().includes(1)) await hang.wait(); return remove(ids) }
+    const first = serializeClose((turn) => removeKeepingProfile([1], turn), 1_000, 200)
+    await hang.reached
+    await expect(first).rejects.toThrow(/did not finish within/)
+    const second = await serializeClose((turn) => removeKeepingProfile([2], turn), 1_000, 1_000)
+    expect(second.keptBlankTab).toBeNumber()
+    hang.open()
+    await new Promise((r) => setTimeout(r, 30))
+    expect(log.some((l) => l.startsWith("create"))).toBe(true)
+    expect(tabs.map((t) => t.id)).toEqual([second.keptBlankTab!])
+  })
+
+  test("a close nobody waits on still waits its turn in the queue", async () => {
+    const { log } = installProfile([{ id: 1, groupId: -1, windowId: 1 }, { id: 2, groupId: LANE, windowId: 1 }])
+    let release!: () => void
+    const holding = serializeClose(() => new Promise<void>((r) => { release = r }), 1_000, 5_000)
+    removeTabsLater([2], 1_000)
+    await new Promise((r) => setTimeout(r, 50))
+    expect(log.includes("remove 2")).toBe(false)
+    release()
+    await holding
+    await new Promise((r) => setTimeout(r, 50))
+    expect(log.includes("remove 2")).toBe(true)
+  })
 
   test("a window close and a group close at once still leave one tab", async () => {
     const { tabs } = installProfile([{ id: 1, groupId: LANE, windowId: 1 }, { id: 2, groupId: -1, windowId: 2 }])

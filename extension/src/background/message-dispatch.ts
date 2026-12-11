@@ -2,7 +2,7 @@ import { sendToHost, activeTransport, connectToHost, connectWsChannel } from "./
 import {
   SENSITIVE_ACTIONS, verifyTabUrl, hasTabGroupApi, hydrateNamedGroups, readoptNamedGroups, labelForGroupId,
   GROUP_LABEL_RE, ensureNamedGroup, isTabInNamedGroup, isTabInAnyManagedGroup, anyManagedGroupKnown, transferringTabOwner,
-  removeTabsAndEmptiedGroups, removeKeepingProfile
+  removeTabsAndEmptiedGroups, removeTabsLater
 } from "./tab-group"
 import { routeAction } from "./router"
 import { needsTab } from "./no-tab-actions"
@@ -275,10 +275,11 @@ export async function handleDaemonMessage(msg: {
         const created = await handleTabActions({ type: "tab_create", url: reaped.url, group: groupLabel, reuse: false }, -1).catch(() => null)
         const newId = (created?.data as { tabId?: number } | undefined)?.tabId
         // A group close that landed while the tab was being created wins. When
-        // the close queue is busy past its wait, the tab is closed outside it,
-        // so it never stays behind in the group that was closed.
+        // the close queue is busy past its wait, the close is queued again with
+        // nobody waiting on it, so the tab never stays behind in the closed group
+        // and never closes outside the queue.
         if (created?.success && typeof newId === "number" && await reopenFloor(groupLabel!) >= reaped.closedAt) {
-          await removeTabsAndEmptiedGroups([newId]).catch(() => removeKeepingProfile([newId])).catch(() => undefined)
+          await removeTabsAndEmptiedGroups([newId]).catch(() => removeTabsLater([newId]))
         } else if (created?.success && typeof newId === "number") {
           await setReopenFloor(groupLabel!)
           await waitForTabLoad(newId).catch(() => undefined)
