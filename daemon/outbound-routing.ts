@@ -56,6 +56,18 @@ export function applyDefaultContext(contextId: string | undefined, defaultContex
   return { contextId: defaultContextId, fromDefault: true }
 }
 
+/**
+ * A browser context drops when its profile closes (the profile's last window
+ * went); `contexts open` brings it back. Not for cdp:/ios:/app: contexts or
+ * Safari, which are not Chromium profiles.
+ */
+function reopenHint(contextId: string): string {
+  if (contextId.includes(":") || contextId === "safari") return ""
+  // Quoted for the shell unless it is a plain word, so the command can be run as shown.
+  const arg = /^[\w.@+-]+$/.test(contextId) ? contextId : `'${contextId.replace(/'/g, "'\\''")}'`
+  return `; if its browser profile closed, reopen it: interceptor contexts open ${arg}`
+}
+
 export function validateContextRouting(input: {
   contextId?: string
   /** The contextId came from the saved default (applyDefaultContext). */
@@ -78,7 +90,7 @@ export function validateContextRouting(input: {
 
   if (contextId && input.fromDefault) {
     if (connectedContexts.includes(contextId)) return { ok: true }
-    return { ok: false, code: "target_gone", error: `your saved default context '${contextId}' is not connected (connected: ${[...connectedContexts, ...auxContexts].join(", ")}); pass --context <id>, or change the default: interceptor contexts default <name>` }
+    return { ok: false, code: "target_gone", error: `your saved default context '${contextId}' is not connected (connected: ${[...connectedContexts, ...auxContexts].join(", ")}); pass --context <id>, or change the default: interceptor contexts default <name>${reopenHint(contextId)}` }
   }
 
   if (contextId) {
@@ -88,7 +100,7 @@ export function validateContextRouting(input: {
     const hint = all.length > 0
       ? ` (connected: ${all.join(", ")})`
       : " (no contexts connected)"
-    return { ok: false, code: "target_gone", error: `context '${contextId}' not found${hint}` }
+    return { ok: false, code: "target_gone", error: `context '${contextId}' not found${hint}${reopenHint(contextId)}` }
   }
 
   if (connectedContexts.length === 1) return { ok: true }
@@ -99,7 +111,7 @@ export function validateContextRouting(input: {
         : iosContexts.length ? "iOS device" : "CDP app"
       return { ok: false, code: "target_ambiguous", error: `no extensions connected; a ${label} context exists — use --context ${auxContexts.length === 1 ? auxContexts[0] : "<id>"} (${auxContexts.join(", ")})` }
     }
-    return { ok: false, code: "target_gone", error: "no extensions connected" }
+    return { ok: false, code: "target_gone", error: "no extensions connected; if a browser profile closed, reopen it: interceptor contexts open" }
   }
 
   return {

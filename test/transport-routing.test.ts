@@ -43,7 +43,7 @@ describe("daemon outbound transport routing", () => {
     expect(validateContextRouting({
       connectedContexts: [],
       nativeRelayAvailable: false,
-    })).toEqual({ ok: false, code: "target_gone", error: "no extensions connected" })
+    })).toEqual({ ok: false, code: "target_gone", error: "no extensions connected; if a browser profile closed, reopen it: interceptor contexts open" })
   })
 
   test("requires explicit context when multiple websocket contexts are connected", () => {
@@ -65,8 +65,15 @@ describe("daemon outbound transport routing", () => {
     })).toEqual({
       ok: false,
       code: "target_gone",
-      error: "context 'missing' not found (connected: chrome-main)",
+      error: "context 'missing' not found (connected: chrome-main); if its browser profile closed, reopen it: interceptor contexts open missing",
     })
+  })
+
+  test("the reopen command quotes a context id the shell would split", () => {
+    const error = (contextId: string) => (validateContextRouting({ contextId, connectedContexts: ["chrome-main"], nativeRelayAvailable: true }) as { error: string }).error
+    expect(error("work laptop")).toEndWith("interceptor contexts open 'work laptop'")
+    expect(error("it's")).toEndWith(`interceptor contexts open 'it'\\''s'`)
+    expect(error("cdp:1234")).not.toContain("contexts open")
   })
 })
 

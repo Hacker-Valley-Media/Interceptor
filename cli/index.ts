@@ -5,7 +5,7 @@ import { runSkillsCommand, maybeEmitSkillsHint } from "./commands/skills"
 import { runManifestCommand } from "./manifest"
 import { parseTabFlag, resolveContextId, resolveGroupScope, parseGroupColorFlag } from "./parse"
 import { formatState, formatTabs, formatCookies, formatFind, formatResult, printResult } from "./format"
-import { sendCommand, sendCommandWs, setGlobalGroup, setGlobalFrame, deferDaemonStartup, type DaemonResult, type DaemonResponse, type Action } from "./transport"
+import { sendCommand, sendCommandWs, setGlobalGroup, setGlobalFrame, deferDaemonStartup, probeContexts, type DaemonResult, type DaemonResponse, type Action } from "./transport"
 import { UPLOAD_CHUNK_B64_BYTES } from "../shared/platform"
 import { readDefaultContext, setDefaultContext, userConfigPath } from "../shared/user-config"
 import { writeFileSync } from "node:fs"
@@ -444,6 +444,27 @@ async function main() {
         }
         return
       }
+      // `contexts open [<id>]`: a context drops when its browser profile closes
+      // (the profile's last window went). Find that profile, open it, and wait
+      // until the context connects again.
+      if (filtered[1] === "open") {
+        const { runContextsOpen } = await import("./lib/context-profiles")
+        // The first ask starts the daemon if needed; the polls after it use the
+        // quiet probe, since sendCommand traces every request on a terminal.
+        let asked = false
+        process.exitCode = await runContextsOpen(filtered.slice(2), jsonMode, globalContextId, async () => {
+          if (asked) {
+            const ids = await probeContexts(1_500)
+            if (!ids) throw new Error("the daemon did not answer")
+            return ids
+          }
+          asked = true
+          const response = await sendCommand({ type: "contexts" }, undefined, undefined)
+          const data = Array.isArray(response.result.data) ? response.result.data as Array<string | { contextId: string }> : []
+          return data.map(e => typeof e === "string" ? e : e.contextId)
+        })
+        return
+      }
       // `contexts rename <name>`: give the targeted extension copy a context
       // name (what the popup does). Needed once after the store-key switch,
       // which gave unpacked copies a new ID and therefore fresh storage.
@@ -472,7 +493,7 @@ async function main() {
       }
       const unknown = filtered.slice(1).find(word => !word.startsWith("-"))
       if (unknown) {
-        console.error(`error: unknown contexts verb '${unknown}'. Use contexts [--verbose], default or rename.`)
+        console.error(`error: unknown contexts verb '${unknown}'. Use contexts [--verbose], default, rename or open.`)
         process.exit(1)
       }
       const verbose = filtered.includes("--verbose")

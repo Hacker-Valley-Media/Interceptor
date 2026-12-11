@@ -212,51 +212,30 @@ describe("planGroupPurge (T3a)", () => {
     // Same shape the guarded sweep would refuse entirely (unknown focus
     // protects every active tab; pinned is never swept).
     expect(selectSweepCandidates(tabs, ctx([[1, 2]], null))).toEqual([])
-    const plan = planGroupPurge(tabs, 20, null)
+    const plan = planGroupPurge(tabs, null)
     expect(plan.closeIds.sort()).toEqual([1, 2])
     expect(plan.deferred).toBe(false)
   })
 
   test("waits while the group holds the OS-focused window's active tab", () => {
     const tabs = [mkTab({ id: 1, active: true, windowId: 7 }), mkTab({ id: 2, windowId: 7 })]
-    expect(planGroupPurge(tabs, 20, 7)).toEqual({ closeIds: [], needsSurvivorTab: false, deferred: true })
+    expect(planGroupPurge(tabs, 7)).toEqual({ closeIds: [], deferred: true })
     // The active tab of some OTHER window is not the person's current tab.
-    expect(planGroupPurge(tabs, 20, 8).deferred).toBe(false)
+    expect(planGroupPurge(tabs, 8).deferred).toBe(false)
     // Browser not frontmost (focus unknown): the overnight-run case still purges.
-    expect(planGroupPurge(tabs, 20, null).closeIds.sort()).toEqual([1, 2])
+    expect(planGroupPurge(tabs, null).closeIds.sort()).toEqual([1, 2])
   })
 
   test("waits while any tab in the group is audible, focused or not", () => {
     const tabs = [mkTab({ id: 1 }), mkTab({ id: 2, audible: true })]
-    expect(planGroupPurge(tabs, 20, null)).toEqual({ closeIds: [], needsSurvivorTab: false, deferred: true })
+    expect(planGroupPurge(tabs, null)).toEqual({ closeIds: [], deferred: true })
   })
 
-  test("a deferred group never asks for a survivor tab", () => {
-    expect(planGroupPurge([mkTab({ id: 1, audible: true })], 1, null).needsSurvivorTab).toBe(false)
-  })
+  // Keeping the profile open when the group is its last tabs is the close
+  // path's job (removeTabsAndEmptiedGroups): test/profile-last-window.test.ts.
 
-  test("an unreadable tab count (0) always asks for the survivor", () => {
-    expect(planGroupPurge([mkTab({ id: 1 }), mkTab({ id: 2 })], 0).needsSurvivorTab).toBe(true)
-  })
-
-  test("no survivor tab while other tabs remain in the profile", () => {
-    const tabs = [mkTab({ id: 1 }), mkTab({ id: 2 })]
-    expect(planGroupPurge(tabs, 5).needsSurvivorTab).toBe(false)
-  })
-
-  test("a group that IS the whole profile gets a survivor tab (closing it all quits the browser)", () => {
-    const tabs = [mkTab({ id: 1 }), mkTab({ id: 2 })]
-    expect(planGroupPurge(tabs, 2).needsSurvivorTab).toBe(true)
-  })
-
-  test("a stale-high profile count still triggers the survivor tab when it undercounts", () => {
-    // remaining can only be stale-HIGH mid-tick; an equal count is the boundary.
-    expect(planGroupPurge([mkTab({ id: 1 })], 1).needsSurvivorTab).toBe(true)
-    expect(planGroupPurge([mkTab({ id: 1 })], 2).needsSurvivorTab).toBe(false)
-  })
-
-  test("an empty group closes nothing and needs no survivor", () => {
-    expect(planGroupPurge([], 0)).toEqual({ closeIds: [], needsSurvivorTab: false, deferred: false })
+  test("an empty group closes nothing", () => {
+    expect(planGroupPurge([], null)).toEqual({ closeIds: [], deferred: false })
   })
 })
 
