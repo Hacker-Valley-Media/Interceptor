@@ -234,8 +234,22 @@ describe("contexts open", () => {
     expect(r.out).toMatch(/did not connect within .*Do not open it again: run 'interceptor diagnose extension'/)
   })
 
+  test("a launch that fails after it starts is reported as a failed open", async () => {
+    profile("chrome", "Profile 1", "Work", "work")
+    const out: string[] = []
+    const code = await runContextsOpen(["work"], false, undefined, async () => [], {
+      focus: null,
+      graceMs: 0,
+      open: async () => "ENOENT: no such file or directory, posix_spawn '/usr/bin/google-chrome'",
+      log: (l) => out.push(l),
+      err: (l) => out.push(l),
+    })
+    expect(code).toBe(1)
+    expect(out.join("\n")).toMatch(/could not open Google Chrome profile "Work": ENOENT/)
+  })
+
   test("bad flags are refused before anything opens", async () => {
-    for (const args of [["work", "--bogus"], ["work", "--browser", "netscape"], ["work", "--timeout", "0"], ["a", "b"], ["work", "--timeout"], ["work", "--profile"], ["work", "--browser", "--json"]]) {
+    for (const args of [["work", "--bogus"], ["work", "--browser", "netscape"], ["work", "--timeout", "0"], ["work", "--timeout", "Infinity"], ["a", "b"], ["work", "--timeout"], ["work", "--profile"], ["work", "--browser", "--json"]]) {
       const r = await run(args, {})
       expect(r.code).toBe(1)
       expect(r.opened).toEqual([])

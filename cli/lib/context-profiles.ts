@@ -300,7 +300,7 @@ export function pickContextProfile(contextId: string, profiles: ContextProfile[]
  * and exits); a closed one starts with it. macOS starts it with `open -g`, so
  * LaunchServices does not bring it forward, though the browser itself may.
  */
-export function openContextProfile(p: ContextProfile): string | null {
+export async function openContextProfile(p: ContextProfile): Promise<string | null> {
   const args = [
     ...(process.env[p.browser.overrideEnv] ? [`--user-data-dir=${p.userData}`] : []),
     `--profile-directory=${p.profileDir}`,
@@ -316,8 +316,13 @@ export function openContextProfile(p: ContextProfile): string | null {
     : (p.browser.exe?.linux ?? []).map((name) => Bun.which(name)).find((path): path is string => !!path) ?? null
   if (!exe) return `could not find ${p.browser.label}'s program`
   // No windowsHide: it would start a closed browser with its first window hidden.
-  spawn(exe, args, { detached: true, stdio: "ignore" }).unref()
-  return null
+  // A launch failure (a wrapper script whose interpreter is gone) arrives as an
+  // 'error' event after spawn returns; unheard, it would end the CLI.
+  return await new Promise<string | null>((resolve) => {
+    const child = spawn(exe, args, { detached: true, stdio: "ignore" })
+    child.once("error", (e) => resolve(e.message))
+    child.once("spawn", () => { child.unref(); resolve(null) })
+  })
 }
 
 /** Poll until `contextId` is connected or the deadline passes; `tick` runs between polls. */
@@ -439,7 +444,7 @@ export async function runContextsOpen(
   jsonMode: boolean,
   fallbackId: string | undefined,
   connected: () => Promise<string[]>,
-  deps: { find?: typeof findContextProfiles; open?: typeof openContextProfile; focus?: FocusControl | null; graceMs?: number; log?: (line: string) => void; err?: (line: string) => void } = {},
+  deps: { find?: typeof findContextProfiles; open?: (p: ContextProfile) => string | null | Promise<string | null>; focus?: FocusControl | null; graceMs?: number; log?: (line: string) => void; err?: (line: string) => void } = {},
 ): Promise<number> {
   const log = deps.log ?? ((l: string) => console.log(l))
   const err = deps.err ?? ((l: string) => console.error(l))
@@ -456,7 +461,7 @@ export async function runContextsOpen(
   const positional = args.filter((a, i) => !a.startsWith("--") && !VALUE_FLAGS.includes(args[i - 1]))
   const unknown = args.find((a) => a.startsWith("--") && ![...VALUE_FLAGS, "--json"].includes(a))
   const missingValue = VALUE_FLAGS.some((f) => args.includes(f) && (valueOf(f) === undefined || valueOf(f)!.startsWith("--")))
-  if (unknown || missingValue || positional.length > 1 || !(timeoutMs > 0) || (browserKey !== undefined && !REPAIR_BROWSERS.some((b) => b.key === browserKey))) {
+  if (unknown || missingValue || positional.length > 1 || !(Number.isFinite(timeoutMs) && timeoutMs > 0) || (browserKey !== undefined && !REPAIR_BROWSERS.some((b) => b.key === browserKey))) {
     return fail(`usage: ${CONTEXTS_OPEN_USAGE}; --browser takes one of ${REPAIR_BROWSERS.map((b) => b.key).join(", ")}`)
   }
   const contextId = positional[0] ?? fallbackId
@@ -486,7 +491,7 @@ export async function runContextsOpen(
     return 0
   }
   const keeper = focusKeeper(deps.focus !== undefined ? deps.focus : process.platform === "darwin" ? macFocus : null, p.browser.bundleId)
-  const launchError = (deps.open ?? openContextProfile)(p)
+  const launchError = await (deps.open ?? openContextProfile)(p)
   if (launchError) return fail(`could not open ${where}: ${launchError}`, { contextId, ...profile })
   const started = Date.now()
   const back = await waitForContext(contextId, timeoutMs, connected, 100, keeper.check)

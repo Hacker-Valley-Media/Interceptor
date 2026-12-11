@@ -547,21 +547,28 @@ export async function removeKeepingProfile(tabIds: number[]): Promise<CloseResul
 }
 
 // One close at a time: two agents closing the profile's last two groups at once
-// would each count the other's tabs as the ones that stay. A close that hangs
-// (a wedged chrome.* call) holds the next one for at most CLOSE_QUEUE_WAIT_MS.
-const CLOSE_QUEUE_WAIT_MS = 5_000
+// would each count the other's tabs as the ones that stay. A close waits at most
+// CLOSE_QUEUE_WAIT_MS for its turn; past that it is refused and never runs, and
+// the queue stays behind the close still running, so none can overtake it.
+export const CLOSE_QUEUE_WAIT_MS = 5_000
 let closeQueue: Promise<unknown> = Promise.resolve()
 
-export function serializeClose<T>(close: () => Promise<T>): Promise<T> {
-  const prior = closeQueue
-  const run = (async () => {
-    let timer: ReturnType<typeof setTimeout> | undefined
-    await Promise.race([prior, new Promise((resolve) => { timer = setTimeout(resolve, CLOSE_QUEUE_WAIT_MS) })])
+export function serializeClose<T>(close: () => Promise<T>, waitMs = CLOSE_QUEUE_WAIT_MS): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let expired = false
+  const turn = closeQueue.then(() => {
     clearTimeout(timer)
+    if (expired) throw new Error("nothing was closed: an earlier close is still running")
     return close()
-  })()
-  closeQueue = run.catch(() => {})
-  return run
+  })
+  closeQueue = turn.catch(() => {})
+  const refused = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      expired = true
+      reject(new Error(`nothing was closed: an earlier close was still running after ${waitMs / 1000} s. Retry.`))
+    }, waitMs)
+  })
+  return Promise.race([turn, refused])
 }
 
 /**

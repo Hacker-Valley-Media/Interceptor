@@ -1,4 +1,4 @@
-import { addTabToInterceptorGroup, addTabToNamedGroup, GROUP_LABEL_RE, hydrateNamedGroups, hasTabGroupApi, readoptNamedGroups, isTabInInterceptorGroup, labelForGroupId, moveNamedGroupToWindow, ungroupBeforeClose, profileSurvivorPlan, removeKeepingProfile, serializeClose, KEPT_WINDOW_NOTE } from "../tab-group"
+import { addTabToInterceptorGroup, addTabToNamedGroup, GROUP_LABEL_RE, hydrateNamedGroups, hasTabGroupApi, readoptNamedGroups, isTabInInterceptorGroup, labelForGroupId, moveNamedGroupToWindow, ungroupBeforeClose, profileSurvivorPlan, removeKeepingProfile, serializeClose, CLOSE_QUEUE_WAIT_MS, KEPT_WINDOW_NOTE } from "../tab-group"
 
 type ActionResult = { success: boolean; error?: string; data?: unknown; tabId?: number }
 
@@ -197,8 +197,9 @@ export async function handleWindowActions(
         const windowId = windowIdFromAction(action)
         if (windowId === undefined) return { success: false, error: "window_close requires a window id" }
         // In the close queue, so a group close running at the same time cannot
-        // count this window's tabs as the ones that stay.
-        return await serializeClose(async (): Promise<ActionResult> => {
+        // count this window's tabs as the ones that stay. The removal holds the
+        // queue until it settles; only the reply to the caller is bounded.
+        return await withWindowTimeout("window_close", serializeClose(async (): Promise<ActionResult> => {
           // The profile's last window is emptied to a blank tab instead of
           // closed: closing it unloads the profile and this context with it.
           let lastWindowTabs: number[] | null = null
@@ -215,15 +216,15 @@ export async function handleWindowActions(
             if (!lastWindowTabs) await ungroupBeforeClose(ids)
           })(), WINDOW_CLOSE_PREP_TIMEOUT_MS).catch(() => {})
           if (lastWindowTabs) {
-            const { keptBlankTab } = await withWindowTimeout("window_close", removeKeepingProfile(lastWindowTabs))
+            const { keptBlankTab } = await removeKeepingProfile(lastWindowTabs)
             return { success: true, data: { windowId, keptBlankTab, note: KEPT_WINDOW_NOTE } }
           }
           if (!checked && await mayBeProfilesLastWindow(windowId)) {
             return { success: false, error: `window ${windowId} was not closed: its tabs could not be read, and it may be the profile's last window (closing that closes the profile and this context). Retry, or close your tabs with 'interceptor group close'.` }
           }
-          await withWindowTimeout("window_close", chrome.windows.remove(windowId))
+          await chrome.windows.remove(windowId)
           return { success: true }
-        })
+        }), WINDOW_CLOSE_PREP_TIMEOUT_MS + CLOSE_QUEUE_WAIT_MS + WINDOW_OP_TIMEOUT_MS)
       }
 
       case "window_focus": {

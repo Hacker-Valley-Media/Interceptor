@@ -3,6 +3,7 @@ import {
   namedGroups,
   planProfileSurvivor,
   removeTabsAndEmptiedGroups,
+  serializeClose,
   KEPT_WINDOW_NOTE,
   type ProfileTab,
 } from "../extension/src/background/tab-group"
@@ -201,6 +202,21 @@ describe("no agent close takes the profile's last window", () => {
       if (!closes) expect(result.error).toMatch(/not closed: .*profile's last window/)
       expect(log.includes("close window 1")).toBe(closes)
     }
+  })
+
+  test("a close still waiting when its wait ends is refused, never run, and later closes stay behind the running one", async () => {
+    let release!: () => void
+    const order: string[] = []
+    const first = serializeClose(() => new Promise<string>((r) => { release = () => { order.push("first done"); r("first") } }))
+    const second = serializeClose(async () => { order.push("second ran"); return "second" }, 20)
+    await expect(second).rejects.toThrow(/nothing was closed: an earlier close was still running/)
+    const third = serializeClose(async () => { order.push("third ran"); return "third" }, 1_000)
+    await new Promise((r) => setTimeout(r, 30))
+    expect(order).toEqual([])
+    release()
+    expect(await first).toBe("first")
+    expect(await third).toBe("third")
+    expect(order).toEqual(["first done", "third ran"])
   })
 
   test("a window close and a group close at once still leave one tab", async () => {

@@ -62,6 +62,7 @@ Known foreground case: `app launch` of a Store app starts it through the activat
 - The native surface is background-first by default. Only `interceptor desktop app activate <name>` and `interceptor desktop open <name> --activate` intentionally move focus. <!-- os:win32,linux -->
 - If multiple browser profiles are connected, run `interceptor contexts` and pass `--context <id>`.
 - **A context that is gone (`context '<id>' not found`) means its browser profile closed. Run `interceptor contexts open <id>` and continue in that context once it is back. Never switch to another context, profile or browser, and never sign in somewhere else to continue: each context is its own signed-in account.** If `contexts open` says the context did not connect, stop and tell the user; do not run it again. Closing your own tabs, group or window never closes the profile.
+- Safari is the exception: `context 'safari' not found` means its background worker is asleep between commands, not that a profile closed. Re-issue the command; do not run `contexts open safari`. <!-- os:darwin -->
 - Safari registers as `safari`; use `interceptor --context safari <verb>` for page content and `interceptor macos` for Safari chrome or native fallbacks. <!-- os:darwin -->
 - Prefer compound commands (`open`, `read`, `act`, `inspect`) and structured reads before screenshots.
 - The zero-CDP browser rule governs the user's real Chrome/Brave/Safari web session. For owned Electron apps, `interceptor macos cdp` and `interceptor macos cdp app` are intentional app-control surfaces. <!-- os:darwin -->
