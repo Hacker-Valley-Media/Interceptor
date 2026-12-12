@@ -1,3 +1,7 @@
+import { APP_CONTEXT_PREFIX, CDP_CONTEXT_PREFIX } from "../shared/cdp-app"
+import { IOS_CONTEXT_PREFIX } from "../shared/ios-device"
+import { NATIVE_CONTEXT_PREFIX } from "../shared/native-agent"
+
 export type OutboundTransport = "relay" | "ws" | "native" | "queue"
 export type ContextRoutingValidation =
   | { ok: true }
@@ -56,6 +60,37 @@ export function applyDefaultContext(contextId: string | undefined, defaultContex
   return { contextId: defaultContextId, fromDefault: true }
 }
 
+/** Contexts that are not browser profiles; a browser context may still have a colon in its name. */
+const NOT_A_PROFILE = [APP_CONTEXT_PREFIX, CDP_CONTEXT_PREFIX, IOS_CONTEXT_PREFIX, NATIVE_CONTEXT_PREFIX]
+
+/**
+ * The id as one shell word. On Windows the shell may be PowerShell, cmd or Git
+ * Bash: double quotes read the same in all three unless the id holds one of
+ * `"$` and backtick, and then PowerShell's single quotes (a quote doubled) are used.
+ */
+export function shellWord(value: string, platform: string = process.platform): string {
+  if (/^[\w.@+-]+$/.test(value)) return value
+  if (platform !== "win32") return `'${value.replace(/'/g, "'\\''")}'`
+  return /["$`]/.test(value) ? `'${value.replace(/'/g, "''")}'` : `"${value}"`
+}
+
+/**
+ * A browser context drops when its profile closes (the profile's last window
+ * went); `contexts open` brings it back. Not for app:/cdp:/ios:/runtime:
+ * contexts or Safari, which are not Chromium profiles.
+ */
+export function reopenHint(contextId: string, platform: string = process.platform): string {
+  if (contextId === "safari" || NOT_A_PROFILE.some((prefix) => contextId.startsWith(prefix))) return ""
+  // An id that starts with "--" would read as a flag: it goes in the environment instead.
+  if (contextId.startsWith("--")) {
+    const command = platform === "win32"
+      ? `$env:INTERCEPTOR_CONTEXT='${contextId.replace(/'/g, "''")}'; interceptor contexts open` // PowerShell: a bare --work would parse as an operator
+      : `INTERCEPTOR_CONTEXT=${shellWord(contextId, platform)} interceptor contexts open`
+    return `; if its browser profile closed, reopen it: ${command}`
+  }
+  return `; if its browser profile closed, reopen it: interceptor contexts open ${shellWord(contextId, platform)}`
+}
+
 export function validateContextRouting(input: {
   contextId?: string
   /** The contextId came from the saved default (applyDefaultContext). */
@@ -78,7 +113,7 @@ export function validateContextRouting(input: {
 
   if (contextId && input.fromDefault) {
     if (connectedContexts.includes(contextId)) return { ok: true }
-    return { ok: false, code: "target_gone", error: `your saved default context '${contextId}' is not connected (connected: ${[...connectedContexts, ...auxContexts].join(", ")}); pass --context <id>, or change the default: interceptor contexts default <name>` }
+    return { ok: false, code: "target_gone", error: `your saved default context '${contextId}' is not connected (connected: ${[...connectedContexts, ...auxContexts].join(", ")}); pass --context <id>, or change the default: interceptor contexts default <name>${reopenHint(contextId)}` }
   }
 
   if (contextId) {
@@ -88,7 +123,7 @@ export function validateContextRouting(input: {
     const hint = all.length > 0
       ? ` (connected: ${all.join(", ")})`
       : " (no contexts connected)"
-    return { ok: false, code: "target_gone", error: `context '${contextId}' not found${hint}` }
+    return { ok: false, code: "target_gone", error: `context '${contextId}' not found${hint}${reopenHint(contextId)}` }
   }
 
   if (connectedContexts.length === 1) return { ok: true }
@@ -99,7 +134,7 @@ export function validateContextRouting(input: {
         : iosContexts.length ? "iOS device" : "CDP app"
       return { ok: false, code: "target_ambiguous", error: `no extensions connected; a ${label} context exists — use --context ${auxContexts.length === 1 ? auxContexts[0] : "<id>"} (${auxContexts.join(", ")})` }
     }
-    return { ok: false, code: "target_gone", error: "no extensions connected" }
+    return { ok: false, code: "target_gone", error: "no extensions connected; if a browser profile closed, reopen it: interceptor contexts open" }
   }
 
   return {
