@@ -10,7 +10,7 @@ import {
   type ProfileTab,
 } from "../extension/src/background/tab-group"
 import { handleTabActions } from "../extension/src/background/capabilities/tabs"
-import { handleWindowActions } from "../extension/src/background/capabilities/windows"
+import { closeWindowKeepingProfile, handleWindowActions } from "../extension/src/background/capabilities/windows"
 
 // When a profile's last window closes, Chrome unloads the profile and its
 // extensions stop: the context drops from the daemon until a person opens the
@@ -88,12 +88,28 @@ function installProfile(initial: Tab[], opts: { createThrows?: boolean; noWindow
   return { tabs, log }
 }
 
+// Gates a test opened: each is opened after the test, so a failed check never
+// leaves a close hung (and its tabs counted as going) for the tests after it.
+const gates: Array<() => void> = []
+
+/** A gate a mock call waits on, and a promise that settles once the call is waiting. */
+function gate() {
+  let open!: () => void
+  let entered!: () => void
+  const opened = new Promise<void>((r) => { open = r })
+  const reached = new Promise<void>((r) => { entered = r })
+  gates.push(open)
+  return { open, reached, wait: async () => { entered(); await opened } }
+}
+
 beforeEach(() => {
   savedChrome = g.chrome
   namedGroups.set("lane1", LANE)
   namedGroups.set("lane2", OTHER)
 })
-afterEach(() => {
+afterEach(async () => {
+  for (const open of gates.splice(0)) open()
+  await new Promise((r) => setTimeout(r, 20)) // let the released closes settle
   namedGroups.delete("lane1")
   namedGroups.delete("lane2")
   ;(g as { chrome: unknown }).chrome = savedChrome
@@ -262,22 +278,19 @@ describe("no agent close takes the profile's last window", () => {
   })
 
 
-  /** A gate a mock call waits on, and a promise that settles once the call is waiting. */
-  function gate() {
-    let open!: () => void
-    let entered!: () => void
-    const opened = new Promise<void>((r) => { open = r })
-    const reached = new Promise<void>((r) => { entered = r })
-    return { open, reached, wait: async () => { entered(); await opened } }
-  }
-
-  test("a close past its limit stops before it removes, so it cannot take the tab a later close kept", async () => {
+  test("a close past its limit before it commits stops, so it cannot take the tab a later close kept", async () => {
     // Two tabs: closing A plans that B stays, then hangs; B's close then plans that A stays.
     const { tabs, log } = installProfile([{ id: 1, groupId: LANE, windowId: 1 }, { id: 2, groupId: OTHER, windowId: 1 }])
-    const chromeMock = g.chrome as { tabs: Record<string, (ids: number | number[]) => Promise<unknown>> }
-    const ungroup = chromeMock.tabs.ungroup
+    const chromeMock = g.chrome as { tabs: Record<string, (q?: { groupId?: number; windowId?: number; windowType?: string }) => Promise<unknown>> }
+    const query = chromeMock.tabs.query
     const hang = gate()
-    chromeMock.tabs.ungroup = async (ids) => { if ([ids].flat().includes(1)) await hang.wait(); return ungroup(ids) }
+    let held = false
+    chromeMock.tabs.query = async (q = {}) => {
+      // The first profile-wide read (A's plan) hangs past A's limit.
+      const result = await query(q)
+      if (!held && q.groupId === undefined && q.windowId === undefined && q.windowType === undefined) { held = true; await hang.wait() }
+      return result
+    }
     const first = serializeClose((turn) => removeKeepingProfile([1], turn), 1_000, 200)
     await hang.reached
     await expect(first).rejects.toThrow(/did not finish within/)
@@ -286,6 +299,24 @@ describe("no agent close takes the profile's last window", () => {
     await new Promise((r) => setTimeout(r, 30))
     expect(log.includes("remove 1")).toBe(false)
     expect(tabs.map((t) => t.id)).toEqual([1])
+  })
+
+  test("a close past its limit after it commits finishes, and a later close counts its tabs as going", async () => {
+    // A hangs in the ungroup: stopping there would leave tab 1 open outside its group.
+    const { tabs, log } = installProfile([{ id: 1, groupId: LANE, windowId: 1 }, { id: 2, groupId: OTHER, windowId: 1 }])
+    const chromeMock = g.chrome as { tabs: Record<string, (ids: number | number[]) => Promise<unknown>> }
+    const ungroup = chromeMock.tabs.ungroup
+    const hang = gate()
+    chromeMock.tabs.ungroup = async (ids) => { if ([ids].flat().includes(1)) await hang.wait(); return ungroup(ids) }
+    const first = serializeClose((turn) => removeKeepingProfile([1], turn), 1_000, 200)
+    await hang.reached
+    await expect(first).rejects.toThrow(/did not finish within/)
+    const second = await serializeClose((turn) => removeKeepingProfile([2], turn), 1_000, 1_000)
+    expect(second.keptBlankTab).toBeNumber()
+    hang.open()
+    await new Promise((r) => setTimeout(r, 30))
+    expect(log.includes("remove 1")).toBe(true)
+    expect(tabs.map((t) => t.id)).toEqual([second.keptBlankTab!])
   })
 
   test("tabs a timed-out close is still removing count as going, so a later close keeps a blank tab", async () => {
@@ -303,6 +334,46 @@ describe("no agent close takes the profile's last window", () => {
     await new Promise((r) => setTimeout(r, 30))
     expect(log.some((l) => l.startsWith("create"))).toBe(true)
     expect(tabs.map((t) => t.id)).toEqual([second.keptBlankTab!])
+  })
+
+  test("a window a timed-out close is still removing does not count as holding the profile", async () => {
+    // Profile-wide reads fail, so both closes fall back to counting windows.
+    const { tabs, log } = installProfile([{ id: 1, groupId: -1, windowId: 1 }, { id: 2, groupId: -1, windowId: 2 }])
+    const chromeMock = g.chrome as { tabs: Record<string, (q?: { windowId?: number; groupId?: number }) => Promise<unknown>>; windows: Record<string, (id: number) => Promise<unknown>> }
+    const query = chromeMock.tabs.query
+    chromeMock.tabs.query = async (q = {}) => {
+      if (q.windowId === undefined && q.groupId === undefined) throw new Error("Tabs cannot be queried right now")
+      return query(q)
+    }
+    const removeWindow = chromeMock.windows.remove
+    const hang = gate()
+    chromeMock.windows.remove = async (id) => { if (id === 1) await hang.wait(); return removeWindow(id) }
+    const first = serializeClose((turn) => closeWindowKeepingProfile(1, turn), 1_000, 200)
+    await hang.reached
+    await expect(first).rejects.toThrow(/did not finish within/)
+    const second = await handleWindowActions({ type: "window_close", windowId: 2 }, 0)
+    expect(second.success).toBe(false)
+    expect(second.error).toMatch(/not closed: .*profile's last window/)
+    hang.open()
+    await new Promise((r) => setTimeout(r, 30))
+    expect(log).toEqual(["close window 1"])
+    expect(tabs.map((t) => t.id)).toEqual([2])
+  })
+
+  test("the step after a close runs once the tabs are gone, also when the caller stopped waiting", async () => {
+    const { tabs } = installProfile([{ id: 1, groupId: LANE, windowId: 1 }, { id: 2, groupId: -1, windowId: 1 }])
+    const chromeMock = g.chrome as { tabs: Record<string, (ids: number | number[]) => Promise<unknown>> }
+    const remove = chromeMock.tabs.remove
+    const hang = gate()
+    chromeMock.tabs.remove = async (ids) => { await hang.wait(); return remove(ids) }
+    const after: number[][] = []
+    const close = removeTabsAndEmptiedGroups([1], () => { after.push(tabs.map((t) => t.id)) }, 200)
+    await hang.reached
+    await expect(close).rejects.toThrow(/did not finish within/)
+    expect(after).toEqual([])
+    hang.open()
+    await new Promise((r) => setTimeout(r, 30))
+    expect(after).toEqual([[2]])
   })
 
   test("a close nobody waits on still waits its turn in the queue", async () => {

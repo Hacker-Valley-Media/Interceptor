@@ -46,7 +46,7 @@
  */
 
 import { spawn, spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { createConnection } from "node:net"
 import { homedir, hostname } from "node:os"
 import { basename, dirname, join } from "node:path"
@@ -452,16 +452,52 @@ function addAcks(keys: string[]): void {
 
 /** One dialog at a time: two installs in a row must not stack two prompts.
  *  A lock left by a process that died is taken over. `name` keeps other uses
- *  (contexts open) apart. Exported for tests. */
+ *  (contexts open) apart. False when another live process holds it; throws
+ *  when the lock cannot be written. Exported for tests. */
 export function takeLock(name = "extension-repair"): boolean {
-  const lock = join(stateDir(), `${name}.lock`)
-  try { mkdirSync(stateDir(), { recursive: true }) } catch {}
-  let holder = 0
-  try { holder = Number(readFileSync(lock, "utf8").trim()) || 0 } catch {}
-  if (holder && holder !== process.pid) { try { process.kill(holder, 0); return false } catch {} }
-  try { writeFileSync(lock, String(process.pid)) } catch { return true }
-  process.on("exit", () => { try { if (readFileSync(lock, "utf8").trim() === String(process.pid)) rmSync(lock) } catch {} })
-  return true
+  const dir = stateDir()
+  const lock = join(dir, `${name}.lock`)
+  mkdirSync(dir, { recursive: true })
+  const holderOf = (path: string): number | null => {
+    try { return Number(readFileSync(path, "utf8").trim()) || 0 } catch { return null }
+  }
+  for (let attempt = 0; attempt < 3; attempt++) {
+    // The lock is created whole, with its pid inside, and only if it does not
+    // exist: a hard link fails when the name is taken, so of two processes
+    // only one gets it, and neither can read a half-written one.
+    const mine = `${lock}.${process.pid}.new`
+    writeFileSync(mine, String(process.pid))
+    try {
+      linkSync(mine, lock)
+      process.on("exit", () => { try { if (holderOf(lock) === process.pid) rmSync(lock) } catch {} })
+      return true
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e
+    } finally {
+      try { rmSync(mine) } catch {}
+    }
+    const holder = holderOf(lock)
+    if (holder === null) continue // it went away: try again
+    if (holder === process.pid) return true
+    if (holder > 0) { try { process.kill(holder, 0); return false } catch {} }
+    // Its holder died. Move it aside, atomically, so only one process takes it
+    // over; if what moved is no longer the dead one's, another process took
+    // the lock first, so it goes back.
+    const stale = `${lock}.${process.pid}.stale`
+    try { renameSync(lock, stale) } catch { continue }
+    if (holderOf(stale) !== holder) {
+      try { linkSync(stale, lock) } catch {}
+      try { rmSync(stale) } catch {}
+      return false
+    }
+    try { rmSync(stale) } catch {}
+  }
+  return false
+}
+
+/** takeLock for a dialog: with no lock to be had (an unwritable state folder), show it anyway. */
+function takeDialogLock(): boolean {
+  try { return takeLock() } catch { return true }
 }
 
 /** Shows a dialog and returns the clicked button, or null when none was shown or
@@ -744,7 +780,7 @@ export async function runExtensionRepairCommand(args: string[], jsonMode: boolea
       console.log(`${stamp()} first install: opening the Interceptor welcome window`)
       return detachSelf(only, "--welcome")
     }
-    if (!takeLock()) return console.log(`${stamp()} another Interceptor window is already open`)
+    if (!takeDialogLock()) return console.log(`${stamp()} another Interceptor window is already open`)
     const { runWelcome } = await import("./extension-welcome")
     return runWelcome(only, findings, blocked, quiet)
   }
@@ -761,7 +797,7 @@ export async function runExtensionRepairCommand(args: string[], jsonMode: boolea
         console.log(`${stamp()} cannot read ${ask.map(b => b.label).join(", ")}; asking the user for access to their data`)
         return detachSelf(only)
       }
-      if (!takeLock()) return console.log(`${stamp()} another Interceptor repair dialog is already open`)
+      if (!takeDialogLock()) return console.log(`${stamp()} another Interceptor repair dialog is already open`)
       return askForAccess(ask, only)
     }
     if (PLATFORM === "linux") return console.log(report(findings, blocked))
@@ -773,7 +809,7 @@ export async function runExtensionRepairCommand(args: string[], jsonMode: boolea
       console.log(`${stamp()} ${report(findings, blocked).split("\n")[0].replace(/:$/, "")}; asking the user`)
       return detachSelf(only)
     }
-    if (!takeLock()) return console.log(`${stamp()} another Interceptor repair dialog is already open`)
+    if (!takeDialogLock()) return console.log(`${stamp()} another Interceptor repair dialog is already open`)
     return promptAndFix(findings, () => findProblems(only))
   }
 

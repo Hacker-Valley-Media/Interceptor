@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
+  contextsOpenLockName,
   findContextProfiles,
   focusKeeper,
   reconnectGraceMs,
@@ -11,6 +12,7 @@ import {
   readLevelDbValue,
   runContextsOpen,
   snappyUncompress,
+  waitForContext,
   type ContextProfile,
   type FocusControl,
 } from "../cli/lib/context-profiles"
@@ -287,7 +289,54 @@ describe("contexts open", () => {
     const r = await run(["work"], { before: [[], [], ["work"]], lock: (name) => { lockNames.push(name); return false } })
     expect(r).toMatchObject({ code: 0, opened: [] })
     expect(r.out).toMatch(/another command opened/)
-    expect(lockNames).toEqual(["contexts-open-work"])
+    expect(lockNames).toEqual([contextsOpenLockName("work")])
+  })
+
+  test("contexts whose names differ only in punctuation get their own locks", () => {
+    expect(contextsOpenLockName("a/b")).not.toBe(contextsOpenLockName("a:b"))
+    expect(contextsOpenLockName("a/b")).toMatch(/^contexts-open-[0-9a-f]{32}$/)
+  })
+
+  test("with no lock to be had, nothing is opened", async () => {
+    const r = await run(["work"], { lock: () => { throw new Error("EACCES: permission denied") } })
+    expect(r).toMatchObject({ code: 1, opened: [] })
+    expect(r.out).toMatch(/could not take the lock .*EACCES.*nothing was opened/)
+  })
+
+  test("a daemon that stops answering during the reconnect wait opens nothing", async () => {
+    profile("chrome", "Profile 1", "Work", "work")
+    const out: string[] = []
+    const opened: string[] = []
+    let calls = 0
+    const code = await runContextsOpen(["work"], false, undefined, async () => { if (calls++ === 0) return []; throw new Error("the daemon did not answer") }, {
+      focus: null, graceMs: 3_000, viaBridge: null, lock: () => true,
+      open: (p) => { opened.push(p.profileDir); return null },
+      log: (l) => out.push(l), err: (l) => out.push(l),
+    })
+    expect(code).toBe(1)
+    expect(opened).toEqual([])
+    expect(out.join("\n")).toMatch(/could not ask the daemon whether context 'work' reconnected .*did not answer.*nothing was opened/)
+  })
+
+  test("after the open, a poll that fails only means the context is not back yet", async () => {
+    profile("chrome", "Profile 1", "Work", "work")
+    let opened = false
+    let polls = 0
+    const code = await runContextsOpen(["work"], false, undefined, async () => {
+      if (!opened) return []
+      if (polls++ === 0) throw new Error("the daemon did not answer")
+      return ["work"]
+    }, {
+      focus: null, graceMs: 0, viaBridge: null, lock: () => true,
+      open: () => { opened = true; return null },
+      log: () => {}, err: () => {},
+    })
+    expect(code).toBe(0)
+  })
+
+  test("a profile whose name starts with dashes can still be picked by name", async () => {
+    const r = await run(["work", "--profile", "--Work"], { after: [["work"]], extra: () => profile("chrome", "Profile 3", "--Work", "work") })
+    expect(r).toMatchObject({ code: 0, opened: ["chrome/Profile 3"] })
   })
 
   test("a browser whose data this process cannot read is asked through the bridge, with the same flags", async () => {
@@ -319,7 +368,7 @@ describe("contexts open", () => {
   })
 
   test("bad flags are refused before anything opens", async () => {
-    for (const args of [["work", "--bogus"], ["work", "--browser", "netscape"], ["work", "--timeout", "0"], ["work", "--timeout", "Infinity"], ["work", "--timeout", "1e3"], ["work", "--timeout", "0x10"], ["work", "--timeout", "10s"], ["a", "b"], ["work", "--timeout"], ["work", "--profile"], ["work", "--browser", "--json"]]) {
+    for (const args of [["work", "--bogus"], ["work", "--browser", "netscape"], ["work", "--timeout", "0"], ["work", "--timeout", "Infinity"], ["work", "--timeout", "1e3"], ["work", "--timeout", "0x10"], ["work", "--timeout", "10s"], ["work", "--timeout", "9".repeat(309)], ["a", "b"], ["work", "--timeout"], ["work", "--profile"], ["work", "--browser", "--json"]]) {
       const r = await run(args, {})
       expect(r.code).toBe(1)
       expect(r.opened).toEqual([])
@@ -347,6 +396,23 @@ describe("contexts open", () => {
       expect(restored).toEqual([])
       expect(r.out).not.toMatch(/came forward/)
     }
+  })
+})
+
+describe("waiting for a context", () => {
+  test("each poll gets only the time left, so a slow answer cannot run past the deadline", async () => {
+    const asked: number[] = []
+    const started = Date.now()
+    const back = await waitForContext("work", 300, async (ms) => {
+      asked.push(ms ?? Number.POSITIVE_INFINITY)
+      await new Promise((r) => setTimeout(r, Math.min(ms ?? 0, 120)))
+      return []
+    }, 50)
+    expect(back).toBe(false)
+    expect(asked.length).toBeGreaterThan(1)
+    expect(Math.max(...asked)).toBeLessThanOrEqual(300)
+    expect(asked.every((ms, i) => i === 0 || ms < asked[i - 1])).toBe(true)
+    expect(Date.now() - started).toBeLessThan(600)
   })
 })
 

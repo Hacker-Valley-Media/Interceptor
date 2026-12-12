@@ -523,35 +523,60 @@ export async function profileSurvivorPlan(tabIds: number[]): Promise<SurvivorPla
   const tabs = all
     .filter((t): t is chrome.tabs.Tab & { id: number } => typeof t.id === "number" && typeof t.windowId === "number")
     .map((t) => ({ id: t.id, windowId: t.windowId, normal: normalIds.has(t.id), incognito: t.incognito === true }))
-  return planProfileSurvivor(tabs, new Set(tabIds), new Set(removing.keys()))
+  const leaving = tabs.filter((t) => removingTabs.has(t.id) || removingWindows.has(t.windowId)).map((t) => t.id)
+  return planProfileSurvivor(tabs, new Set(tabIds), new Set(leaving))
 }
 
 /** A close's turn in the queue. `timedOut` turns true once it ran past its run limit and the queue moved on. */
 export type CloseTurn = { readonly timedOut: boolean }
 
-// Tabs whose removal was asked for and has not settled, with how many asks.
-// Closes run one at a time, so this matters only once a close ran past its
-// limit while its removal was in flight: those tabs may still go, so no later
-// close may count them as the ones that keep the profile open.
-const removing = new Map<number, number>()
+// Tabs and windows a close committed to removing whose removal has not settled,
+// with how many closes hold each. Closes run one at a time, so this matters only
+// once a close ran past its limit after it committed: those tabs and windows may
+// still go, so no later close may count them as what keeps the profile open.
+const removingTabs = new Map<number, number>()
+const removingWindows = new Map<number, number>()
+
+function hold(map: Map<number, number>, ids: number[]): void {
+  for (const id of ids) map.set(id, (map.get(id) ?? 0) + 1)
+}
+
+function release(map: Map<number, number>, ids: number[]): void {
+  for (const id of ids) {
+    const left = (map.get(id) ?? 1) - 1
+    if (left > 0) map.set(id, left)
+    else map.delete(id)
+  }
+}
+
+/** Whether a close is still removing `windowId`: it may go any moment, so it does not hold the profile. */
+export function windowIsGoing(windowId: number): boolean {
+  return removingWindows.has(windowId)
+}
 
 /** Throws when `turn` ran out: a close past its limit must change nothing more, since later closes have planned without it. */
 function stillOurTurn(turn: CloseTurn | undefined): void {
   if (turn?.timedOut) throw new Error("this close ran past its time limit and stopped before changing anything more")
 }
 
-/** Runs `remove` for `tabIds` unless `turn` ran out; until it settles, those tabs count as going for every other close. */
-export async function removeInTurn<T>(turn: CloseTurn | undefined, tabIds: number[], remove: () => Promise<T>): Promise<T> {
+/**
+ * A close's point of no return. Unless `turn` already ran out, the tabs and
+ * windows in `going` count as gone for every other close from here until
+ * `steps` settle, and `steps` (ungroup, then remove) run to the end even past
+ * the turn's limit: stopping between the ungroup and the remove would leave the
+ * tabs open outside their group, where `group close` can no longer find them.
+ */
+export async function commitRemoval<T>(turn: CloseTurn | undefined, going: { tabs?: number[]; windows?: number[] }, steps: () => Promise<T>): Promise<T> {
   stillOurTurn(turn)
-  for (const id of tabIds) removing.set(id, (removing.get(id) ?? 0) + 1)
+  const tabs = going.tabs ?? []
+  const windows = going.windows ?? []
+  hold(removingTabs, tabs)
+  hold(removingWindows, windows)
   try {
-    return await remove()
+    return await steps()
   } finally {
-    for (const id of tabIds) {
-      const left = (removing.get(id) ?? 1) - 1
-      if (left > 0) removing.set(id, left)
-      else removing.delete(id)
-    }
+    release(removingTabs, tabs)
+    release(removingWindows, windows)
   }
 }
 
@@ -578,10 +603,11 @@ export async function removeKeepingProfile(tabIds: number[], turn?: CloseTurn): 
       throw new Error(`nothing was closed: these are the profile's last tabs, and the blank tab that keeps its window open could not be opened (${messageOf(err)})`)
     }
   }
-  stillOurTurn(turn)
-  await ungroupBeforeClose(tabIds)
   try {
-    await removeInTurn(turn, tabIds, () => chrome.tabs.remove(tabIds))
+    await commitRemoval(turn, { tabs: tabIds }, async () => {
+      await ungroupBeforeClose(tabIds)
+      await chrome.tabs.remove(tabIds)
+    })
   } catch (err) {
     if (keptBlankTab === undefined) throw err
     throw new Error(`${messageOf(err)} (blank tab ${keptBlankTab} was opened first to keep the profile open)`)
@@ -597,8 +623,9 @@ export async function removeKeepingProfile(tabIds: number[], turn?: CloseTurn): 
 // good in a long-lived MV3 worker (capabilities/windows.ts), and a hung close
 // must not refuse every later one. Wait plus run stays inside the CLI's 15 s.
 // A close past its limit is not cancelled, so it must not overlap the next: its
-// turn is marked timed out, it stops before its next change (stillOurTurn), and
-// a removal already in flight keeps its tabs counted as going (removeInTurn).
+// turn is marked timed out and it stops before its next change (stillOurTurn),
+// unless it already committed to removing (commitRemoval): then it finishes,
+// and its tabs and windows count as going until it does.
 export const CLOSE_QUEUE_WAIT_MS = 5_000
 export const CLOSE_RUN_LIMIT_MS = 8_000
 let closeQueue: Promise<unknown> = Promise.resolve()
@@ -633,8 +660,21 @@ export function serializeClose<T>(close: (turn: CloseTurn) => Promise<T>, waitMs
  * empties, and never closes the profile's last window. Every agent close goes
  * through here (tab close, group close, the idle sweep, the reopen race).
  */
-export function removeTabsAndEmptiedGroups(tabIds: number[]): Promise<CloseResult> {
-  return serializeClose((turn) => removeKeepingProfile(tabIds, turn))
+export function removeTabsAndEmptiedGroups(
+  tabIds: number[],
+  /** Runs once the tabs are gone, also when that is after the caller stopped waiting (the run limit). */
+  afterRemoval?: (result: CloseResult) => void | Promise<void>,
+  runMs = CLOSE_RUN_LIMIT_MS,
+): Promise<CloseResult> {
+  return serializeClose(async (turn) => {
+    const result = await removeKeepingProfile(tabIds, turn)
+    try {
+      await afterRemoval?.(result)
+    } catch (err) {
+      console.warn("removeTabsAndEmptiedGroups: the step after the close failed:", err)
+    }
+    return result
+  }, CLOSE_QUEUE_WAIT_MS, runMs)
 }
 
 /** How long a close nobody waits on (removeTabsLater) waits for its turn. */

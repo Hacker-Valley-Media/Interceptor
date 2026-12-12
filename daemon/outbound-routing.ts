@@ -1,3 +1,7 @@
+import { APP_CONTEXT_PREFIX, CDP_CONTEXT_PREFIX } from "../shared/cdp-app"
+import { IOS_CONTEXT_PREFIX } from "../shared/ios-device"
+import { NATIVE_CONTEXT_PREFIX } from "../shared/native-agent"
+
 export type OutboundTransport = "relay" | "ws" | "native" | "queue"
 export type ContextRoutingValidation =
   | { ok: true }
@@ -56,16 +60,35 @@ export function applyDefaultContext(contextId: string | undefined, defaultContex
   return { contextId: defaultContextId, fromDefault: true }
 }
 
+/** Contexts that are not browser profiles; a browser context may still have a colon in its name. */
+const NOT_A_PROFILE = [APP_CONTEXT_PREFIX, CDP_CONTEXT_PREFIX, IOS_CONTEXT_PREFIX, NATIVE_CONTEXT_PREFIX]
+
+/**
+ * The id as one shell word. On Windows the shell may be PowerShell, cmd or Git
+ * Bash: double quotes read the same in all three unless the id holds one of
+ * `"$` and backtick, and then PowerShell's single quotes (a quote doubled) are used.
+ */
+export function shellWord(value: string, platform: string = process.platform): string {
+  if (/^[\w.@+-]+$/.test(value)) return value
+  if (platform !== "win32") return `'${value.replace(/'/g, "'\\''")}'`
+  return /["$`]/.test(value) ? `'${value.replace(/'/g, "''")}'` : `"${value}"`
+}
+
 /**
  * A browser context drops when its profile closes (the profile's last window
- * went); `contexts open` brings it back. Not for cdp:/ios:/app: contexts or
- * Safari, which are not Chromium profiles.
+ * went); `contexts open` brings it back. Not for app:/cdp:/ios:/runtime:
+ * contexts or Safari, which are not Chromium profiles.
  */
-function reopenHint(contextId: string): string {
-  if (contextId.includes(":") || contextId === "safari") return ""
-  // Quoted for the shell unless it is a plain word, so the command can be run as shown.
-  const arg = /^[\w.@+-]+$/.test(contextId) ? contextId : `'${contextId.replace(/'/g, "'\\''")}'`
-  return `; if its browser profile closed, reopen it: interceptor contexts open ${arg}`
+export function reopenHint(contextId: string, platform: string = process.platform): string {
+  if (contextId === "safari" || NOT_A_PROFILE.some((prefix) => contextId.startsWith(prefix))) return ""
+  // An id that starts with "--" would read as a flag: it goes in the environment instead.
+  if (contextId.startsWith("--")) {
+    const command = platform === "win32"
+      ? `$env:INTERCEPTOR_CONTEXT='${contextId.replace(/'/g, "''")}'; interceptor contexts open` // PowerShell: a bare --work would parse as an operator
+      : `INTERCEPTOR_CONTEXT=${shellWord(contextId, platform)} interceptor contexts open`
+    return `; if its browser profile closed, reopen it: ${command}`
+  }
+  return `; if its browser profile closed, reopen it: interceptor contexts open ${shellWord(contextId, platform)}`
 }
 
 export function validateContextRouting(input: {

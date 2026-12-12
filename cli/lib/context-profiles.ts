@@ -19,6 +19,7 @@
  */
 
 import { spawn, spawnSync } from "node:child_process"
+import { createHash } from "node:crypto"
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { readLockFile } from "../../daemon/lifecycle"
@@ -338,14 +339,21 @@ export async function openContextProfile(p: ContextProfile): Promise<string | nu
 /** How long a launch on Windows and Linux is watched for an exit that means it failed. */
 const LAUNCH_WATCH_MS = 1_500
 
-/** Poll until `contextId` is connected or the deadline passes; `tick` runs between polls. */
-export async function waitForContext(contextId: string, timeoutMs: number, connected: () => Promise<string[]>, pollMs = 500, tick: () => void = () => {}): Promise<boolean> {
+/** Asks the daemon which contexts are connected, within `timeoutMs` when given; throws when it cannot tell. */
+export type ConnectedContexts = (timeoutMs?: number) => Promise<string[]>
+
+/**
+ * Poll until `contextId` is connected or the deadline passes; `tick` runs
+ * between polls. Each poll gets only the time left, so a slow answer cannot
+ * carry the wait past its deadline. A poll that fails throws.
+ */
+export async function waitForContext(contextId: string, timeoutMs: number, connected: ConnectedContexts, pollMs = 500, tick: () => void = () => {}): Promise<boolean> {
   const end = Date.now() + timeoutMs
   for (;;) {
     tick()
-    if ((await connected().catch((): string[] => [])).includes(contextId)) return true
+    if ((await connected(Math.max(1, end - Date.now()))).includes(contextId)) return true
     if (Date.now() >= end) return false
-    await new Promise((r) => setTimeout(r, pollMs))
+    await new Promise((r) => setTimeout(r, Math.min(pollMs, Math.max(0, end - Date.now()))))
   }
 }
 
@@ -459,6 +467,11 @@ function browserRunning(p: ContextProfile): boolean {
 }
 
 const messageOf = (e: unknown) => e instanceof Error ? e.message : String(e)
+
+/** One lock per context. Hashed: names like `a/b` and `a:b` are both allowed and must not share a lock. */
+export function contextsOpenLockName(contextId: string): string {
+  return `contexts-open-${createHash("sha256").update(contextId).digest("hex").slice(0, 32)}`
+}
 const duration = (ms: number) => ms < 1_000 ? `${ms} ms` : `${Math.round(ms / 1000)} s`
 
 /**
@@ -470,7 +483,7 @@ export async function runContextsOpen(
   args: string[],
   jsonMode: boolean,
   fallbackId: string | undefined,
-  connected: () => Promise<string[]>,
+  connected: ConnectedContexts,
   deps: {
     find?: typeof findContextProfiles
     open?: (p: ContextProfile) => string | null | Promise<string | null>
@@ -478,6 +491,7 @@ export async function runContextsOpen(
     graceMs?: number
     /** Re-runs the command where the browsers' data can be read (macOS 27); null: nowhere. */
     viaBridge?: ((argv: string[]) => Promise<number | null>) | null
+    /** False when another process holds it; throws when no lock can be written. */
     lock?: (name: string) => boolean
     log?: (line: string) => void
     err?: (line: string) => void
@@ -490,15 +504,26 @@ export async function runContextsOpen(
     else err(`error: ${message}`)
     return 1
   }
-  const valueOf = (flag: string) => { const i = args.indexOf(flag); return i === -1 ? undefined : args[i + 1] }
-  const browserKey = valueOf("--browser")
-  const profileArg = valueOf("--profile")
-  const timeoutArg = valueOf("--timeout")
+  // In order, so a flag's value may start with dashes (a profile named "--Work");
+  // another flag of this verb is never a value, and an unknown flag is refused.
+  const values = new Map<string, string>()
+  const positional: string[] = []
+  let malformed = false
+  for (let i = 0; i < args.length && !malformed; i++) {
+    const a = args[i]
+    if (CONTEXTS_OPEN_FLAGS.includes(a)) {
+      const v = args[++i]
+      if (v === undefined || v === "--json" || CONTEXTS_OPEN_FLAGS.includes(v)) malformed = true
+      else if (!values.has(a)) values.set(a, v)
+    } else if (a === "--json") continue
+    else if (a.startsWith("--")) malformed = true
+    else positional.push(a)
+  }
+  const browserKey = values.get("--browser")
+  const profileArg = values.get("--profile")
+  const timeoutArg = values.get("--timeout")
   const timeoutMs = timeoutArg === undefined ? 30_000 : /^\d+$/.test(timeoutArg) ? Number(timeoutArg) : Number.NaN
-  const positional = args.filter((a, i) => !a.startsWith("--") && !CONTEXTS_OPEN_FLAGS.includes(args[i - 1]))
-  const unknown = args.find((a) => a.startsWith("--") && ![...CONTEXTS_OPEN_FLAGS, "--json"].includes(a))
-  const missingValue = CONTEXTS_OPEN_FLAGS.some((f) => args.includes(f) && (valueOf(f) === undefined || valueOf(f)!.startsWith("--")))
-  if (unknown || missingValue || positional.length > 1 || !(timeoutMs > 0) || (browserKey !== undefined && !REPAIR_BROWSERS.some((b) => b.key === browserKey))) {
+  if (malformed || positional.length > 1 || !(timeoutMs > 0) || !Number.isFinite(timeoutMs) || (browserKey !== undefined && !REPAIR_BROWSERS.some((b) => b.key === browserKey))) {
     return fail(`usage: ${CONTEXTS_OPEN_USAGE}; --timeout is in milliseconds; --browser takes one of ${REPAIR_BROWSERS.map((b) => b.key).join(", ")}`)
   }
   let contextId = positional[0] ?? fallbackId
@@ -554,14 +579,30 @@ export async function runContextsOpen(
   if (graceMs > MIN_GRACE_MS && !jsonMode) {
     err(`waiting up to ${Math.round(graceMs / 1000)} s for context '${id}' to reconnect before opening its profile (the daemon started ${Math.round((Date.now() - daemonStartedAt) / 1000)} s ago)`)
   }
-  if (await waitForContext(id, graceMs, connected, 500)) {
+  // Before a launch, a daemon that stops answering is again not a context that is gone.
+  let reconnected = false
+  try {
+    reconnected = graceMs > 0 && await waitForContext(id, graceMs, connected, 500)
+  } catch (e) {
+    return fail(`could not ask the daemon whether context '${id}' reconnected (${messageOf(e)}); nothing was opened`, { contextId: id, ...profile, opened: false, connected: false })
+  }
+  if (reconnected) {
     if (jsonMode) log(JSON.stringify({ success: true, contextId: id, ...profile, connected: true, opened: false, reconnected: true }))
     else log(`context '${id}' came back by itself (it was reconnecting; ${where} is open); nothing opened`)
     return 0
   }
+  // Once this command opened the profile, or another one did, a poll that
+  // fails only means "not back yet".
+  const polled: ConnectedContexts = (ms) => connected(ms).catch((): string[] => [])
   // Lanes that share a context hit the same error at once: one of them opens it.
-  if (!(deps.lock ?? takeLock)(`contexts-open-${id.replace(/[^\w.-]/g, "_")}`)) {
-    if (await waitForContext(id, timeoutMs, connected, 100)) {
+  let mine: boolean
+  try {
+    mine = (deps.lock ?? takeLock)(contextsOpenLockName(id))
+  } catch (e) {
+    return fail(`could not take the lock that keeps two commands from opening ${where} at once (${messageOf(e)}); nothing was opened`, { contextId: id, ...profile, opened: false, connected: false })
+  }
+  if (!mine) {
+    if (await waitForContext(id, timeoutMs, polled, 100)) {
       if (jsonMode) log(JSON.stringify({ success: true, contextId: id, ...profile, connected: true, opened: false }))
       else log(`context '${id}' is back: another command opened ${where}`)
       return 0
@@ -573,7 +614,7 @@ export async function runContextsOpen(
   if (launchError) return fail(`could not open ${where}: ${launchError}`, { contextId: id, ...profile })
   keeper.started()
   const started = Date.now()
-  const back = await waitForContext(id, timeoutMs, connected, 100, keeper.check)
+  const back = await waitForContext(id, timeoutMs, polled, 100, keeper.check)
   const waitedMs = Date.now() - started
   // The window can come forward just after the context connects.
   while (keeper.watching) { keeper.check(); await new Promise((r) => setTimeout(r, 100)) }

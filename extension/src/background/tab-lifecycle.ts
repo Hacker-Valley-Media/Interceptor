@@ -416,20 +416,6 @@ export async function runTabLifecycleSweep(now = Date.now()): Promise<void> {
     const closedUrls = groupTabs
       .filter((t) => typeof t.id === "number" && closeIds.includes(t.id))
       .map((t) => t.url ?? "")
-    try {
-      // Ungroups first when this empties the group, so Chrome deletes it instead
-      // of keeping a closed saved group per session (issue #301).
-      await removeTabsAndEmptiedGroups(closeIds)
-    } catch (err) {
-      console.warn(`tab-lifecycle sweep: remove failed for group '${label || "(default)"}':`, err)
-      continue
-    }
-    // Survivors (guard-vetoed tabs) get a fresh idle window rather than a
-    // re-attack on every subsequent tick. A purged group has no survivors, so
-    // its stamp is dropped instead — tabGroups.onRemoved purges the registry
-    // entry, and a fresh group under the same label starts from a grace stamp.
-    if (purge) await clearGroupActivity(label)
-    else recordGroupActivity(label)
     const summary = {
       at: new Date(now).toISOString(),
       group: label || "(default)",
@@ -439,8 +425,26 @@ export async function runTabLifecycleSweep(now = Date.now()): Promise<void> {
       kept: sweepTabs.length - closeIds.length,
       urls: closedUrls,
     }
-    console.log("tab-lifecycle sweep:", JSON.stringify(summary))
-    await appendSweepLog(summary)
+    // Runs once the tabs are gone, also when the close outlived its run limit
+    // and the await below already failed: without the log entry, a hard-group
+    // read could not reopen the page this closed (lastReapedUrl).
+    const afterRemoval = async () => {
+      // Survivors (guard-vetoed tabs) get a fresh idle window rather than a
+      // re-attack on every subsequent tick. A purged group has no survivors, so
+      // its stamp is dropped instead — tabGroups.onRemoved purges the registry
+      // entry, and a fresh group under the same label starts from a grace stamp.
+      if (purge) await clearGroupActivity(label)
+      else recordGroupActivity(label)
+      console.log("tab-lifecycle sweep:", JSON.stringify(summary))
+      await appendSweepLog(summary)
+    }
+    try {
+      // Ungroups first when this empties the group, so Chrome deletes it instead
+      // of keeping a closed saved group per session (issue #301).
+      await removeTabsAndEmptiedGroups(closeIds, afterRemoval)
+    } catch (err) {
+      console.warn(`tab-lifecycle sweep: remove failed for group '${label || "(default)"}':`, err)
+    }
   }
 }
 

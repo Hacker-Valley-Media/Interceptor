@@ -257,7 +257,7 @@ describe("the warning dialog", () => {
     expect(src).toContain('const buttons = auto.size ? ["Later", `Restart ${labels}`] : ["OK", openLabel]')
   })
   test("one dialog at a time, and steps by hand are shown once", () => {
-    expect(src).toContain("if (!takeLock())")
+    expect(src).toContain("if (!takeDialogLock())")
     expect(src).toContain("if (manual.length && choice !== null) recordAcked(manual)")
     // The system dialog's first button is its cancel button: a click on it is an answer.
     expect(src).toContain('includes("(-128)") ? buttons[0] : null')
@@ -401,6 +401,50 @@ describe("the single-dialog lock", () => {
       } finally { holder.kill() }
       writeFileSync(join(home, ".interceptor", "extension-repair.lock"), "999999")
       expect(takeLock()).toBe(true) // its holder is gone
+    } finally {
+      process.env.HOME = prev
+    }
+  })
+
+  /** How many of 12 processes asking at the same millisecond get the lock. */
+  async function race(home: string): Promise<string[]> {
+    const script = join(home, "race.ts")
+    const at = Date.now() + 1_500
+    writeFileSync(script, [
+      `import { takeLock } from ${JSON.stringify(resolve(import.meta.dir, "../cli/lib/extension-repair.ts"))}`,
+      `await Bun.sleep(Math.max(0, ${at} - 20 - Date.now()))`,
+      `while (Date.now() < ${at}) {}`, // spin to the same millisecond, so the asks really overlap
+      `console.log(takeLock("race"))`,
+      `await Bun.sleep(400)`, // still alive while the others check it
+    ].join("\n"))
+    const runs = Array.from({ length: 12 }, () => Bun.spawn(["bun", script], { env: { ...process.env, HOME: home }, stdout: "pipe" }))
+    return Promise.all(runs.map(async (p) => (await new Response(p.stdout).text()).trim()))
+  }
+
+  test("of several processes asking at once, exactly one gets it", async () => {
+    const home = join(root, "lock-race")
+    mkdirSync(home, { recursive: true })
+    const said = await race(home)
+    expect(said.filter((s) => s === "true").length).toBe(1)
+    expect(said.filter((s) => s === "false").length).toBe(11)
+  }, 15_000)
+
+  test("of several processes taking over a dead holder's lock at once, exactly one gets it", async () => {
+    const home = join(root, "lock-race-stale")
+    mkdirSync(join(home, ".interceptor"), { recursive: true })
+    writeFileSync(join(home, ".interceptor", "race.lock"), "999999")
+    const said = await race(home)
+    expect(said.filter((s) => s === "true").length).toBe(1)
+    expect(said.filter((s) => s === "false").length).toBe(11)
+  }, 15_000)
+
+  test("a lock that cannot be written is an error, not a lock taken", () => {
+    const home = join(root, "lock-unwritable"), prev = process.env.HOME
+    mkdirSync(home, { recursive: true })
+    writeFileSync(join(home, ".interceptor"), "") // a file where the state folder goes
+    process.env.HOME = home
+    try {
+      expect(() => takeLock("contexts-open-x")).toThrow()
     } finally {
       process.env.HOME = prev
     }

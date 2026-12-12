@@ -452,9 +452,10 @@ async function main() {
         // The first ask starts the daemon if needed; the polls after it use the
         // quiet probe, since sendCommand traces every request on a terminal.
         let asked = false
-        process.exitCode = await runContextsOpen(filtered.slice(2), jsonMode, globalContextId, async () => {
+        process.exitCode = await runContextsOpen(filtered.slice(2), jsonMode, globalContextId, async (timeoutMs) => {
           if (asked) {
-            const ids = await probeContexts(1_500)
+            // Within the time the caller has left, but never so short that a healthy daemon cannot answer.
+            const ids = await probeContexts(Math.min(1_500, Math.max(100, timeoutMs ?? 1_500)))
             if (!ids) throw new Error("the daemon did not answer")
             return ids
           }

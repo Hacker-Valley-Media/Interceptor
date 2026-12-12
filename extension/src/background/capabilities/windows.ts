@@ -1,4 +1,4 @@
-import { addTabToInterceptorGroup, addTabToNamedGroup, GROUP_LABEL_RE, hydrateNamedGroups, hasTabGroupApi, readoptNamedGroups, isTabInInterceptorGroup, labelForGroupId, moveNamedGroupToWindow, ungroupBeforeClose, profileSurvivorPlan, removeKeepingProfile, removeInTurn, serializeClose, KEPT_WINDOW_NOTE } from "../tab-group"
+import { addTabToInterceptorGroup, addTabToNamedGroup, GROUP_LABEL_RE, hydrateNamedGroups, hasTabGroupApi, readoptNamedGroups, isTabInInterceptorGroup, labelForGroupId, moveNamedGroupToWindow, ungroupBeforeClose, profileSurvivorPlan, removeKeepingProfile, commitRemoval, serializeClose, windowIsGoing, KEPT_WINDOW_NOTE, type CloseTurn } from "../tab-group"
 
 type ActionResult = { success: boolean; error?: string; data?: unknown; tabId?: number }
 
@@ -51,17 +51,50 @@ function windowIdFromAction(action: { [key: string]: unknown }): number | undefi
 
 /**
  * For a window whose tabs could not be read: whether it may be the profile's
- * last normal window. Unknown counts as yes. No windows API (MV2/Electron,
- * whose one window the app owns) counts as no.
+ * last normal window. Unknown counts as yes, and so does a window another close
+ * is still removing. No windows API (MV2/Electron, whose one window the app
+ * owns) counts as no.
  */
 async function mayBeProfilesLastWindow(windowId: number): Promise<boolean> {
   if (!chrome.windows || typeof chrome.windows.getAll !== "function") return false
   try {
     const windows = await withWindowTimeout("window_close", chrome.windows.getAll({ windowTypes: ["normal"] }), WINDOW_CLOSE_PREP_TIMEOUT_MS)
-    return !windows.some((w) => w.id !== windowId && w.incognito !== true)
+    return !windows.some((w) => typeof w.id === "number" && w.id !== windowId && w.incognito !== true && !windowIsGoing(w.id))
   } catch {
     return true
   }
+}
+
+/**
+ * window_close inside the close queue (`turn`). The profile's last window is
+ * emptied to a blank tab instead of closed: closing it unloads the profile and
+ * this context with it. The read is bounded and only records: a read that
+ * finishes after its bound must change nothing, since this close has moved on.
+ */
+export async function closeWindowKeepingProfile(windowId: number, turn: CloseTurn): Promise<ActionResult> {
+  let ids: number[] | null = null
+  const plan = await withWindowTimeout("window_close", (async () => {
+    const windowTabs = await chrome.tabs.query({ windowId })
+    ids = windowTabs.map(t => t.id).filter((id): id is number => typeof id === "number")
+    return await profileSurvivorPlan(ids)
+  })(), WINDOW_CLOSE_PREP_TIMEOUT_MS).catch(() => null)
+  if (plan && plan.kind !== "none") {
+    const { keptBlankTab } = await removeKeepingProfile(ids!, turn)
+    return { success: true, data: keptBlankTab === undefined ? { windowId } : { windowId, keptBlankTab, note: KEPT_WINDOW_NOTE } }
+  }
+  if (!plan && await mayBeProfilesLastWindow(windowId)) {
+    return { success: false, error: `window ${windowId} was not closed: its tabs could not be read, and it may be the profile's last window (closing that closes the profile and this context). Retry, or close your tabs with 'interceptor group close'.` }
+  }
+  // Stops here if this close ran past its limit. Past this point the window and
+  // its tabs count as going until it is gone. A window that closes with a
+  // managed group inside leaves that group behind as a closed saved group
+  // (issue #301): ungroup first, best effort, also when the plan could not be read.
+  const tabIds: number[] = ids ?? []
+  await commitRemoval(turn, { tabs: tabIds, windows: [windowId] }, async () => {
+    if (tabIds.length > 0) await withWindowTimeout("window_close", ungroupBeforeClose(tabIds), WINDOW_CLOSE_PREP_TIMEOUT_MS).catch(() => {})
+    await chrome.windows.remove(windowId)
+  })
+  return { success: true }
 }
 
 function windowUpdateInfoFromAction(action: { [key: string]: unknown }): chrome.windows.UpdateInfo {
@@ -200,32 +233,7 @@ export async function handleWindowActions(
         // In the close queue, so a group close running at the same time cannot
         // count this window's tabs as the ones that stay. The queue bounds the
         // wait for a turn and the turn itself (serializeClose).
-        return await serializeClose(async (turn): Promise<ActionResult> => {
-          // The profile's last window is emptied to a blank tab instead of
-          // closed: closing it unloads the profile and this context with it.
-          // The read is bounded and only records: a read that finishes after
-          // its bound must change nothing, since this close has moved on.
-          let ids: number[] | null = null
-          const plan = await withWindowTimeout("window_close", (async () => {
-            const windowTabs = await chrome.tabs.query({ windowId })
-            ids = windowTabs.map(t => t.id).filter((id): id is number => typeof id === "number")
-            return await profileSurvivorPlan(ids)
-          })(), WINDOW_CLOSE_PREP_TIMEOUT_MS).catch(() => null)
-          if (plan && plan.kind !== "none") {
-            const { keptBlankTab } = await removeKeepingProfile(ids!, turn)
-            return { success: true, data: keptBlankTab === undefined ? { windowId } : { windowId, keptBlankTab, note: KEPT_WINDOW_NOTE } }
-          }
-          if (!plan && await mayBeProfilesLastWindow(windowId)) {
-            return { success: false, error: `window ${windowId} was not closed: its tabs could not be read, and it may be the profile's last window (closing that closes the profile and this context). Retry, or close your tabs with 'interceptor group close'.` }
-          }
-          // A window that closes with a managed group inside leaves that group
-          // behind as a closed saved group (issue #301): ungroup first, best
-          // effort, also when the plan could not be read.
-          if (ids && !turn.timedOut) await withWindowTimeout("window_close", ungroupBeforeClose(ids), WINDOW_CLOSE_PREP_TIMEOUT_MS).catch(() => {})
-          // Stops if this close ran past its limit; its tabs count as going until the removal settles.
-          await removeInTurn(turn, ids ?? [], () => chrome.windows.remove(windowId))
-          return { success: true }
-        })
+        return await serializeClose((turn) => closeWindowKeepingProfile(windowId, turn))
       }
 
       case "window_focus": {
