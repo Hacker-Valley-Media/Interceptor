@@ -13,6 +13,7 @@ import {
   runContextsOpen,
   snappyUncompress,
   waitForContext,
+  MIN_POLL_MS,
   type ContextProfile,
   type FocusControl,
 } from "../cli/lib/context-profiles"
@@ -411,8 +412,26 @@ describe("waiting for a context", () => {
     expect(back).toBe(false)
     expect(asked.length).toBeGreaterThan(1)
     expect(Math.max(...asked)).toBeLessThanOrEqual(300)
+    expect(Math.min(...asked)).toBeGreaterThanOrEqual(MIN_POLL_MS)
     expect(asked.every((ms, i) => i === 0 || ms < asked[i - 1])).toBe(true)
-    expect(Date.now() - started).toBeLessThan(600)
+    expect(Date.now() - started).toBeLessThan(450)
+  })
+
+  test("an answer that names the context after the deadline does not count", async () => {
+    let polls = 0
+    const back = await waitForContext("work", 200, async (ms) => {
+      polls++
+      await new Promise((r) => setTimeout(r, (ms ?? 0) + 30)) // a daemon slower than the probe's own limit
+      return ["work"]
+    }, 50)
+    expect(back).toBe(false)
+    expect(polls).toBe(1)
+  })
+
+  test("no poll starts with less than the least poll time left", async () => {
+    let polls = 0
+    expect(await waitForContext("work", MIN_POLL_MS - 1, async () => { polls++; return ["work"] })).toBe(false)
+    expect(polls).toBe(0)
   })
 })
 

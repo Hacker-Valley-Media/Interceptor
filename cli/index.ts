@@ -454,8 +454,8 @@ async function main() {
         let asked = false
         process.exitCode = await runContextsOpen(filtered.slice(2), jsonMode, globalContextId, async (timeoutMs) => {
           if (asked) {
-            // Within the time the caller has left, but never so short that a healthy daemon cannot answer.
-            const ids = await probeContexts(Math.min(1_500, Math.max(100, timeoutMs ?? 1_500)))
+            // Never past the caller's deadline: waitForContext passes the time it has left.
+            const ids = await probeContexts(Math.min(1_500, timeoutMs ?? 1_500))
             if (!ids) throw new Error("the daemon did not answer")
             return ids
           }

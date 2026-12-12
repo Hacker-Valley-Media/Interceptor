@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test"
 import { spawnSync } from "node:child_process"
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { hostname, tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { captureShell } from "./helpers/shell-capture"
@@ -437,6 +437,63 @@ describe("the single-dialog lock", () => {
     expect(said.filter((s) => s === "true").length).toBe(1)
     expect(said.filter((s) => s === "false").length).toBe(11)
   }, 15_000)
+
+  // Takers stepped through by hand: pids 1001-1005 stand in for live processes, 999998-999999 for dead ones.
+  function lockHome(name: string, files: Record<string, string>): { lock: string; restore: () => void } {
+    const home = join(root, name), prev = process.env.HOME
+    mkdirSync(join(home, ".interceptor"), { recursive: true })
+    for (const [file, pid] of Object.entries(files)) writeFileSync(join(home, ".interceptor", file), pid)
+    process.env.HOME = home
+    return { lock: join(home, ".interceptor", "seq.lock"), restore: () => { process.env.HOME = prev } }
+  }
+  const alive = (pid: number) => pid < 999_000
+
+  test("a taker that read the same dead holder never takes the lock another just took over", () => {
+    const { lock, restore } = lockHome("lock-seq-1", { "seq.lock": "999999" })
+    try {
+      let a: boolean | undefined
+      const c: boolean[] = []
+      const b = takeLock("seq", { pid: 1002, alive, step: () => {
+        if (a === undefined) a = takeLock("seq", { pid: 1001, alive }) // A takes over while B is past its read
+        else c.push(takeLock("seq", { pid: 1003, alive })) // and C tries at every later step of B
+      } })
+      expect(a).toBe(true)
+      expect(b).toBe(false)
+      expect(c.length).toBeGreaterThan(0)
+      expect(c.every((got) => got === false)).toBe(true)
+      expect(takeLock("seq", { pid: 1004, alive })).toBe(false)
+      expect(readFileSync(lock, "utf8")).toBe("1001")
+    } finally { restore() }
+  })
+
+  test("a taker that finds the takeover under way leaves it to the one taking it over", () => {
+    const { lock, restore } = lockHome("lock-seq-2", { "seq.lock": "999999" })
+    try {
+      let a: boolean | undefined
+      const b = takeLock("seq", { pid: 1002, alive, step: (at) => {
+        if (at === "takeover" && a === undefined) a = takeLock("seq", { pid: 1001, alive })
+      } })
+      expect(a).toBe(false)
+      expect(b).toBe(true)
+      expect(readFileSync(lock, "utf8")).toBe("1002")
+      expect(existsSync(`${lock}.takeover`)).toBe(false)
+    } finally { restore() }
+  })
+
+  test("a takeover lock left by a process that died is cleared; a live one is respected", () => {
+    let home = lockHome("lock-seq-3", { "seq.lock": "999999", "seq.lock.takeover": "999998" })
+    try {
+      expect(takeLock("seq", { pid: 1001, alive })).toBe(true)
+      expect(readFileSync(home.lock, "utf8")).toBe("1001")
+      expect(existsSync(`${home.lock}.takeover`)).toBe(false)
+    } finally { home.restore() }
+    home = lockHome("lock-seq-4", { "seq.lock": "999999", "seq.lock.takeover": "1005" })
+    try {
+      expect(takeLock("seq", { pid: 1001, alive })).toBe(false)
+      expect(readFileSync(home.lock, "utf8")).toBe("999999")
+      expect(readFileSync(`${home.lock}.takeover`, "utf8")).toBe("1005")
+    } finally { home.restore() }
+  })
 
   test("a lock that cannot be written is an error, not a lock taken", () => {
     const home = join(root, "lock-unwritable"), prev = process.env.HOME

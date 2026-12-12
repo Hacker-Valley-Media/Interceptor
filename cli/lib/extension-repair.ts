@@ -450,49 +450,111 @@ function addAcks(keys: string[]): void {
   try { mkdirSync(stateDir(), { recursive: true }); writeFileSync(ACK_FILE(), JSON.stringify([...acked])) } catch {}
 }
 
-/** One dialog at a time: two installs in a row must not stack two prompts.
- *  A lock left by a process that died is taken over. `name` keeps other uses
- *  (contexts open) apart. False when another live process holds it; throws
- *  when the lock cannot be written. Exported for tests. */
-export function takeLock(name = "extension-repair"): boolean {
+/** Steps of takeLock a test can run other takers at, and stand-ins for this process. */
+export type LockSeam = {
+  pid?: number
+  alive?: (pid: number) => boolean
+  /** "stale": the holder was read as dead; "takeover": the takeover lock is held, before the holder is read again. */
+  step?: (at: "stale" | "takeover") => void
+}
+
+/** A process that exists, also one this user may not signal (EPERM). */
+function pidAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM" }
+}
+
+/**
+ * One dialog at a time: two installs in a row must not stack two prompts.
+ * `name` keeps other uses (contexts open) apart. False when another live
+ * process holds it; throws when the lock cannot be written. Exported for tests.
+ *
+ * A lock is only ever created whole and only where none exists (a hard link
+ * fails when the name is taken), so of several processes one gets it. A lock
+ * whose holder died is taken over only by the process holding
+ * `<lock>.takeover`, and only if it still names that dead holder when read
+ * again under it: nothing else replaces or removes a lock it does not hold, so
+ * a live lock is never taken away. The takeover lock is held for a few file
+ * operations; one left by a process that died there is cleared the same way.
+ */
+export function takeLock(name = "extension-repair", seam: LockSeam = {}): boolean {
+  const pid = seam.pid ?? process.pid
+  const alive = seam.alive ?? pidAlive
   const dir = stateDir()
-  const lock = join(dir, `${name}.lock`)
   mkdirSync(dir, { recursive: true })
+  const lock = join(dir, `${name}.lock`)
+  const takeover = `${lock}.takeover`
+  let n = 0
   const holderOf = (path: string): number | null => {
     try { return Number(readFileSync(path, "utf8").trim()) || 0 } catch { return null }
   }
-  for (let attempt = 0; attempt < 3; attempt++) {
-    // The lock is created whole, with its pid inside, and only if it does not
-    // exist: a hard link fails when the name is taken, so of two processes
-    // only one gets it, and neither can read a half-written one.
-    const mine = `${lock}.${process.pid}.new`
-    writeFileSync(mine, String(process.pid))
+  /** A file next to `path` holding our pid, to link or rename into place. */
+  const ours = (path: string): string => {
+    const tmp = `${path}.${pid}.${n++}.new`
+    writeFileSync(tmp, String(pid))
+    return tmp
+  }
+  /** Creates `path` holding our pid, only if it does not exist. */
+  const create = (path: string): boolean => {
+    const tmp = ours(path)
     try {
-      linkSync(mine, lock)
-      process.on("exit", () => { try { if (holderOf(lock) === process.pid) rmSync(lock) } catch {} })
+      linkSync(tmp, path)
       return true
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e
+      if ((e as NodeJS.ErrnoException).code === "EEXIST") return false
+      throw e
     } finally {
-      try { rmSync(mine) } catch {}
+      try { rmSync(tmp) } catch {}
     }
+  }
+  const taken = (): true => {
+    if (pid === process.pid) process.on("exit", () => { try { if (holderOf(lock) === pid) rmSync(lock) } catch {} })
+    return true
+  }
+  /** Replaces the lock of the dead `holder` with ours, under the takeover lock. False: another process holds that; null: the lock changed meanwhile. */
+  const replaceDead = (holder: number): boolean | null => {
+    if (!create(takeover)) return false
+    try {
+      seam.step?.("takeover")
+      if (holderOf(lock) !== holder) return null
+      const tmp = ours(lock)
+      try { renameSync(tmp, lock) } catch (e) { try { rmSync(tmp) } catch {} ; throw e }
+      return true
+    } finally {
+      if (holderOf(takeover) === pid) try { rmSync(takeover) } catch {}
+    }
+  }
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (create(lock)) return taken()
     const holder = holderOf(lock)
     if (holder === null) continue // it went away: try again
-    if (holder === process.pid) return true
-    if (holder > 0) { try { process.kill(holder, 0); return false } catch {} }
-    // Its holder died. Move it aside, atomically, so only one process takes it
-    // over; if what moved is no longer the dead one's, another process took
-    // the lock first, so it goes back.
-    const stale = `${lock}.${process.pid}.stale`
-    try { renameSync(lock, stale) } catch { continue }
-    if (holderOf(stale) !== holder) {
-      try { linkSync(stale, lock) } catch {}
-      try { rmSync(stale) } catch {}
-      return false
-    }
-    try { rmSync(stale) } catch {}
+    if (holder === pid) return true
+    if (holder > 0 && alive(holder)) return false
+    seam.step?.("stale")
+    const replaced = replaceDead(holder)
+    if (replaced) return taken()
+    if (replaced === null) continue
+    // Another process holds the takeover lock: it is taking this one over,
+    // unless it died there, in which case its takeover lock is cleared first.
+    const t = holderOf(takeover)
+    if (t === null) continue
+    if (t > 0 && alive(t)) return false
+    if (!clearDeadTakeover(takeover, t, `${takeover}.${pid}.aside`)) return false
   }
   return false
+}
+
+/**
+ * Clears a takeover lock whose holder `dead` died mid-takeover: rename it
+ * aside, and give up if what moved is not that one (another process replaced
+ * it first). The only race left needs a process to die inside its own few
+ * takeover steps and two others to clear its lock at the same moment.
+ */
+function clearDeadTakeover(takeover: string, dead: number, aside: string): boolean {
+  try { renameSync(takeover, aside) } catch { return true } // already gone: try again
+  let moved: number | null = null
+  try { moved = Number(readFileSync(aside, "utf8").trim()) || 0 } catch {}
+  try { rmSync(aside) } catch {}
+  return moved === dead
 }
 
 /** takeLock for a dialog: with no lock to be had (an unwritable state folder), show it anyway. */

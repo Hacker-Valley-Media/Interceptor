@@ -342,17 +342,25 @@ const LAUNCH_WATCH_MS = 1_500
 /** Asks the daemon which contexts are connected, within `timeoutMs` when given; throws when it cannot tell. */
 export type ConnectedContexts = (timeoutMs?: number) => Promise<string[]>
 
+/** The least time a poll is given; with less left before the deadline, the wait ends instead. */
+export const MIN_POLL_MS = 100
+
 /**
  * Poll until `contextId` is connected or the deadline passes; `tick` runs
- * between polls. Each poll gets only the time left, so a slow answer cannot
- * carry the wait past its deadline. A poll that fails throws.
+ * between polls. Each poll gets exactly the time left, never less than
+ * MIN_POLL_MS (with less left, no poll starts), and an answer that comes after
+ * the deadline does not count, even when it names the context. A poll that
+ * fails throws.
  */
 export async function waitForContext(contextId: string, timeoutMs: number, connected: ConnectedContexts, pollMs = 500, tick: () => void = () => {}): Promise<boolean> {
   const end = Date.now() + timeoutMs
   for (;;) {
     tick()
-    if ((await connected(Math.max(1, end - Date.now()))).includes(contextId)) return true
-    if (Date.now() >= end) return false
+    const left = end - Date.now()
+    if (left < MIN_POLL_MS) return false
+    const ids = await connected(left)
+    if (Date.now() > end) return false
+    if (ids.includes(contextId)) return true
     await new Promise((r) => setTimeout(r, Math.min(pollMs, Math.max(0, end - Date.now()))))
   }
 }
