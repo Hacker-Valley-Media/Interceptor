@@ -30,11 +30,27 @@ interceptor net headers --filter api
 interceptor net log --filter api --limit 20
 ```
 
-- Read passive `net log` first. It captures fetch/XHR automatically, in every frame, including frames of another site (embedded widgets, ads), with response bodies. Those frames' document and script loads carry `"source": "webrequest"` (no body). Workers' requests are not captured.
+- Read passive `net log` first. It records fetch/XHR automatically in every frame, including cross-site frames. It keeps bounded text bodies such as JSON and SVG. Known binary types have an empty body with `truncated: true`. Document and script loads observed by the browser carry `"source": "webrequest"` with no body. Workers' requests are not captured.
 - Read `net headers` when CSRF or auth headers matter.
 - Use `override "*pattern*" key=value` to change pagination or filters before the page sends the request.
 - Use `override "*pattern*" --status <code> [--body <text>]` or `--delay <ms>` to change what the page receives; set it after the page has loaded.
 - Run `override clear` after the workflow so later tasks are not contaminated.
+
+## Save one binary response
+
+Run this in a separate terminal using the same group and context as the tab. Wait for `Capture ready` on stderr, then trigger the request in that tab.
+
+```bash
+interceptor net capture --group render --tab 123 --filter /download --mime 'audio/*' --out /tmp/take.wav
+```
+
+- Specify at least one of `--filter` (case-sensitive substring of the final URL, up to 4096 characters), `--domain` (exact hostname without port) or `--mime` (for example `application/zip` or `audio/*`). All supplied selectors must match.
+- The command waits for one successful binary fetch or XHR with a Blob or ArrayBuffer in the current top document. It uses the original response, including a POST. HTTP 206 gives you just that range. Native media loads, child frames, workers, opaque responses, local overrides and past traffic are outside this command.
+- Match the URL as encoded by the browser, including `%20` for a space and omitting fragments. Eligibility follows the binary types skipped by the passive log, including audio, video, raster images, PDF, ZIP (`application/zip`) and `application/octet-stream`. Missing types and unknown application subtypes do not qualify.
+- A selected fetch reads a clone. If the page cancels or stops reading, the browser can keep bytes queued for its branch until the capture ends. Interrupt the CLI to cancel its copy. After a forced process kill, the browser releases its slot at the original deadline.
+- The parent directory must exist and support hard links. Use a private volume with ownership enabled. The CLI requests mode 0600 and refuses an existing filename. Treat the saved bytes as untrusted. The result includes the path, size, SHA-256, MIME type, HTTP status and source. Logs, HAR and monitor exports still omit known binary bodies.
+- `--max-bytes` defaults to 67108864 (64 MiB), maximum 134217728. `--timeout` covers the wait and transfer in milliseconds, default 30000 and maximum 120000. Navigation, interruption or an oversized response ends the capture. For a Blob the page still holds, use `save`.
+- Over MCP this file write requires the exec tier.
 
 ## Handle long-lived or streaming pages
 

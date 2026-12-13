@@ -14,6 +14,16 @@ describe("classify — tier by (surface, verb, sub-verb)", () => {
       expect(classify(surface, "monitor", ["--file", "x", "task", "checkpoint", "task-id"]).tier).toBe("mutate")
     }
   })
+  test("net capture writes files and requires exec even with reordered flags", () => {
+    for (const surface of ["browser", "local"] as const) {
+      for (const args of [["capture"], ["--filter", "clip", "capture"], ["--mime=audio/wav", "capture"]]) {
+        const rule = classify(surface, "net", args)
+        expect(rule.tier).toBe("exec")
+        expect(gate(rule, parseAllow(undefined), true).allowed).toBe(false)
+      }
+    }
+    expect(classify("browser", "net", ["log", "--filter", "capture"]).tier).toBe("read")
+  })
   test("browser reads/mutates/exec", () => {
     expect(classify("browser", "tree", []).tier).toBe("read")
     expect(classify("browser", "text", []).tier).toBe("read")

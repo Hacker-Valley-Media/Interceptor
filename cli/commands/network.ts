@@ -135,7 +135,7 @@ export function parseNetworkCommand(filtered: string[]): Action {
             filter: filtered.includes("--filter") ? filtered[filtered.indexOf("--filter") + 1] : undefined
           }
         default:
-          console.error(`error: unknown net subcommand '${filtered[1]}'. Use: log (the default), clear, headers, monitor, page-comm`)
+          console.error(`error: unknown net subcommand '${filtered[1]}'. Use: log (the default), capture, clear, headers, monitor, page-comm`)
           process.exit(1)
       }
       break

@@ -1,4 +1,7 @@
+import { budgetNetLogEntries, NET_LOG_REPLY_MAX_BYTES } from "../../net-log-budget"
+export { budgetNetLogEntries, NET_LOG_BODY_BUDGET_BYTES, NET_LOG_REPLY_MAX_BYTES, NET_LOG_SINGLE_ENTRY_MAX_BYTES } from "../../net-log-budget"
 import { sendNetAllFrames, sendNetDirect } from "../content-bridge"
+import { validateCaptureRequest } from "../../../../shared/net-capture"
 
 type ActionResult = { success: boolean; error?: string; data?: unknown; tabId?: number }
 const PAGE_COMM_CONFIG_KEY = "interceptor_page_comm_capture"
@@ -61,66 +64,24 @@ export function restorePageCommCaptureConfig(): void {
     .catch((err) => console.warn("failed to restore page communication capture config:", (err as Error).message))
 }
 
-// A net_log reply travels extension→daemon→CLI; every hop caps its frame at
-// 64 MiB (native messaging, daemon WS maxPayloadLength, CLI frame guard) and
-// an over-cap reply dies SILENTLY as a generic transport timeout (issue #161).
-// Budget the serialized UTF-8 bytes well under those caps: newest entries
-// keep their bodies, older ones past the budget are blanked with an honest
-// per-entry `truncated` marker (url/status/headers/meta stay intact, so counts
-// and shapes are stable unless the reply cap below is reached). `--since`
-// remains the way to page full bodies.
-export const NET_LOG_BODY_BUDGET_BYTES = 8 * 1024 * 1024
-// The newest entry keeps its body even when it alone is over the budget, up to
-// this hard cap on its serialized size (well under the 64 MiB hop caps). Without
-// it a single large response (a 7.4 MB RSC page JSON-escapes to ~9.6 MB) could
-// never be read, not even by filtering for its exact URL.
-export const NET_LOG_SINGLE_ENTRY_MAX_BYTES = 48 * 1024 * 1024
-// The whole reply stays under this, which leaves room for the envelope under the
-// hop caps. Blanking a body leaves the url and headers, and those are not small
-// on every page (a fetched data: URL is its own payload).
-export const NET_LOG_REPLY_MAX_BYTES = 56 * 1024 * 1024
-// The caps are byte caps; String.length counts UTF-16 code units, which
-// undercounts multibyte bodies by up to 3x.
-const utf8 = new TextEncoder()
-
-function serializedBytes(value: unknown): number {
-  try { return utf8.encode(JSON.stringify(value)).byteLength } catch { return 0 }
-}
-
-export function budgetNetLogEntries(entries: unknown[], budgetBytes = NET_LOG_BODY_BUDGET_BYTES, replyMaxBytes = NET_LOG_REPLY_MAX_BYTES): unknown[] {
-  const out = new Array<unknown>(entries.length)
-  let used = 0
-  let total = 0
-  let over = false
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const entry = entries[i] as Record<string, unknown>
-    let kept: unknown = entry
-    let size = -1
-    if (!over) {
-      size = serializedBytes(entry)
-      used += size
-      if (used > budgetBytes) {
-        over = true
-        if (i !== entries.length - 1 || size > NET_LOG_SINGLE_ENTRY_MAX_BYTES) size = -1
-      }
-    }
-    if (size < 0) {
-      if (typeof entry.body === "string" && entry.body.length > 0) kept = { ...entry, body: "", truncated: true }
-      size = serializedBytes(kept)
-    }
-    total += size
-    // When even the blanked entries no longer fit, the reply holds the newest ones only.
-    if (total > replyMaxBytes) return out.slice(i + 1)
-    out[i] = kept
-  }
-  return out
-}
-
 export async function handlePassiveNetActions(
   action: { type: string; [key: string]: unknown },
   tabId: number
 ): Promise<ActionResult> {
   switch (action.type) {
+    case "net_capture": {
+      // Never broadcast a capture to subframes. Only the CLI knows the path.
+      if (action.frameId !== undefined || action.anyTab) return { success: false, error: "Capture requires a managed top-level tab" }
+      try {
+        const request = validateCaptureRequest(action.request)
+        // Each delivered read consumes bytes. Retrying a start after a
+        // closed channel could also arm a different document.
+        return await sendNetDirect(tabId, { type: "net_capture", request }, { retry: false }) as ActionResult
+      } catch (err) {
+        return { success: false, error: (err as Error).message }
+      }
+    }
+
     case "net_log": {
       const result = await sendNetAllFrames(tabId, {
         type: "get_net_log",
@@ -230,7 +191,7 @@ export async function handlePassiveNetActions(
         limit: action.limit as number | undefined
       }) as { success: boolean; data?: unknown[]; error?: string }
       if (!result.success) return { success: false, error: result.error || "failed to get SSE log" }
-      return { success: true, data: result.data || [] }
+      return { success: true, data: budgetNetLogEntries(result.data || [], NET_LOG_REPLY_MAX_BYTES) }
     }
     case "sse_streams": {
       const result = await sendNetAllFrames(tabId, {

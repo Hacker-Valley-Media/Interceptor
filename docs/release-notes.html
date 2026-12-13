@@ -26,6 +26,17 @@
 </head>
 <body>
 <main>
+  <section data-sparkle-version="2.1.22">
+    <h2>Interceptor 2.1.22</h2>
+    <time datetime="2026-12-13">December 13, 2026</time>
+    <p>Use <code>net capture</code> to save one matching binary fetch or XHR response to a new file. Choose a managed tab and filter by URL, host or media type before triggering the request. The command reports the byte count and SHA-256. Ordinary network logs still skip media bodies, keeping okbrk’s memory fix in place.</p>
+  </section>
+  <section data-sparkle-version="2.1.21">
+    <h2>Interceptor 2.1.21</h2>
+    <time datetime="2026-12-13">December 13, 2026</time>
+    <p>Interceptor skips video, audio and other binary bodies when recording network traffic. This prevents long video sessions from filling the tab’s memory with copies of media segments. <code>net log</code> still lists the requests, marks omitted bodies as truncated and reserves space for the newest large text response. If capture receives no bytes for 15 seconds, it saves the available preview and leaves the page’s download running. Filter by URL to retrieve it while its entry is retained. Thanks to okbrk for reporting the problem and contributing the fix.</p>
+    <p><code>sse tail</code> can follow a stream past its 2 MiB history window. <code>sse log</code> keeps the last 2 MiB per stream. The CLI warns if earlier text expired or the page interrupted the stream. It exits with status 1 if no stream started, it lost data while following one, or a newer stream displaced it.</p>
+  </section>
   <section data-sparkle-version="2.1.20">
     <h2>Interceptor 2.1.20</h2>
     <time datetime="2026-12-08">December 8, 2026</time>

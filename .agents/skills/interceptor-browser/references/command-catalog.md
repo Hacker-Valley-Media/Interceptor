@@ -98,6 +98,7 @@ Passive network (preferred over CDP):
 ```bash
 interceptor net [log] [--filter <p>] [--since 30s] [--limit 100]   # --since: 500ms|30s|5m|2h|1d back from now, or an epoch-ms timestamp
 interceptor net log --format json|har|pcapng [--out <path>] [--redact-auth]   # file is 0600; headers kept unless --redact-auth
+interceptor net capture --tab <id> --out <new-absolute-path> [--filter <substring>] [--domain <hostname>] [--mime <type>] [--max-bytes <n>] [--timeout <ms>]   # one binary response, at least one selector required
 interceptor net headers [--filter <p>]
 interceptor net clear
 ```
@@ -129,7 +130,7 @@ SSE:
 
 ```bash
 interceptor sse streams | log
-interceptor sse tail [--filter <p>] [--timeout 60000]   # waits for a stream, prints it to its last chunk, exits 1 if none starts
+interceptor sse tail [--filter <p>] [--timeout 60000]   # polls a 2 MiB rolling window, warns on incomplete output, exits 1 on loss while following or no stream
 ```
 
 Page communication (WebSocket / Beacon / BroadcastChannel, no CDP):

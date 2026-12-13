@@ -111,7 +111,7 @@ const VALUE_FLAGS_BY_CMD: Record<string, string[]> = {
   // tabs (window carries the resize value flags; the rest are boolean-only)
   tabs: [], tab: [], window: WINDOW, frames: [], session: [],
   // network
-  network: NET, net: NET, headers: NET,
+  network: NET, net: [...NET, "--domain", "--mime", "--max-bytes", "--timeout"], headers: NET,
   // screenshot
   screenshot: [...SCREENSHOT, "--out"], canvas: SCREENSHOT, capture: SCREENSHOT, ocr: SCREENSHOT,
   // data

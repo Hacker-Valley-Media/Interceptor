@@ -23,6 +23,8 @@ import { parsePowerCommand, runDelegateCommand } from "./commands/power"
 import { parseNavigationCommand } from "./commands/navigation"
 import { parseTabsCommand } from "./commands/tabs"
 import { parseNetworkCommand } from "./commands/network"
+import { parseCaptureArgs, runCapture } from "./net-capture"
+import type { CaptureReply } from "../shared/net-capture"
 import { parseScreenshotCommand, writeTempScreenshot } from "./commands/screenshot"
 import { parseDataCommand } from "./commands/data"
 import { parseMetaCommand } from "./commands/meta"
@@ -265,6 +267,39 @@ async function main() {
   if (!ALL_KNOWN_CMDS.has(cmd)) {
     console.error(`error: unknown command '${cmd}'. Run 'interceptor help' for usage.${flagBundleHint(cmd)}`)
     process.exit(1)
+  }
+
+  if (cmd === "net" && filtered[1] === "capture") {
+    const tab = globalArgs[globalArgs.indexOf("--tab") + 1]
+    if (!globalTabId || !Number.isSafeInteger(globalTabId) || !/^\d+$/.test(tab) ||
+        globalArgs.indexOf("--tab") !== globalArgs.lastIndexOf("--tab") ||
+        anyTab || parseFrameFlag(globalArgs) !== undefined) {
+      throw new Error("net capture requires one --tab <managed tab ID> and the top document (no --frame or --any-tab)")
+    }
+    const options = parseCaptureArgs(filtered.slice(2))
+    if (!useWs) await ensureDaemon()
+    const controller = new AbortController()
+    const cancel = () => controller.abort()
+    process.on("SIGINT", cancel)
+    process.on("SIGTERM", cancel)
+    try {
+      const send = useWs ? sendCommandWs : sendCommand
+      const data = await runCapture(options, async request => {
+        const { result } = await send({ type: "net_capture", request }, globalTabId, globalContextId)
+        if (!result.success) throw new Error(result.error || "Capture failed")
+        if (result.tabId !== globalTabId) throw new Error("Capture tab changed")
+        return result.data as CaptureReply
+      }, controller.signal, () => console.error(`Capture ready on tab ${globalTabId}. Trigger the request now.`))
+      printResult({ success: true, data }, jsonMode)
+    } finally {
+      process.off("SIGINT", cancel)
+      process.off("SIGTERM", cancel)
+    }
+    return
+  }
+  if (cmd === "net" && filtered.slice(1 + normalized.positionalCount).some(arg =>
+    ["--domain", "--mime", "--max-bytes", "--timeout"].includes(arg))) {
+    throw new Error("These selectors and limits require net capture. See interceptor help net capture.")
   }
 
   // `websearch` validation happens before daemon auto-spawn so a malformed
@@ -616,6 +651,8 @@ async function main() {
     let offset = 0
     let stream: number | undefined
     let waitingNoted = false
+    let warned = false
+    let missed = false
 
     while (Date.now() - startTime < timeout) {
       try {
@@ -625,14 +662,24 @@ async function main() {
           : await sendCommand(chunkAction, globalTabId, globalContextId)
         const result = unwrapResult(resp)
         if (result?.success && result.data) {
-          const d = result.data as { active: boolean; text?: string; offset?: number; stream?: number }
+          const d = result.data as { active: boolean; text?: string; offset?: number; stream?: number; truncated?: boolean; gap?: boolean; evicted?: boolean }
+          // Joining a stream in progress and a page closing its own stream
+          // still yield a useful tail. Only fail for a gap during this run.
+          const following = stream !== undefined || (d.stream !== undefined && d.stream >= startTime)
           if (stream === undefined && typeof d.stream === "number") stream = d.stream
-          if (d.text) {
-            process.stdout.write(d.text)
-            offset = d.offset || offset
+          if (following && (d.evicted || (d.gap ?? d.truncated))) missed = true
+          if (d.truncated && !warned) {
+            console.error(d.evicted ? "warning: SSE capture incomplete (stream evicted)" : "warning: SSE capture incomplete (history lost or stream interrupted)")
+            warned = true
           }
+          const text = d.text
+          if (text) await new Promise<void>(resolve => process.stdout.write(text, () => resolve()))
+          offset = d.offset ?? offset
           // The tailed stream ended; its final chunk was printed above.
-          if (!d.active && stream !== undefined) process.exit(0)
+          if (!d.active && stream !== undefined) {
+            if (missed) process.exitCode = 1
+            return
+          }
           if (stream === undefined && !waitingNoted) {
             waitingNoted = true
             console.error(`waiting for an SSE stream${filter ? ` matching '${filter}'` : ""} (up to ${Math.round(timeout / 1000)}s)…`)
@@ -643,9 +690,9 @@ async function main() {
     }
     if (stream === undefined) {
       console.error(`error: no SSE stream${filter ? ` matching '${filter}'` : ""} started within ${Math.round(timeout / 1000)}s`)
-      process.exit(1)
     }
-    process.exit(0)
+    if (stream === undefined || missed) process.exitCode = 1
+    return
   }
 
   let pendingMonitorTaskId: string | undefined

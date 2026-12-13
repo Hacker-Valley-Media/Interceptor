@@ -1,5 +1,12 @@
 import { CH } from "./page-channel"
+import { createBinaryCapture } from "./inject-binary"
+import type { CaptureRequest } from "../../shared/net-capture"
 import { claimRealm, emit, natives, on, ownString, replaceMethod, restack, stackSite, wrapApply, wrapConstruct } from "./inject-native"
+import {
+  CAPTURED_BODY_CAP_BYTES, SSE_STREAM_CAP_BYTES, canReadBody, capText, isBinaryContentType,
+  isTextContentType, mediaType, omittedBody, readCappedText, type CappedBody
+} from "./net-capture-budget"
+import { NET_LOG_SINGLE_ENTRY_MAX_BYTES } from "./net-log-budget"
 
 // Page-world network capture, in every frame: the tab's own and frames from
 // other sites (an embedded widget, an ad, a payment frame),
@@ -11,6 +18,25 @@ if (claimRealm(CH.netHello)) {
   // Constructors used below, taken before page scripts can replace them.
   const { Response: NativeResponse, Request: NativeRequest } = window
   const originalFetch = window.fetch
+
+  // The explicit capture is local to this document. Passive capture in child
+  // frames and the ordinary text/SSE paths never participate in the transfer.
+  const capture = window === window.top ? createBinaryCapture() : undefined
+  if (capture) {
+    const { parse, stringify } = JSON
+    on(window, "pagehide", () => capture.clear())
+    on(document, CH.captureRequest, (event: CustomEvent) => {
+      if (typeof event.detail !== "string" || event.detail.length > 32768) return
+      try {
+        // control validates the untrusted document event again in this realm.
+        const request = parse(event.detail) as CaptureRequest
+        emit(document, CH.captureReply, stringify(capture.control(request)))
+      } catch {
+        emit(document, CH.captureReply, '{"state":"error","error":"Invalid capture request"}')
+      }
+    })
+  }
+  let nextStreamId = 0
 
   type OverrideRule = {
     urlPattern: string
@@ -103,22 +129,31 @@ if (claimRealm(CH.netHello)) {
   // An XHR body as text. `responseText` throws unless responseType is "" or "text";
   // apps that set "json" (LinkedIn's voyager-web company pages) or a binary type used
   // to lose the whole entry silently. Binary bodies are decoded only when textual.
-  function xhrBodyText(xhr: XMLHttpRequest): string | Promise<string> {
-    // Text types, and answers served by an override (those define responseText on the instance).
-    try { return xhr.responseText } catch {}
+  function xhrBodyText(xhr: XMLHttpRequest, status: number, contentType: string, loaded: number, mocked: boolean): CappedBody | Promise<CappedBody> {
+    if (NULL_BODY_STATUS.has(status) || (!mocked && loaded === 0)) return { body: "", truncated: false }
+    if (loaded > NET_LOG_SINGLE_ENTRY_MAX_BYTES) return omittedBody()
+    if (!mocked && isBinaryContentType(contentType)) return omittedBody()
+    // Text types and local answers (which define responseText on the instance).
+    try {
+      const text = xhr.responseText
+      return capText(text)
+    } catch {}
     const type = xhr.responseType
     const response: unknown = xhr.response
-    if (response == null) return ""
-    if (type === "json") { try { return JSON.stringify(response) } catch { return "" } }
-    if (type === "document") return (response as Document).documentElement?.outerHTML ?? ""
-    // Anchored on purpose: "xml" alone matches Office files (…openxmlformats…), "text" alone
-    // matches OpenDocument text, and octet-stream is the generic label for media and downloads.
-    // The media type only: a parameter such as name="export.json" says nothing about the body.
-    const ct = (xhr.getResponseHeader("content-type") || "").toLowerCase().split(";")[0]
-    if (!/^text\/|json|[/+]xml|javascript|graphql/.test(ct)) return ""
-    if (type === "arraybuffer") return new TextDecoder().decode(response as ArrayBuffer)
-    if (type === "blob") return (response as Blob).text()
-    return ""
+    if (response == null) return { body: "", truncated: false }
+    if (type === "json") return capText(JSON.stringify(response))
+    if (type === "document") return capText((response as Document).documentElement?.outerHTML ?? "")
+    if (!isTextContentType(contentType)) return omittedBody()
+    if (type === "arraybuffer") {
+      const bytes = new Uint8Array(response as ArrayBuffer)
+      if (bytes.byteLength > NET_LOG_SINGLE_ENTRY_MAX_BYTES) return omittedBody()
+      return capText(new TextDecoder().decode(bytes))
+    }
+    if (type === "blob" && canReadBody()) {
+      const blob = response as Blob
+      if (blob.size <= NET_LOG_SINGLE_ENTRY_MAX_BYTES) return readCappedText(blob.stream())
+    }
+    return omittedBody()
   }
 
   function bytesToBase64Preview(bytes: Uint8Array): { text: string; truncated: boolean } {
@@ -333,7 +368,8 @@ if (claimRealm(CH.netHello)) {
 
       const contentType = (response.headers.get("content-type") || "").toLowerCase()
       const acceptHeader = (reqHeaders?.accept || reqHeaders?.Accept || "").toLowerCase()
-      const isSse = contentType.includes("text/event-stream") || acceptHeader.includes("text/event-stream")
+      const binary = isBinaryContentType(contentType)
+      const isSse = !binary && (mediaType(contentType) === "text/event-stream" || acceptHeader.includes("text/event-stream"))
 
       const responseHeaders: Record<string, string> = {}
       try {
@@ -344,95 +380,83 @@ if (claimRealm(CH.netHello)) {
         }
       } catch {}
 
+      const metadata = {
+        url, method, status: response.status, type: "fetch", contentType,
+        requestHeaders: reqHeaders || {}, responseHeaders,
+        ...(local ? { mocked: true } : {})
+      }
       if (isSse && response.body && !response.bodyUsed) {
         try {
           const reader = response.body.getReader()
-          const decoder = new TextDecoder("utf-8")
-          const chunks: string[] = []
-          let chunkSeq = 0
-          const streamStart = Date.now()
-          const MAX_ACCUMULATE = 10 * 1024 * 1024
-          let totalBytes = 0
-          let truncated = false
-
-          const passThrough = new ReadableStream({
-            start(controller) {
-              function pump(): void {
-                reader.read().then(({ done, value }) => {
-                  if (done) {
-                    emit(document, CH.net, {
-                      url,
-                      method,
-                      status: response.status,
-                      body: chunks.join(""),
-                      type: "fetch",
-                      timestamp: Date.now(),
-                      truncated,
-                      contentType,
-                      requestHeaders: reqHeaders || {},
-                      responseHeaders,
-                      ...(local ? { mocked: true } : {})
-                    })
-                    emit(document, CH.sseDone, { url, method, status: response.status, totalChunks: chunkSeq, totalBytes, duration: Date.now() - streamStart })
-                    controller.close()
-                    return
-                  }
-
-                  try {
-                    const text = decoder.decode(value, { stream: true })
-                    totalBytes += value.byteLength
-                    if (!truncated) {
-                      if (totalBytes <= MAX_ACCUMULATE) {
-                        chunks.push(text)
-                      } else {
-                        truncated = true
-                      }
-                    }
-                    emit(document, CH.sse, { url, method, status: response.status, chunk: text, seq: chunkSeq++, timestamp: Date.now() })
-                  } catch {}
-
-                  controller.enqueue(value)
-                  pump()
-                }).catch((err) => {
-                  emit(document, CH.sseError, { url, error: err?.message || String(err) })
-                  controller.error(err)
-                })
+          const decoder = new TextDecoder()
+          const streamId = ++nextStreamId
+          const started = Date.now()
+          let seq = 0
+          let finished = false
+          // Only the isolated frame holds SSE text. Passing through on pull
+          // prevents a slow page from building another unbounded queue.
+          const chunk = (text: string) => emit(document, CH.sse, {
+            url, method, status: metadata.status, streamId, chunk: text, seq: seq++, timestamp: Date.now()
+          })
+          function finish(interrupted: boolean) {
+            if (finished) return
+            finished = true
+            const last = decoder.decode()
+            if (last) chunk(last)
+            emit(document, CH.sseDone, {
+              url, streamId, totalChunks: seq, duration: Date.now() - started, interrupted, metadata
+            })
+          }
+          const passThrough = new ReadableStream<Uint8Array>({
+            async pull(controller) {
+              try {
+                const { done, value } = await reader.read()
+                if (finished) return
+                if (done) {
+                  finish(false)
+                  controller.close()
+                  return
+                }
+                for (let i = 0; i < value.byteLength; i += SSE_STREAM_CAP_BYTES) {
+                  chunk(decoder.decode(value.subarray(i, i + SSE_STREAM_CAP_BYTES), { stream: true }))
+                }
+                controller.enqueue(value)
+              } catch (err) {
+                if (finished) return
+                finish(true)
+                emit(document, CH.sseError, { url, streamId, error: errorText(err) })
+                controller.error(err)
               }
-              pump()
             },
             cancel(reason) {
-              reader.cancel(reason).catch(() => {})
+              finish(true)
+              return reader.cancel(reason)
             }
           })
-
           return new NativeResponse(passThrough, {
-            status: response.status,
-            statusText: response.statusText,
-            headers: response.headers
+            status: response.status, statusText: response.statusText, headers: response.headers
           })
         } catch {
           return response
         }
       }
 
+      const record = (captured: CappedBody) =>
+        emit(document, CH.net, { ...metadata, timestamp: Date.now(), ...captured })
       try {
-        const clone = response.clone()
-        clone.text().then((body) => {
-          emit(document, CH.net, {
-            url,
-            method,
-            status: response.status,
-            body,
-            type: "fetch",
-            timestamp: Date.now(),
-            truncated: false,
-            contentType,
-            requestHeaders: reqHeaders || {},
-            responseHeaders,
-            ...(local ? { mocked: true } : {})
-          })
-        }).catch(() => {})
-      } catch {}
+        if (response.body === null) record({ body: "", truncated: false })
+        else if (local) record(capText(mock?.body ?? ""))
+        else if (binary) {
+          record(omittedBody())
+          try { capture?.fetch(response) } catch { /* capture must never reject the page's fetch */ }
+        } else if (response.bodyUsed || !canReadBody()) record(omittedBody())
+        else {
+          const captured = !contentType || isTextContentType(contentType)
+            ? readCappedText(response.clone().body)
+            : readCappedText(response.clone().body, CAPTURED_BODY_CAP_BYTES)
+          void captured.then(record, () => record(omittedBody()))
+        }
+      } catch { record(omittedBody()) }
 
       return response
     }).catch((err) => {
@@ -453,7 +477,7 @@ if (claimRealm(CH.netHello)) {
   replaceMethod(window, "fetch", (fetch) => wrapApply(fetch, (_fetch, self, args, shellFn) => patchedFetch(self, args, shellFn)))
 
   // Per-request state lives here, never on the XMLHttpRequest object.
-  type XhrState = { url: string; method: string; headers: Record<string, string>; sync: boolean }
+  type XhrState = { url: string; method: string; headers: Record<string, string>; sync: boolean; captureBinary?: boolean }
   const xhrState = new WeakMap<object, XhrState>()
   const XHR = XMLHttpRequest.prototype
   // A brand check with no page code in it: the native getter throws for anything but an XMLHttpRequest.
@@ -498,6 +522,23 @@ if (claimRealm(CH.netHello)) {
     return result
   }))
 
+  // Chromium can call an earlier onreadystatechange before a capture listener
+  // on the same XHR. Register at construction, before the page can transfer the
+  // buffer. Repeating this at send for pre-existing XHRs uses the same listener.
+  if (capture) {
+    replaceMethod(window, "XMLHttpRequest", original => wrapConstruct(original, (args, newTarget) => {
+      const xhr = natives.construct(original, args, newTarget) as XMLHttpRequest
+      on(xhr, "readystatechange", captureXhrDone, true)
+      return xhr
+    }))
+  }
+  function captureXhrDone(this: XMLHttpRequest) {
+    if (!xhrReadyState || !xhrState.get(this)?.captureBinary) return
+    try {
+      if (natives.apply(xhrReadyState, this, []) === 4) capture?.xhr(this)
+    } catch { /* a failed snapshot must not interfere with the page */ }
+  }
+
   replaceMethod(XHR, "send", (nativeSend) => wrapApply(nativeSend, (send, self, args) => {
     const st = xhrState.get(self as object)
     if (!st) return natives.apply(send, self, args)
@@ -508,21 +549,30 @@ if (claimRealm(CH.netHello)) {
     const mock = responseOverride(xhrUrl)
     const local = answersLocally(mock)
 
-    on(xhr, "load", () => {
-      const emitBody = loadEmitter(xhr)
-      let text: string | Promise<string>
-      try { text = xhrBodyText(xhr) } catch { text = "" }
-      if (typeof text === "string") emitBody(text)
-      else text.then(emitBody, () => emitBody(""))
+    // Take the snapshot at DONE, with load as a fallback.
+    st.captureBinary = !!capture && !local
+    if (st.captureBinary) on(xhr, "readystatechange", captureXhrDone, true)
+    // A reused XHR must only report the request from its latest open().
+    on<ProgressEvent>(xhr, "load", (event) => {
+      if (xhrState.get(xhr) !== st) return
+      const { status, contentType, emitBody } = loadEmitter(xhr)
+      if (capture && !local && isBinaryContentType(contentType)) {
+        try { capture.xhr(xhr, contentType) } catch { /* keep passive logging independent */ }
+      }
+      try {
+        const body = xhrBodyText(xhr, status, contentType, event.loaded, local)
+        if ("body" in body) emitBody(body)
+        else void body.then(emitBody, () => emitBody(omittedBody()))
+      } catch { emitBody(omittedBody()) }
 
       if (Object.keys(xhrHeaders).length > 0) {
         emit(document, CH.headers, { url: xhrUrl, method: xhrMethod, headers: xhrHeaders, type: "xhr", timestamp: Date.now() })
       }
-    })
+    }, true)
 
     // Status and headers are read now: a blob body resolves later, after the page may
     // have aborted or reused the request, which resets both.
-    function loadEmitter(req: XMLHttpRequest): (body: string) => void {
+    function loadEmitter(req: XMLHttpRequest) {
       const responseHeaders: Record<string, string> = {}
       let status = 0
       let contentType = ""
@@ -543,7 +593,7 @@ if (claimRealm(CH.netHello)) {
           }
         }
       } catch {}
-      return (body) => {
+      const emitBody = ({ body, truncated }: CappedBody) => {
         emit(document, CH.net, {
           url: xhrUrl,
           method: xhrMethod,
@@ -551,18 +601,20 @@ if (claimRealm(CH.netHello)) {
           body,
           type: "xhr",
           timestamp: Date.now(),
-          truncated: false,
+          truncated,
           contentType,
           requestHeaders: xhrHeaders,
           responseHeaders,
           ...(local ? { mocked: true } : {})
         })
       }
+      return { status, contentType, emitBody }
     }
 
     const failures = { error: "NetworkError", abort: "AbortError", timeout: "TimeoutError" } as const
     for (const [kind, error] of Object.entries(failures)) {
       on(xhr, kind, () => {
+        if (xhrState.get(xhr) !== st) return
         emit(document, CH.net, {
           url: xhrUrl, method: xhrMethod, status: 0, body: "", type: "xhr", timestamp: Date.now(), truncated: false,
           contentType: "", requestHeaders: xhrHeaders, responseHeaders: {}, error
@@ -602,24 +654,26 @@ if (claimRealm(CH.netHello)) {
   // instance has no own properties and a page sees one native constructor.
   const OriginalEventSource = (window as any).EventSource as typeof EventSource | undefined
   if (typeof OriginalEventSource === "function") {
-    const sourceUrls = new WeakMap<object, string>()
+    const sourceUrls = new WeakMap<object, { url: string; streamId: number }>()
     const WrappedEventSource = wrapConstruct(OriginalEventSource, (args, newTarget) => {
       const real = natives.construct(OriginalEventSource, args, newTarget) as EventSource
       try {
         const url = real.url
-        sourceUrls.set(real, url)
-        emit(document, CH.sseOpen, { url, withCredentials: real.withCredentials, source: "eventsource", timestamp: Date.now() })
+        const streamId = ++nextStreamId
+        let seq = 0
+        sourceUrls.set(real, { url, streamId })
+        emit(document, CH.sseOpen, { url, streamId, withCredentials: real.withCredentials, source: "eventsource", timestamp: Date.now() })
         on(real, "message", (ev: MessageEvent) => {
-          emit(document, CH.sse, { url, chunk: ev.data, seq: -1, event: ev.type, lastEventId: ev.lastEventId, source: "eventsource", timestamp: Date.now() })
+          emit(document, CH.sse, { url, streamId, chunk: ev.data, seq: seq++, event: ev.type, lastEventId: ev.lastEventId, source: "eventsource", timestamp: Date.now() })
         })
-        on(real, "error", () => emit(document, CH.sseError, { url, error: "EventSource error", source: "eventsource" }))
+        on(real, "error", () => emit(document, CH.sseError, { url, streamId, closed: real.readyState === 2, error: "EventSource error", source: "eventsource" }))
       } catch {}
       return real
     })
     const proto = OriginalEventSource.prototype
     replaceMethod(proto, "close", (nativeClose) => wrapApply(nativeClose, (close, self, args) => {
-      const url = sourceUrls.get(self as object)
-      if (url !== undefined) emit(document, CH.sseClose, { url, source: "eventsource", timestamp: Date.now() })
+      const source = sourceUrls.get(self as object)
+      if (source) emit(document, CH.sseClose, { ...source, source: "eventsource", timestamp: Date.now() })
       return natives.apply(close, self, args)
     }))
     replaceMethod(window, "EventSource", () => WrappedEventSource)

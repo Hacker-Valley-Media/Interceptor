@@ -104,7 +104,7 @@ file /tmp/export.png
 
 Not relevant — this mechanic operates one layer below the app's wire layer. The render runs in the page's own JS (WebGL, Canvas2D, SVG-to-PNG), and the resulting bytes are produced as a `Blob` before ever hitting the network. No HTTP request is involved in the capture path.
 
-For apps that DO render server-side (return a PNG over HTTP), the existing `extension/src/inject-net.ts` `fetch`/`XHR` patches already capture the response bytes — use `interceptor net log --filter <render-endpoint>` instead of this mechanic.
+For a server-rendered PNG, use `net log --filter <render-endpoint>` to identify the request. To save the original image, arm [net capture](browser-and-network.md#save-one-binary-response) before triggering the render. If the page already holds the result as a Blob, use `save`.
 
 ## Stable hooks
 

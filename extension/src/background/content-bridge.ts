@@ -208,7 +208,8 @@ async function inputReplayGuard(
 
 export async function sendNetDirect(
   tabId: number,
-  msg: { type: string; [key: string]: unknown }
+  msg: { type: string; [key: string]: unknown },
+  { retry = true } = {}
 ): Promise<unknown> {
   const sendOnce = (): Promise<{ success: boolean; error?: string; data?: unknown }> => new Promise((resolve) => {
     chrome.tabs.sendMessage(tabId, msg, { frameId: 0 } as chrome.tabs.MessageSendOptions, (response) => {
@@ -221,7 +222,7 @@ export async function sendNetDirect(
   })
 
   const first = await sendOnce()
-  if (first.success || !shouldRetryContentScript(first.error)) return first
+  if (!retry || first.success || !shouldRetryContentScript(first.error)) return first
 
   const injected = await injectContentScript(tabId, 0)
   if (!injected.success) {
