@@ -253,7 +253,10 @@ describe("values and edited macros through the real runner", () => {
     expect(run).toMatchObject({ code: 0 })
     // The run is synchronous in this process, so the stand-in's report of each action is read afterwards.
     await waitFor(() => payloads.slice(before).filter(p => p.type === "find_and_type").length === VALUES.length + 1, 5000)
-    const typed = payloads.slice(before).filter(p => p.type === "find_and_type").map(p => p.inputText)
+    const sent = payloads.slice(before).filter(p => p.type === "find_and_type")
+    // A value that spells --append must not turn on append mode: every field is still cleared first.
+    expect(sent.map(p => p.clear)).toEqual(sent.map(() => true))
+    const typed = sent.map(p => p.inputText)
     // The recorded session also types "yarn" into its search box first.
     expect(typed).toEqual(["yarn", ...VALUES])
   }, 120_000)

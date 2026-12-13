@@ -4,8 +4,17 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
 
 import { COMMAND_SPECS } from "../cli/manifest"
-import { buildServer } from "../cli/mcp/server"
+import { buildServer, rawRoute } from "../cli/mcp/server"
 import { withGlobalFlags } from "../cli/mcp/adapter"
+
+describe("interceptor_raw routing", () => {
+  test("a macro call reaches the surface the manifest lists it on", () => {
+    const listed = COMMAND_SPECS.find(spec => spec.name === "macro")?.surface
+    expect(listed).toBe("local")
+    expect(rawRoute(["macro", "run", "x"])).toEqual({ surface: "local", verb: "macro", rest: ["run", "x"] })
+    expect(rawRoute(["macos", "click"])).toEqual({ surface: "macos", verb: "click", rest: [] })
+  })
+})
 
 describe("buildServer", () => {
   test("new manifest entries do not expand typed menus or browser steps", async () => {
