@@ -21,14 +21,23 @@ type PassiveCapturedEntry = {
 }
 // Account for metadata separately so retiring a body preserves status, URL
 // and headers. Include request bodies, the tab URL and frame-observer fields.
+const NET_METADATA_BUDGET = 16 * 1024 * 1024
 const METADATA_BUDGET = 4 * 1024 * 1024
 const recordSize = (entry: unknown) => stringBytes(JSON.stringify(entry))
-const netBuffer = new BoundedLog<PassiveCapturedEntry>(NET_BUFFER_CAP, METADATA_BUDGET,
+const netBuffer = new BoundedLog<PassiveCapturedEntry>(NET_BUFFER_CAP, NET_METADATA_BUDGET,
   entry => recordSize({ ...entry, body: "" }))
 
 function recordNetEntry(entry: PassiveCapturedEntry): void {
   const capped = capText(typeof entry.body === "string" ? entry.body : "")
   const row = { ...entry, body: capped.body, truncated: entry.truncated === true || capped.truncated }
+  // A data URL can contain the entire payload. Keep the request visible
+  // without letting the URL or its repeated tab URL consume the history.
+  for (const key of ["url", "tabUrl"] as const) {
+    if (row[key]?.length > 65536) {
+      row[key] = capText(row[key], 65536).body
+      row.truncated = true
+    }
+  }
   netBuffer.push(row)
   if (!row.body) return
   // Reserve one slot for a body larger than the entire ordinary history.
@@ -110,7 +119,7 @@ type StreamKey = number | string
 type StreamInfo = { url: string; method: string; status: number; startTime: number; totalChunks: number }
 type ActiveStream = StreamInfo & { lastChunkTime: number; window: StreamWindow }
 type CompletedStream = StreamInfo & {
-  endTime: number; body: string; offset: number; totalBytes: number; duration: number
+  endTime: number; body: string; offset: number; totalBytes: number; utf8Bytes: number; duration: number
   truncated: boolean; interrupted: boolean
 }
 const activeStreams = new Map<StreamKey, ActiveStream>()
@@ -125,7 +134,10 @@ function finishStream(key: StreamKey, interrupted: boolean, bytes?: number): Com
   const endTime = Date.now()
   const body = window.text()
   const completed = {
-    ...info, body, endTime, offset: window.offset, totalBytes: bytes ?? window.totalBytes,
+    ...info, body, endTime, offset: window.offset,
+    // Historical consumers slice JS text at totalBytes. Keep that cursor
+    // stable for non-ASCII streams and expose the encoded size separately.
+    totalBytes: window.offset, utf8Bytes: bytes ?? window.totalBytes,
     duration: Math.max(0, endTime - stream.startTime), truncated: interrupted || body.length < window.offset, interrupted
   }
   completedStreams.push(completed)
@@ -294,7 +306,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     try {
       const streams = Array.from(activeStreams.values(), s => ({
         url: s.url, method: s.method, status: s.status,
-        chunkCount: s.totalChunks, totalBytes: s.window.totalBytes,
+        chunkCount: s.totalChunks, totalBytes: s.window.offset, utf8Bytes: s.window.totalBytes,
         startTime: s.startTime, lastChunkTime: s.lastChunkTime,
         duration: Math.max(0, Date.now() - s.startTime),
         currentText: s.window.text().slice(-2000), truncated: s.window.totalBytes > SSE_STREAM_CAP_BYTES
@@ -328,7 +340,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ success: true, data: {
           active: !!live, url: found.url, stream: found.startTime, offset,
           text: text.slice(Math.max(0, since - start)), chunkCount: found.totalChunks,
-          totalBytes: live ? live.window.totalBytes : done!.totalBytes,
+          totalBytes: offset, utf8Bytes: live ? live.window.totalBytes : done!.utf8Bytes,
+          gap: since < start, interrupted: !!done?.interrupted,
           truncated: since < start || !!done?.interrupted
         } })
       }

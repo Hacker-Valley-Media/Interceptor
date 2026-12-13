@@ -110,7 +110,7 @@ if (claimRealm(CH.netHello)) {
   // apps that set "json" (LinkedIn's voyager-web company pages) or a binary type used
   // to lose the whole entry silently. Binary bodies are decoded only when textual.
   function xhrBodyText(xhr: XMLHttpRequest, status: number, contentType: string, loaded: number, mocked: boolean): CappedBody | Promise<CappedBody> {
-    if (NULL_BODY_STATUS.has(status)) return { body: "", truncated: false }
+    if (NULL_BODY_STATUS.has(status) || (!mocked && loaded === 0)) return { body: "", truncated: false }
     if (loaded > NET_LOG_SINGLE_ENTRY_MAX_BYTES) return omittedBody()
     if (!mocked && isBinaryContentType(contentType)) return omittedBody()
     // Text types and local answers (which define responseText on the instance).

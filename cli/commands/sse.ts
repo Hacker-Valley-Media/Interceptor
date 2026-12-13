@@ -40,11 +40,12 @@ Usage:
   interceptor sse streams                                  List active SSE streams
   interceptor sse tail [--filter <pattern>] [--timeout ms] Live tail of one SSE stream
 
-log       Show completed SSE streams from the buffer (up to 50 most recent).
-streams   List currently active SSE streams with URL, chunk count, byte count.
+log       Show completed SSE streams from the buffer (latest 2 MiB each, up to 50 within 16 MiB).
+streams   List currently active SSE streams with URL, chunk count,
+          totalBytes (UTF-16 cursor) and utf8Bytes.
 tail      Waits up to --timeout ms (default 60000) for a stream to start, then
           prints that stream as it arrives, polled every 200ms, including its
-          final chunk. Each stream keeps its latest 2 MiB. Exits 1 if none
-          started or capture missed data, with a warning for incomplete output.
+          final chunk. Warns on incomplete output, even when joining late.
+          Exits 1 if no stream starts or data is lost while following it.
           Use --filter to match a URL pattern (e.g. --filter f/conversation).
 `

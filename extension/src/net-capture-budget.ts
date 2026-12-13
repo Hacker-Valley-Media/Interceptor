@@ -12,13 +12,13 @@ export function mediaType(contentType: string): string {
 }
 
 export function isTextContentType(contentType: string): boolean {
-  return /^(?:text\/|application\/(?:javascript|x-javascript|(?:x-)?ndjson|json-seq|graphql|grpc-web-text(?:\+proto)?|x-www-form-urlencoded)$)|(?:[/+])(?:json|xml)(?:$|\+)/.test(mediaType(contentType))
+  return /^(?:text\/|application\/(?:javascript|x-javascript|(?:x-)?ndjson|x-json|jsonl|x-amz-json-1\.[01]|json-seq|graphql|grpc-web-text(?:\+proto)?|x-www-form-urlencoded)$)|(?:[/+])(?:json|xml)(?:$|\+)/.test(mediaType(contentType))
 }
 
 export function isBinaryContentType(contentType: string): boolean {
   const type = mediaType(contentType)
   if (isTextContentType(type)) return false
-  return /^(?:(?:video|audio|image|font)\/|application\/(?:octet-stream|wasm|pdf|zip|gzip|x-protobuf|protobuf|grpc(?:-web)?(?:\+proto)?|vnd\.yt-ump|mp4|ogg|webm|x-woff|font-woff|x-font-woff|vnd\.ms-fontobject|x-tar|msgpack)$|model\/gltf-binary$)/.test(type)
+  return /^(?:binary\/octet-stream$|(?:video|audio|image|font)\/|application\/(?:octet-stream|wasm|pdf|zip|gzip|x-protobuf|protobuf|grpc(?:-web)?(?:\+proto)?|vnd\.yt-ump|mp4|ogg|webm|x-woff|font-woff|x-font-woff|vnd\.ms-fontobject|x-tar|msgpack)$|model\/gltf-binary$)/.test(type)
 }
 
 export type CappedBody = { body: string; truncated: boolean }

@@ -1,11 +1,14 @@
 import { expect, test } from "bun:test"
-import { BoundedLog, capText, isBinaryContentType, readCappedText, stringBytes } from "../extension/src/net-capture-budget"
+import { BoundedLog, capText, isBinaryContentType, isTextContentType, readCappedText, stringBytes } from "../extension/src/net-capture-budget"
 
 test("MIME decisions use the type alone and keep textual subtypes", () => {
   for (const type of ["image/svg+xml", "application/grpc-web-text", "application/x-ndjson", 'text/plain; name="application/pdf"', "application/grpc+json", "application/zipper"]) {
     expect(isBinaryContentType(type)).toBe(false)
   }
-  for (const type of [" IMAGE/AVIF; name=foo.json", "application/mp4", "model/gltf-binary", "application/grpc+proto", "application/vnd.yt-ump; x=1"]) {
+  for (const type of ["application/x-json", "application/jsonl", "application/x-amz-json-1.1"]) {
+    expect(isTextContentType(type)).toBe(true)
+  }
+  for (const type of ["binary/octet-stream", " IMAGE/AVIF; name=foo.json", "application/mp4", "model/gltf-binary", "application/grpc+proto", "application/vnd.yt-ump; x=1"]) {
     expect(isBinaryContentType(type)).toBe(true)
   }
 })
@@ -124,10 +127,35 @@ test("retiring text preserves metadata, oversized metadata cannot displace the l
   assert.equal(first.truncated, true)
   assert.equal(net("/item/17")[0].body.length, MiB)
   emit(CH.net, {url: "/oversize", responseHeaders: {huge: "h".repeat(3*MiB)}, body:"test"})
-  assert.equal(net("/oversize").length, 0)
+  assert.equal(net("/oversize")[0].body, "test")
   assert.equal(net("/item/").length, 18)
   emit(CH.headers, {url: "/header", headers: {ok:"1"}})
   assert.equal(ask("get_captured_headers")[0].headers.ok, "1")
+`))
+
+test("keep 500 typical media headers, 64 KiB POSTs and a bounded record for a data URL", () => inFrame(`
+  for (let i = 0; i < 500; i++) emit(CH.net, { url: "/media/" + i, responseHeaders:{ tag:"h".repeat(6000) }, body:"" })
+  assert.equal(net().length, 500)
+  ask("clear_net_log")
+  for (let i = 0; i < 140; i++) emit(CH.net, {url: "/frame/" + i, requestBody: i < 40 ? "p".repeat(65536) : "", body:""})
+  emit(CH.net, { url:"data:video/mp4," + "z".repeat(3*MiB), status:200, body:"" })
+  assert.equal(net().length, 141)
+  const data = net("data:")[0]
+  assert.equal(data.status, 200)
+  assert.ok(data.url.length <= 65536 && data.truncated)
+`))
+
+test("SSE totalBytes stays a string cursor on all three API responses", () => inFrame(`
+  const chunk = 'data: {"from":"Zoë","text":"olá 漢字 😀"}\\n\\n'
+  emit(CH.sse, {url:endpoint, chunk, seq:0, timestamp:100})
+  const active = ask("get_sse_streams")[0]
+  const read = tail({})
+  emit(CH.sseClose, {url:endpoint})
+  for (const row of [active, read, tail({stream:100}), ask("get_sse_log")[0]]) {
+    assert.equal(row.totalBytes, chunk.length)
+    assert.equal(row.utf8Bytes, bytes(chunk).length)
+    assert.ok(chunk.slice(0, row.totalBytes).endsWith(active.currentText))
+  }
 `))
 
 test("a live fetch tail receives the end past 2 MiB and a late reader learns of the gap", () => inFrame(`
@@ -141,7 +169,8 @@ test("a live fetch tail receives the end past 2 MiB and a late reader learns of 
   const first = tail({})
   assert.equal(first.text, prefix)
   assert.equal(first.offset, MiB)
-  assert.equal(first.totalBytes, 2*MiB)
+  assert.equal(first.totalBytes, MiB)
+  assert.equal(first.utf8Bytes, 2*MiB)
   const last = "data: FINAL\\n\\n"
   source.enqueue(bytes(last))
   source.close()
@@ -155,7 +184,8 @@ test("a live fetch tail receives the end past 2 MiB and a late reader learns of 
   assert.equal(late.truncated, true)
   assert.ok(late.text.endsWith(last) && !late.text.includes("�"))
   const done = ask("get_sse_log")[0]
-  assert.equal(done.totalBytes, 2*MiB + bytes(last).length)
+  assert.equal(done.totalBytes, prefix.length + last.length)
+  assert.equal(done.utf8Bytes, 2*MiB + bytes(last).length)
   assert.equal(done.totalChunks, 2)
   assert.equal(done.truncated, true)
   assert.ok(bytes(done.body).length <= 2*MiB)
@@ -196,7 +226,8 @@ test("a split UTF-8 stream, normal EventSource close and a failed reader have di
   emit(CH.sse, {url: "/es", chunk: "end", seq: -1, timestamp: 101})
   emit(CH.sseClose, {url: "/es"})
   const es = ask("get_sse_log")[0]
-  assert.equal(es.totalBytes, 2400003)
+  assert.equal(es.totalBytes, 800003)
+  assert.equal(es.utf8Bytes, 2400003)
   assert.ok(es.truncated && es.body.endsWith("end") && !es.body.includes("�"))
   let source
   respond = () => new Response(new ReadableStream({ start(c) { source = c } }), {headers: {"content-type":"text/event-stream"}})
@@ -213,3 +244,31 @@ test("a split UTF-8 stream, normal EventSource close and a failed reader have di
   assert.equal(ask("get_sse_streams").length, 0)
   assert.equal(tail({stream:first.stream,since:first.offset}).truncated, true)
 `))
+
+test("sse tail drains the final pipe and only fails for data lost while following", async () => {
+  for (const mode of ["full", "late", "cancelled", "gap", "lost"]) {
+    const child = Bun.spawn([process.execPath, "-e", `
+      import { mock } from "bun:test"
+      const transport = await import("./cli/transport.ts")
+      const mode = ${JSON.stringify(mode)}
+      const stream = mode === "late" ? 1 : Date.now() + 10000
+      let first = true
+      mock.module("./cli/transport.ts", () => ({...transport, sendCommandWs: async () => {
+        const start = mode === "lost" && first
+        first = false
+        return { result: { success:true, data: start ? { active:true, stream, offset:1, text:"a" } :
+          mode === "lost" ? { active:false, truncated:true } : {
+            active:false, stream, truncated:mode !== "full", interrupted:mode === "cancelled",
+            gap:mode === "late" || mode === "gap", text:"é".repeat(1048500) + "FINAL"
+          } } }
+      }}))
+      process.argv = [process.execPath, "cli/index.ts", "--ws", "sse", "tail", "--timeout", "2000"]
+      await import("./cli/index.ts")
+    `], { cwd: new URL("..", import.meta.url).pathname, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 5000 })
+    const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
+    expect(out.length, mode + " " + err).toBe(mode === "lost" ? 1 : 1048505)
+    expect(out.endsWith("FINAL")).toBe(mode !== "lost")
+    expect(code, mode).toBe(["gap", "lost"].includes(mode) ? 1 : 0)
+    expect(err.includes("incomplete")).toBe(mode !== "full")
+  }
+}, 15000)

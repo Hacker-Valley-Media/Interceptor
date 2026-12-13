@@ -616,6 +616,7 @@ async function main() {
     let offset = 0
     let stream: number | undefined
     let waitingNoted = false
+    let warned = false
     let missed = false
 
     while (Date.now() - startTime < timeout) {
@@ -626,16 +627,24 @@ async function main() {
           : await sendCommand(chunkAction, globalTabId, globalContextId)
         const result = unwrapResult(resp)
         if (result?.success && result.data) {
-          const d = result.data as { active: boolean; text?: string; offset?: number; stream?: number; truncated?: boolean }
+          const d = result.data as { active: boolean; text?: string; offset?: number; stream?: number; truncated?: boolean; gap?: boolean }
+          // Joining a stream in progress and a page closing its own stream
+          // still yield a useful tail. Only fail for a gap during this run.
+          const following = stream !== undefined || (d.stream !== undefined && d.stream >= startTime)
           if (stream === undefined && typeof d.stream === "number") stream = d.stream
-          if (d.truncated && !missed) {
+          if (following && (d.gap ?? d.truncated)) missed = true
+          if (d.truncated && !warned) {
             console.error("warning: SSE capture incomplete (history lost or stream interrupted)")
-            missed = true
+            warned = true
           }
-          if (d.text) process.stdout.write(d.text)
+          const text = d.text
+          if (text) await new Promise<void>(resolve => process.stdout.write(text, () => resolve()))
           offset = d.offset ?? offset
           // The tailed stream ended; its final chunk was printed above.
-          if (!d.active && stream !== undefined) process.exit(missed ? 1 : 0)
+          if (!d.active && stream !== undefined) {
+            if (missed) process.exitCode = 1
+            return
+          }
           if (stream === undefined && !waitingNoted) {
             waitingNoted = true
             console.error(`waiting for an SSE stream${filter ? ` matching '${filter}'` : ""} (up to ${Math.round(timeout / 1000)}s)…`)
@@ -646,9 +655,9 @@ async function main() {
     }
     if (stream === undefined) {
       console.error(`error: no SSE stream${filter ? ` matching '${filter}'` : ""} started within ${Math.round(timeout / 1000)}s`)
-      process.exit(1)
     }
-    process.exit(missed ? 1 : 0)
+    if (stream === undefined || missed) process.exitCode = 1
+    return
   }
 
   let pendingMonitorTaskId: string | undefined
