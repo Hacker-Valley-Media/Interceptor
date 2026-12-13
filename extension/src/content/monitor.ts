@@ -274,7 +274,8 @@ function handleKeydown(e: Event) {
     const sSnapshot = seq
     // A character typed into a field that masks its value (a password, a card number) is not recorded:
     // the keystrokes would spell the value the input event hides.
-    const typedCharacter = [...ke.key].length === 1 && !ke.ctrlKey && !ke.altKey && !ke.metaKey
+    // Alt (Option on a Mac) and AltGraph (reported as Control+Alt) produce characters such as "å" or "@", so they count as typed.
+    const typedCharacter = [...ke.key].length === 1 && !ke.metaKey && (!ke.ctrlKey || ke.altKey)
     const hidden = typedCharacter && target instanceof Element && isPasswordLike(target)
     emit({
       k: "key",

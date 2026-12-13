@@ -1,16 +1,22 @@
 // What `monitor export --plan` writes for a recording, and what a replay then refuses.
 // Fixtures are events shaped like the recorder's (see extension/src/content/monitor.ts), including one
 // recording from before the recorder stopped writing typed characters.
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test"
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
-import { EVENTS_PATH } from "../shared/platform"
-import { buildPlan, readMonEvents, renderSession } from "../cli/commands/monitor"
-import { firstPlanProblem, planProblems } from "../shared/plan-safety"
-import { splitLine } from "../shared/plan-words"
+import { afterAll, beforeEach, describe, expect, test } from "bun:test"
+import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
-let backup: string | null = null
-beforeAll(() => { if (existsSync(EVENTS_PATH)) backup = readFileSync(EVENTS_PATH, "utf-8") })
-afterAll(() => { if (backup !== null) writeFileSync(EVENTS_PATH, backup); else try { unlinkSync(EVENTS_PATH) } catch {} })
+// The reader takes its event log path from the environment when it is first imported, so the override comes first.
+// A running daemon appends to the default log; these fixtures must never replace it.
+const TEMP = mkdtempSync(join(tmpdir(), "interceptor-plan-export-"))
+process.env.INTERCEPTOR_EVENTS_PATH = join(TEMP, "events.jsonl")
+const { EVENTS_PATH } = await import("../shared/platform")
+const { buildPlan, readMonEvents, renderSession } = await import("../cli/commands/monitor")
+const { firstPlanProblem, planProblems } = await import("../shared/plan-safety")
+const { splitLine } = await import("../shared/plan-words")
+
+if (!EVENTS_PATH.startsWith(TEMP)) throw new Error(`event log ${EVENTS_PATH} is not the isolated one; another file imported the platform config first`)
+afterAll(() => rmSync(TEMP, { recursive: true, force: true }))
 beforeEach(() => { try { unlinkSync(EVENTS_PATH) } catch {} })
 
 const fixture = (events: Array<Record<string, unknown>>): void =>
@@ -101,6 +107,25 @@ describe("what a replay refuses to guess", () => {
       { event: "key", r: "body", kc: "/" },
       stop])
     expect(steps(buildPlan("pe")).filter(l => l.includes("keys") || l.includes("type"))).toEqual(['interceptor keys "j"', 'interceptor type "textbox:Name" "a"', 'interceptor keys "/"'])
+  })
+
+  test("a character typed with Alt or AltGraph in a masked field is not written, while Control+a still is", () => {
+    fixture([start,
+      { event: "key", r: "textbox", n: "Password", kc: "Alt+å" }, { event: "key", r: "textbox", n: "Password", kc: "Control+Alt+@" },
+      { event: "input", r: "textbox", n: "Password", v: "***2***" },
+      { event: "key", r: "textbox", n: "Password", kc: "Control+a" },
+      stop])
+    const plan = buildPlan("pe")
+    expect(plan).not.toContain("å")
+    expect(plan).not.toContain("@")
+    expect(steps(plan)).toContain('interceptor keys "Control+a"')
+  })
+
+  test("a shortcut key followed only by a synthetic input stays a keys step", () => {
+    fixture([start,
+      { event: "key", r: "textbox", n: "Name", kc: "j" }, { event: "input", r: "textbox", n: "Name", v: "j", tr: false },
+      stop])
+    expect(steps(buildPlan("pe")).filter(l => l.includes("keys") || l.includes("type"))).toEqual(['interceptor keys "j"'])
   })
 
   test("a bare + key is a typed character: a password's + is never written, an ordinary + in a field is typed from its input", () => {

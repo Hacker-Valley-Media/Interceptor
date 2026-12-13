@@ -50,6 +50,14 @@ describe("typed characters in a masked field", () => {
     expect(keysOn()).toEqual(["Enter", "Tab"])
   })
 
+  test("a character made with Alt or AltGraph in a password field is not recorded", () => {
+    sent.length = 0
+    const pw = document.getElementById("pw")!
+    press(pw, "å", { altKey: true })
+    press(pw, "@", { ctrlKey: true, altKey: true })
+    expect(keysOn()).toEqual([undefined, undefined])
+  })
+
   test("a shortcut chord in a password field is still recorded", () => {
     sent.length = 0
     press(document.getElementById("pw")!, "a", { ctrlKey: true })

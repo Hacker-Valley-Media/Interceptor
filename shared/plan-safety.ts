@@ -44,6 +44,7 @@ function stepShape(argv: string[]): { command?: string; args: string[]; scoped: 
     if (a === "--" && command !== undefined) { args.push(...argv.slice(i + 1)); break }
     if (SCOPE_VALUE_FLAGS.has(name)) { scoped.push(name); if (!a.includes("=")) i++; continue }
     if (SCOPE_BOOL_FLAGS.has(a)) { scoped.push(a); continue }
+    if (a === "--json" || a === "--ws") continue
     if (command === undefined) command = a
     else args.push(a)
   }

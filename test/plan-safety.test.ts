@@ -35,6 +35,11 @@ describe("planProblems", () => {
     expect(planProblems('interceptor click "button:Go" --tab 7', "recorded").map(p => p.kind)).toEqual(["scope"])
   })
 
+  test("a --json or --ws flag before or after the command does not hide a ref or a recorded tab", () => {
+    const text = ['interceptor --json click "e3"', 'interceptor click "e4" --ws', 'interceptor --json tab switch 41'].join("\n")
+    expect(planProblems(text, "macro").map(p => [p.line, p.kind])).toEqual([[1, "ref"], [2, "ref"], [3, "scope"]])
+  })
+
   test("a macro keeps no --group, --context or --any-tab of the session that recorded it", () => {
     for (const flag of ["--group work", "--context c1", "--any-tab", "--frame 3"]) {
       expect(planProblems(`interceptor click "button:Go" ${flag}`, "macro").map(p => p.kind)).toEqual(["scope"])

@@ -527,14 +527,14 @@ export function renderSession(sid: string, includeBodies = false): string {
 
 export { escapeArg }
 
-/** A character key with no Control, Alt or Meta held: its text reaches the field as an input event, so the plan types it from there. */
+/** A character key whose text reaches the field as an input event, so the plan types it from there: no modifier, Alt (Option), or Control+Alt (AltGraph). Control or Meta alone make a shortcut. */
 function isTypedCharacter(kc: string | undefined): boolean {
   if (!kc) return false
   // The key itself may be "+", which the joined form writes as a trailing "+" (or "Control++").
   const key = kc === "+" ? "+" : kc.endsWith("++") ? "+" : kc.split("+").pop() as string
   const modifiers = kc === "+" ? [] : kc.endsWith("++") ? kc.slice(0, -2).split("+") : kc.split("+").slice(0, -1)
   if ([...key].length !== 1) return false
-  return !modifiers.some(m => m === "Control" || m === "Alt" || m === "Meta")
+  return !modifiers.includes("Meta") && (!modifiers.includes("Control") || modifiers.includes("Alt"))
 }
 
 export function buildPlan(sid: string, includeSynthetic = false, includeBodies = false): string {
@@ -615,6 +615,8 @@ export function buildPlan(sid: string, includeSynthetic = false, includeBodies =
       const k = e.event
       if (k === "mut" || k === "scroll" || k === "focus" || k === "blur" || k === "fetch" || k === "xhr" || k === "mon_detach") continue
       if (k === "key" && (!e.kc || isTypedCharacter(e.kc))) continue
+      // The export drops a synthetic input, so it cannot stand in for the key.
+      if (e.tr === false && !emitSynthetic) continue
       return (k === "input" || k === "change") && editTarget(e) === editTarget(here)
     }
     return false
