@@ -284,4 +284,20 @@ describe("values and edited macros through the real runner", () => {
     expect(run).toMatchObject({ code: 0 })
     expect(await waitFor(() => payloads.slice(before).some(p => p.type === "find_and_type" && p.inputText === "typed by a person"))).toBe(true)
   }, 120_000)
+
+  // --keep-going on `macro run` is documented to run every step after a failure, name the first failure, and leave the run row failed.
+  test("--keep-going runs the steps after a failing one and names the first failure; without it the run stops there", () => {
+    writeMacro("keep-going", ["interceptor help macro", "interceptor tab close abc", "interceptor help macro"])
+    const stopped = cli("macro", "run", "keep-going")
+    expect(stopped.code).toBe(1)
+    expect(stopped.stdout).toContain("1/3 steps ok; stopped at line 5 (interceptor tab close abc)")
+    expect(stopped.stdout).not.toContain("[3/3]")
+
+    const continued = cli("macro", "run", "keep-going", "--keep-going")
+    expect(continued.code).toBe(1)
+    expect(continued.stdout).toContain("[3/3] interceptor help macro  (ok")
+    expect(continued.stdout).toContain("2/3 steps ok; first failure at line 5 (interceptor tab close abc)")
+    const row = rows().find(r => r.macro === "keep-going" && r.step === 3)
+    expect(row).toMatchObject({ state: "failed", step: 3, total: 3 })
+  }, 60_000)
 })
