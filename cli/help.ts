@@ -500,7 +500,7 @@ Passive Network (always-on, no CDP):
   interceptor net log --limit <n>            Max entries (default 100)
   interceptor net capture --tab <id> --out <new-absolute-path>   Save one binary fetch or XHR from the top document. Wait for "Capture ready" on stderr before triggering the request.
   interceptor net capture --filter <substring> --domain <host> --mime <type>   Supply at least one selector. All must match the final URL (case-sensitive substring, exact host) and MIME (audio/* or exact).
-  interceptor net capture --max-bytes <n> --timeout <ms>   Defaults 67108864 bytes and 30000 ms. Maximums 134217728 and 120000. Output contains unredacted bytes.
+  interceptor net capture --max-bytes <n> --timeout <ms>   Defaults 67108864 bytes and 30000 ms. Maximums 134217728 and 120000. The timeout covers the wait and the transfer. Output contains unredacted bytes.
   interceptor net log --format json|har|pcapng --out <path>   Export the buffer (file is created mode 600)
   interceptor net log --format har --out <path> --redact-auth Same, credential headers replaced with [redacted]
   interceptor net clear                      Flush passive capture buffer

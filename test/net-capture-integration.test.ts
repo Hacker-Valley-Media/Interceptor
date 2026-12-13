@@ -133,7 +133,7 @@ test("an XHR buffer moved by the page at DONE or load is captured before transfe
   for (const suffix of ["a","b"]) {
     xhr.open("GET",endpoint+"/"+suffix)
     xhr.onload = suffix === "b" ? move : null
-    xhr.onreadystatechange = () => { if (suffix === "a" && xhr.readyState === 4) move() }
+    xhr.onreadystatechange = () => { if (suffix === "a" && completed.has(xhr)) move() }
     xhr.responseType = "arraybuffer"
     assert.equal(control({op:"start",config:{filter:"/events/",maxBytes:10,timeoutMs:1000}}).state,"ready")
     xhr.send()
@@ -143,7 +143,22 @@ test("an XHR buffer moved by the page at DONE or load is captured before transfe
     assert.equal(net("/events/"+suffix).length,1)
   }
   assert.equal(net("/events/").length,2)
+  xhr.open("GET",endpoint+"/idle")
+  xhr.onload = xhr.onreadystatechange = null
+  xhr.send()
+  assert.equal(pageReads,0)
+  assert.equal(doneReads,3)
 `, `
+  // Model the browser getter and an independent page override on the instance.
+  let pageReads = 0, doneReads = 0
+  const completed = new WeakSet()
+  let proto = XMLHttpRequest.prototype
+  while (!Object.hasOwn(proto,"readyState")) proto = Object.getPrototypeOf(proto)
+  const state = Object.getOwnPropertyDescriptor(proto,"readyState").get
+  Object.defineProperty(XMLHttpRequest.prototype,"readyState",{configurable:true,get(){
+    if (completed.has(this)) { doneReads++; return 4 }
+    return state.call(this)
+  }})
   XMLHttpRequest.prototype.send = function() {
     Object.defineProperties(this,{
       status:{value:200,configurable:true},
@@ -152,9 +167,11 @@ test("an XHR buffer moved by the page at DONE or load is captured before transfe
     })
     this.getResponseHeader = () => "application/octet-stream"
     this.getAllResponseHeaders = () => "content-type: application/octet-stream"
-    Object.defineProperty(this, "readyState", {value:4,configurable:true})
+    completed.add(this)
+    Object.defineProperty(this, "readyState", {get(){ pageReads++; return 4 },configurable:true})
     this.dispatchEvent(new Event("readystatechange"))
     this.dispatchEvent(new ProgressEvent("load",{loaded:2}))
+    completed.delete(this)
     delete this.readyState
   }
 `))

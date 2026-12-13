@@ -477,7 +477,7 @@ if (claimRealm(CH.netHello)) {
   replaceMethod(window, "fetch", (fetch) => wrapApply(fetch, (_fetch, self, args, shellFn) => patchedFetch(self, args, shellFn)))
 
   // Per-request state lives here, never on the XMLHttpRequest object.
-  type XhrState = { url: string; method: string; headers: Record<string, string>; sync: boolean }
+  type XhrState = { url: string; method: string; headers: Record<string, string>; sync: boolean; captureBinary?: boolean }
   const xhrState = new WeakMap<object, XhrState>()
   const XHR = XMLHttpRequest.prototype
   // A brand check with no page code in it: the native getter throws for anything but an XMLHttpRequest.
@@ -522,6 +522,14 @@ if (claimRealm(CH.netHello)) {
     return result
   }))
 
+  // A stable listener is registered only once even when the page reuses the XHR.
+  function captureXhrDone(this: XMLHttpRequest) {
+    if (!xhrReadyState || !xhrState.get(this)?.captureBinary) return
+    try {
+      if (natives.apply(xhrReadyState, this, []) === 4) capture?.xhr(this)
+    } catch { /* a failed snapshot must not interfere with the page */ }
+  }
+
   replaceMethod(XHR, "send", (nativeSend) => wrapApply(nativeSend, (send, self, args) => {
     const st = xhrState.get(self as object)
     if (!st) return natives.apply(send, self, args)
@@ -534,11 +542,8 @@ if (claimRealm(CH.netHello)) {
 
     // DONE can trigger a transfer to a worker before load. Snapshot before
     // ordinary readystatechange listeners, with load as a fallback.
-    if (capture && !local) {
-      on(xhr, "readystatechange", () => {
-        if (xhrState.get(xhr) === st && xhr.readyState === 4) capture.xhr(xhr)
-      }, true)
-    }
+    st.captureBinary = !!capture && !local
+    if (st.captureBinary) on(xhr, "readystatechange", captureXhrDone, true)
     // A reused XHR must only report the request from its latest open().
     on<ProgressEvent>(xhr, "load", (event) => {
       if (xhrState.get(xhr) !== st) return

@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url"
 import { afterEach, describe, expect, test } from "bun:test"
 import { parseSince } from "../cli/commands/network"
 import { sendNetAllFrames } from "../extension/src/background/content-bridge"
@@ -120,7 +121,7 @@ test("get_sse_chunk pins one stream and returns the tail of a finished one", asy
     r = await ask({});
     assert.equal(r.data.active, true);
     assert.equal(r.data.text, "z");
-  `], { cwd: new URL("..", import.meta.url).pathname, stdout: "pipe", stderr: "pipe" })
+  `], { cwd: fileURLToPath(new URL("..", import.meta.url)), stdout: "pipe", stderr: "pipe" })
   const error = await new Response(child.stderr).text()
   expect(await child.exited, error).toBe(0)
 })
