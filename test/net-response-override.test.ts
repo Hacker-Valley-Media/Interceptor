@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url"
 import { expect, test } from "bun:test"
 
 // inject-net patches page globals on import, so it runs in its own Bun process
@@ -27,7 +28,7 @@ async function runInPage(body: string): Promise<void> {
     const until = async (ready) => { for (let i = 0; i < 200 && !ready(); i++) await new Promise((r) => setTimeout(r, 10)) };
     const setRules = (rules) => document.dispatchEvent(new CustomEvent(CH.setOverrides, { detail: rules }));
     ${body}
-  `], { cwd: new URL("..", import.meta.url).pathname, stdout: "pipe", stderr: "pipe" })
+  `], { cwd: fileURLToPath(new URL("..", import.meta.url)), stdout: "pipe", stderr: "pipe" })
   const error = await new Response(child.stderr).text()
   expect(await child.exited, error).toBe(0)
 }

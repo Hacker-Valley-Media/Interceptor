@@ -36,17 +36,30 @@ export function canReadBody(): boolean {
   return readers < 64 && pendingBytes < NET_LOG_SINGLE_ENTRY_MAX_BYTES
 }
 
-export async function readCappedText(stream: ReadableStream<Uint8Array> | null, capBytes = NET_LOG_SINGLE_ENTRY_MAX_BYTES): Promise<CappedBody> {
+export async function readCappedText(stream: ReadableStream<Uint8Array> | null, capBytes = NET_LOG_SINGLE_ENTRY_MAX_BYTES, idleMs = 15000): Promise<CappedBody> {
   if (!stream) return { body: "", truncated: false }
   const reader = stream.getReader()
   const decoder = new TextDecoder()
   let body = ""
   let bytes = 0
+  // A connection can remain open after consuming the entire allowance.
+  // Cancelling just this reader settles its pending read immediately. The
+  // tee's cancellation promise can wait for the page, so never await it.
+  let expired = false
+  const expire = () => {
+    expired = true
+    void reader.cancel().catch(() => {})
+  }
+  let timer = setTimeout(expire, idleMs)
   readers++
   try {
     for (;;) {
       const { done, value } = await reader.read()
+      if (expired) return { body, truncated: true }
       if (done) return { body: body + decoder.decode(), truncated: false }
+      if (!value.byteLength) continue
+      clearTimeout(timer)
+      timer = setTimeout(expire, idleMs)
       const room = Math.min(capBytes - bytes, NET_LOG_SINGLE_ENTRY_MAX_BYTES - pendingBytes)
       if (value.byteLength > room) {
         // Do not flush a partial code point or wait for the page's tee branch.
@@ -59,6 +72,7 @@ export async function readCappedText(stream: ReadableStream<Uint8Array> | null, 
       body += decoder.decode(value, { stream: true })
     }
   } finally {
+    clearTimeout(timer)
     readers--
     pendingBytes -= bytes
     reader.releaseLock()

@@ -120,24 +120,25 @@ type StreamInfo = { url: string; method: string; status: number; startTime: numb
 type ActiveStream = StreamInfo & { lastChunkTime: number; window: StreamWindow }
 type CompletedStream = StreamInfo & {
   endTime: number; body: string; offset: number; totalBytes: number; utf8Bytes: number; duration: number
-  truncated: boolean; interrupted: boolean
+  truncated: boolean; interrupted: boolean; evicted: boolean
 }
 const activeStreams = new Map<StreamKey, ActiveStream>()
 const completedStreams = new BoundedLog<CompletedStream>(50, 16 * 1024 * 1024, recordSize)
 let lastStart = 0
 
-function finishStream(key: StreamKey, interrupted: boolean, bytes?: number): CompletedStream | undefined {
+function finishStream(key: StreamKey, reason: "complete" | "interrupted" | "evicted"): CompletedStream | undefined {
   const stream = activeStreams.get(key)
   if (!stream) return
   activeStreams.delete(key)
   const { window, lastChunkTime, ...info } = stream
   const endTime = Date.now()
   const body = window.text()
+  const interrupted = reason !== "complete"
   const completed = {
     ...info, body, endTime, offset: window.offset,
     // Historical consumers slice JS text at totalBytes. Keep that cursor
     // stable for non-ASCII streams and expose the encoded size separately.
-    totalBytes: window.offset, utf8Bytes: bytes ?? window.totalBytes,
+    totalBytes: window.offset, utf8Bytes: window.totalBytes, evicted: reason === "evicted",
     duration: Math.max(0, endTime - stream.startTime), truncated: interrupted || body.length < window.offset, interrupted
   }
   completedStreams.push(completed)
@@ -155,7 +156,7 @@ document.addEventListener(CH.sse, ((e: CustomEvent) => {
       if (d.seq > 0 || stringBytes(d.url) > METADATA_BUDGET / ACTIVE_SSE_STREAM_CAP) return
       if (activeStreams.size >= ACTIVE_SSE_STREAM_CAP) {
         const idle = activeStreams.keys().next().value
-        if (idle !== undefined) finishStream(idle, true)
+        if (idle !== undefined) finishStream(idle, "evicted")
       }
       // Preserve the numeric pin the CLI already sends. Two streams can
       // start in the same millisecond, even at the very same URL.
@@ -174,7 +175,7 @@ document.addEventListener(CH.sse, ((e: CustomEvent) => {
 document.addEventListener(CH.sseDone, ((e: CustomEvent) => {
   const d = e.detail
   if (!d?.url) return
-  const done = finishStream(d.streamId ?? d.url, !!d.interrupted, d.totalBytes)
+  const done = finishStream(d.streamId ?? d.url, d.interrupted ? "interrupted" : "complete")
   // Supply the same completion to net log and an armed monitor, without
   // accumulating a second copy of the stream in the page.
   if (d.metadata) document.dispatchEvent(new CustomEvent(CH.net, { detail: {
@@ -184,12 +185,12 @@ document.addEventListener(CH.sseDone, ((e: CustomEvent) => {
 }) as EventListener)
 
 document.addEventListener(CH.sseClose, ((e: CustomEvent) => {
-  if (e.detail?.url) finishStream(e.detail.streamId ?? e.detail.url, false)
+  if (e.detail?.url) finishStream(e.detail.streamId ?? e.detail.url, "complete")
 }) as EventListener)
 
 document.addEventListener(CH.sseError, ((e: CustomEvent) => {
   // A temporary EventSource disconnect can reconnect on its own.
-  if (e.detail?.closed) finishStream(e.detail.streamId ?? e.detail.url, true)
+  if (e.detail?.closed) finishStream(e.detail.streamId ?? e.detail.url, "interrupted")
 }) as EventListener)
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -341,7 +342,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           active: !!live, url: found.url, stream: found.startTime, offset,
           text: text.slice(Math.max(0, since - start)), chunkCount: found.totalChunks,
           totalBytes: offset, utf8Bytes: live ? live.window.totalBytes : done!.utf8Bytes,
-          gap: since < start, interrupted: !!done?.interrupted,
+          gap: since < start, evicted: !!done?.evicted, interrupted: !!done?.interrupted,
           truncated: since < start || !!done?.interrupted
         } })
       }

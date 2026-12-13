@@ -627,14 +627,14 @@ async function main() {
           : await sendCommand(chunkAction, globalTabId, globalContextId)
         const result = unwrapResult(resp)
         if (result?.success && result.data) {
-          const d = result.data as { active: boolean; text?: string; offset?: number; stream?: number; truncated?: boolean; gap?: boolean }
+          const d = result.data as { active: boolean; text?: string; offset?: number; stream?: number; truncated?: boolean; gap?: boolean; evicted?: boolean }
           // Joining a stream in progress and a page closing its own stream
           // still yield a useful tail. Only fail for a gap during this run.
           const following = stream !== undefined || (d.stream !== undefined && d.stream >= startTime)
           if (stream === undefined && typeof d.stream === "number") stream = d.stream
-          if (following && (d.gap ?? d.truncated)) missed = true
+          if (following && (d.evicted || (d.gap ?? d.truncated))) missed = true
           if (d.truncated && !warned) {
-            console.error("warning: SSE capture incomplete (history lost or stream interrupted)")
+            console.error(d.evicted ? "warning: SSE capture incomplete (stream evicted)" : "warning: SSE capture incomplete (history lost or stream interrupted)")
             warned = true
           }
           const text = d.text

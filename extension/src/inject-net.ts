@@ -372,7 +372,6 @@ if (claimRealm(CH.netHello)) {
           const streamId = ++nextStreamId
           const started = Date.now()
           let seq = 0
-          let totalBytes = 0
           let finished = false
           // Only the isolated frame holds SSE text. Passing through on pull
           // prevents a slow page from building another unbounded queue.
@@ -385,7 +384,7 @@ if (claimRealm(CH.netHello)) {
             const last = decoder.decode()
             if (last) chunk(last)
             emit(document, CH.sseDone, {
-              url, streamId, totalChunks: seq, totalBytes, duration: Date.now() - started, interrupted, metadata
+              url, streamId, totalChunks: seq, duration: Date.now() - started, interrupted, metadata
             })
           }
           const passThrough = new ReadableStream<Uint8Array>({
@@ -398,7 +397,6 @@ if (claimRealm(CH.netHello)) {
                   controller.close()
                   return
                 }
-                totalBytes += value.byteLength
                 for (let i = 0; i < value.byteLength; i += SSE_STREAM_CAP_BYTES) {
                   chunk(decoder.decode(value.subarray(i, i + SSE_STREAM_CAP_BYTES), { stream: true }))
                 }
@@ -426,7 +424,7 @@ if (claimRealm(CH.netHello)) {
       const record = (captured: CappedBody) =>
         emit(document, CH.net, { ...metadata, timestamp: Date.now(), ...captured })
       try {
-        if (response.body === null || responseHeaders["content-length"] === "0") record({ body: "", truncated: false })
+        if (response.body === null) record({ body: "", truncated: false })
         else if (local) record(capText(mock?.body ?? ""))
         else if (binary || response.bodyUsed || !canReadBody()) record(omittedBody())
         else {
