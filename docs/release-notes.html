@@ -26,6 +26,12 @@
 </head>
 <body>
 <main>
+  <section data-sparkle-version="2.1.21">
+    <h2>Interceptor 2.1.21</h2>
+    <time datetime="2026-12-13">December 13, 2026</time>
+    <p>Interceptor skips video, audio and other binary bodies when recording network traffic. This prevents long video sessions from filling the tab’s memory with copies of media segments. <code>net log</code> still lists the requests, marks omitted bodies as truncated and keeps large text responses available by URL. Thanks to okbrk for reporting the problem and contributing the fix.</p>
+    <p><code>sse tail</code> can follow a stream past its 2 MiB history window. If data fell out of the window before the next poll or the stream was interrupted, it warns you and exits with status 1.</p>
+  </section>
   <section data-sparkle-version="2.1.20">
     <h2>Interceptor 2.1.20</h2>
     <time datetime="2026-12-08">December 8, 2026</time>
