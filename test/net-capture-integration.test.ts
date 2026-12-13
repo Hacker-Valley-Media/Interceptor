@@ -122,16 +122,18 @@ test("capture saves one selected original while all three passive entries remain
   }
 `))
 
-test("a page moving the XHR buffer in onload still receives the original bytes", () => inFrame(`
+test("an XHR buffer moved by the page at DONE or load is captured before transfer", () => inFrame(`
   const id = crypto.randomUUID()
   const control = request => ask("net_capture",{request:{...request,id}})
   const xhr = new XMLHttpRequest()
-  xhr.onload = () => {
+  const move = () => {
     const data = structuredClone(xhr.response,{transfer:[xhr.response]})
     assert.equal(new Uint8Array(data)[0],42)
   }
   for (const suffix of ["a","b"]) {
     xhr.open("GET",endpoint+"/"+suffix)
+    xhr.onload = suffix === "b" ? move : null
+    xhr.onreadystatechange = () => { if (suffix === "a" && xhr.readyState === 4) move() }
     xhr.responseType = "arraybuffer"
     assert.equal(control({op:"start",config:{filter:"/events/",maxBytes:10,timeoutMs:1000}}).state,"ready")
     xhr.send()
@@ -150,7 +152,10 @@ test("a page moving the XHR buffer in onload still receives the original bytes",
     })
     this.getResponseHeader = () => "application/octet-stream"
     this.getAllResponseHeaders = () => "content-type: application/octet-stream"
+    Object.defineProperty(this, "readyState", {value:4,configurable:true})
+    this.dispatchEvent(new Event("readystatechange"))
     this.dispatchEvent(new ProgressEvent("load",{loaded:2}))
+    delete this.readyState
   }
 `))
 

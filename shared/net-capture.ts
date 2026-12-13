@@ -78,6 +78,9 @@ export function validateCaptureConfig(value: unknown): CaptureConfig {
     if (typeof filter !== "string" || filter.length > 4096 || !filter.trim() || /[\x00-\x1f\x7f]/.test(filter)) {
       throw new Error("--filter requires a nonempty literal URL substring of at most 4096 characters")
     }
+    if (/[^\x21-\x7e]|#/.test(filter)) {
+      throw new Error("--filter uses the encoded response URL. Encode spaces and Unicode and omit the fragment.")
+    }
     config.filter = filter
   }
   if (domain !== undefined) config.domain = hostname(domain)

@@ -124,14 +124,14 @@ export function createBinaryCapture() {
     } catch { /* Inaccessible metadata cannot identify a match. */ }
   }
 
-  function xhr(xhr: XMLHttpRequest, contentType: string) {
+  function xhr(xhr: XMLHttpRequest, contentType?: string) {
     const c = current()
     if (!c || c.match) return
     try {
       const { status, responseURL, responseType } = xhr
-      const mime = mediaType(contentType)
+      const mime = mediaType(contentType ?? xhr.getResponseHeader("content-type") ?? "")
       if (!eligible(c, status, responseURL, mime) || (responseType !== "arraybuffer" && responseType !== "blob")) return
-      // Snapshot during load. The page can reuse the XHR or transfer its
+      // Snapshot at DONE. The page can reuse the XHR or transfer its
       // ArrayBuffer immediately afterwards. Blob contents are immutable.
       const body: unknown = xhr.response
       if (responseType === "arraybuffer" && body instanceof ArrayBuffer) {

@@ -81,9 +81,11 @@ function decodeChunk(base64: string): Buffer {
   return chunk
 }
 
+const timeoutMessage = "Capture timed out. Check the final URL, binary Content-Type and 2xx status, or allow more time for transfer."
+
 function checkDeadline(deadline: number, signal?: AbortSignal) {
   if (signal?.aborted) throw new Error("Capture cancelled")
-  if (performance.now() >= deadline) throw new Error("Capture timed out")
+  if (performance.now() >= deadline) throw new Error(timeoutMessage)
 }
 
 // Race only the transport. A late reply cannot resume the writer after cleanup.
@@ -91,7 +93,7 @@ async function exchange(send: Send, request: CaptureRequest, deadline: number, s
   checkDeadline(deadline, signal)
   const interrupted = Promise.withResolvers<never>()
   const cancel = () => interrupted.reject(new Error("Capture cancelled"))
-  const timer = setTimeout(() => interrupted.reject(new Error("Capture timed out")), Math.ceil(deadline - performance.now()))
+  const timer = setTimeout(() => interrupted.reject(new Error(timeoutMessage)), Math.ceil(deadline - performance.now()))
   signal?.addEventListener("abort", cancel, { once: true })
   try {
     const reply = await Promise.race([send(request), interrupted.promise])

@@ -532,7 +532,13 @@ if (claimRealm(CH.netHello)) {
     const mock = responseOverride(xhrUrl)
     const local = answersLocally(mock)
 
-    // Snapshot before a page's onload moves its ArrayBuffer to a worker.
+    // DONE can trigger a transfer to a worker before load. Snapshot before
+    // ordinary readystatechange listeners, with load as a fallback.
+    if (capture && !local) {
+      on(xhr, "readystatechange", () => {
+        if (xhrState.get(xhr) === st && xhr.readyState === 4) capture.xhr(xhr)
+      }, true)
+    }
     // A reused XHR must only report the request from its latest open().
     on<ProgressEvent>(xhr, "load", (event) => {
       if (xhrState.get(xhr) !== st) return

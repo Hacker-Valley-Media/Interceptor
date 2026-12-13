@@ -40,6 +40,9 @@ describe("net capture config", () => {
   })
 
   test("preserves the literal filter and bounds it before crossing the document channel", () => {
+    for (const raw of ["my file.mp4", "café", "/seg#part"]) {
+      expect(() => validateCaptureConfig({ ...limits, filter: raw })).toThrow("encoded response URL")
+    }
     const filter = "A?+.".repeat(1024)
     expect(validateCaptureConfig({ ...limits, filter, mime: undefined })).toStrictEqual({ ...limits, filter })
     expect(() => validateCaptureConfig({ ...config, filter: filter + "x" })).toThrow("4096")
