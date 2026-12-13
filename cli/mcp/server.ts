@@ -335,7 +335,7 @@ export function buildServer(platform: string = process.platform): McpServer {
     if (args[0] === "macos") { surface = "macos"; verb = args[1] || ""; rest = args.slice(2) }
     else if (args[0] === "desktop") { surface = "desktop"; verb = args[1] || ""; rest = args.slice(2) }
     else if (args[0] === "ios") { surface = "ios"; verb = args[1] || ""; rest = args.slice(2) }
-    else if (LOCAL_VERBS.some(item => item.v === verb) || ["run", "update", "daemon"].includes(verb)) surface = "local"
+    else if (LOCAL_VERBS.some(item => item.v === verb) || ["run", "macro", "update", "daemon"].includes(verb)) surface = "local"
     return runVerb(surface, verb, rest, session, { group: gid(), confirm: a.confirm }, a.args)
   })
 

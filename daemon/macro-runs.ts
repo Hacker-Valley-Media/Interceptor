@@ -21,9 +21,6 @@ export type MacroRun = {
   /** Line of the macro's file the run stopped at, when a step failed. */
   failedLine?: number
   error?: string
-  source: "cli" | "extension"
-  /** Later steps that still load a recorded page under --url or Run here; shown to the person who started the run. */
-  warnings?: string[]
 }
 
 const ACTIVE: ReadonlySet<MacroRunState> = new Set(["running", "paused", "stopping"])
@@ -38,19 +35,20 @@ export class MacroRuns {
   private runs = new Map<string, MacroRun>()
   constructor(private now: () => number = Date.now, private newId: () => string = () => crypto.randomUUID().slice(0, 8)) {}
 
-  register(input: { macro: string; total: number; source: MacroRun["source"]; runId?: string; warnings?: string[] }): MacroRun {
-    const runId = input.runId ?? this.newId()
+  register(input: { macro: string; total: number }): MacroRun {
+    const runId = this.newId()
     if (this.runs.has(runId)) throw new Error(`run ${runId} is already registered`)
     const t = this.now()
-    const run: MacroRun = { runId, macro: input.macro, step: 0, total: input.total, state: "running", startedAt: t, updatedAt: t, source: input.source, ...(input.warnings?.length ? { warnings: input.warnings } : {}) }
+    const run: MacroRun = { runId, macro: input.macro, step: 0, total: input.total, state: "running", startedAt: t, updatedAt: t }
     this.runs.set(runId, run)
     this.trim()
     return { ...run }
   }
 
-  /** Records progress. A run that was asked to pause or stop keeps that state: progress never overwrites the person's control. */
+  /** Records progress. A run that was asked to pause or stop keeps that state, and a finished run keeps its end: progress never overwrites either. */
   progress(runId: string, step: number, total?: number): MacroRun {
     const run = this.require(runId)
+    if (!isActiveRunState(run.state)) return { ...run }
     run.step = step
     if (total !== undefined) run.total = total
     run.updatedAt = this.now()
@@ -86,6 +84,8 @@ export class MacroRuns {
 
   finish(runId: string, state: "done" | "failed" | "stopped", detail: { failedLine?: number; error?: string } = {}): MacroRun {
     const run = this.require(runId)
+    // The first report of an end wins: a later one (a late `finish` after a signal) never rewrites a finished run.
+    if (!isActiveRunState(run.state)) return { ...run }
     run.state = state
     run.failedLine = detail.failedLine
     run.error = detail.error

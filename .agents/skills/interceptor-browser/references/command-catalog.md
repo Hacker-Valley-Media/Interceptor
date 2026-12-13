@@ -314,7 +314,7 @@ EOF
 ## Macros
 
 ```bash
-interceptor macro save <name> [<sid>] [--force]      # Save a recorded session (newest stopped by default) as a named macro
+interceptor macro save <name> <sid> [--force]        # Save a stopped recorded session as a named macro (refuses plans a replay cannot honour)
 interceptor macro list                               # name, start site, step count, saved date
 interceptor macro show <name>                        # Print the saved plan
 interceptor macro run <name> [--url <url> | --here] [--keep-going]   # Replay; --url swaps the opening `tab new`, --here drops it

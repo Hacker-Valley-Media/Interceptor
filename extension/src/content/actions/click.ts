@@ -2,6 +2,7 @@ import { resolveElement, scrollIntoViewIfNeeded, dispatchClickSequence, waitForM
 import { getOrAssignRef } from "../ref-registry"
 import { queryAllDeep } from "../deep-query"
 import { getEffectiveRole, getAccessibleName } from "../a11y-tree"
+import { findBestMatch } from "../semantic-match"
 
 type Action = { type: string; [key: string]: unknown }
 // refId: structured ref of the acted-on element, for callers (the background
@@ -73,9 +74,17 @@ export async function handleClickSelector(action: Action): Promise<ActionResult>
   return { success: true, data: msg, refId: clickedRef }
 }
 
+/** The element a click-family action names: by ref or index, or by `role:name` when neither is given. */
+function targetOf(action: Action): Element | null {
+  if (action.ref === undefined && action.index === undefined && (action.name !== undefined || action.role !== undefined)) {
+    return findBestMatch(action.name as string | undefined, action.role as string | undefined)?.element ?? null
+  }
+  return resolveElement(action.index as number | undefined, action.ref as string | undefined)
+}
+
 export async function handleDblclick(action: Action): Promise<ActionResult> {
-  const el = resolveElement(action.index as number | undefined, action.ref as string | undefined)
-  if (!el) return staleElementError(action, "double-clicked")
+  const el = targetOf(action)
+  if (!el) return action.name !== undefined || action.role !== undefined ? { success: false, error: `no element matching ${action.role}:${action.name}` } : staleElementError(action, "double-clicked")
   scrollIntoViewIfNeeded(el)
   dispatchClickSequence(el, action.x as number | undefined, action.y as number | undefined)
   const rect = el.getBoundingClientRect()
@@ -86,8 +95,8 @@ export async function handleDblclick(action: Action): Promise<ActionResult> {
 }
 
 export async function handleRightclick(action: Action): Promise<ActionResult> {
-  const el = resolveElement(action.index as number | undefined, action.ref as string | undefined)
-  if (!el) return staleElementError(action, "right-clicked")
+  const el = targetOf(action)
+  if (!el) return action.name !== undefined || action.role !== undefined ? { success: false, error: `no element matching ${action.role}:${action.name}` } : staleElementError(action, "right-clicked")
   scrollIntoViewIfNeeded(el)
   const rect = el.getBoundingClientRect()
   const x = action.x !== undefined ? rect.left + (action.x as number) : rect.left + rect.width / 2

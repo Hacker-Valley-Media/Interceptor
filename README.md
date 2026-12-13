@@ -310,7 +310,7 @@ interceptor monitor export <session-id> --plan
 Keep a recorded flow by name and replay it later, on the same page or another:
 
 ```bash
-interceptor macro save sort-newest <session-id>   # saved under ~/.interceptor/macros/
+interceptor macro save sort-newest <session-id>   # a stopped session; saved under ~/.interceptor/macros/
 interceptor macro list
 interceptor macro run sort-newest --url https://example.com/groups/other
 ```

@@ -194,7 +194,7 @@ export const COMMAND_SPECS: CommandSpec[] = [
   },
   {
     name: "macro", surface: "local",
-    usage: "interceptor macro save <name> [<sid>] [--force] | list | show <name> | run <name> [--url <url> | --here] [--keep-going] | pause|resume|stop [<runId>] | status [<runId>] | rename <old> <new> | rm <name>",
+    usage: "interceptor macro save <name> <sid> [--force] | list | show <name> | run <name> [--url <url> | --here] [--keep-going] | pause|resume|stop [<runId>] | status [<runId>] | rename <old> <new> | rm <name>",
     summary: "Keep a recorded flow by name and replay it: a macro is the 'monitor export <sid> --plan' text saved under ~/.interceptor/macros",
     returns: "save: the saved name and step count (refuses an existing name without --force). list: name, start site, step count, saved date. show: the plan text. run: the same per-step output as 'run', then one summary line; a failed step stops the run and names its line. --url swaps the opening 'tab new' URL, --here drops that line and acts on the current target tab. pause/resume/stop act between steps (the step in flight finishes) on the one active run, or the <runId> given. Names use a-z, 0-9 and hyphens, 1 to 64 characters.",
     flags: [

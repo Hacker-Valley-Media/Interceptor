@@ -19,6 +19,12 @@ function parseAt(filtered: string[]): { x?: number; y?: number } {
   return {}
 }
 
+/** dblclick and rightclick: a `role:name` target is sent by name so the page resolves it, as click and type already do. */
+function semanticOrRef(type: "dblclick" | "rightclick", target: ReturnType<typeof parseElementTarget>, at: { x?: number; y?: number }): Action {
+  if (target.semantic) return { type, name: target.semantic.name, role: target.semantic.role, ...at }
+  return { type, ...target, ...at }
+}
+
 export function parseActionsCommand(filtered: string[], positionalCount?: number): Action {
   const cmd = filtered[0]
   const selectorError = trustedSelectorError(cmd, positionalCount === undefined ? filtered : filtered.slice(positionalCount + 1))
@@ -201,11 +207,11 @@ export function parseActionsCommand(filtered: string[], positionalCount?: number
     }
 
     case "dblclick": {
-      return { type: "dblclick", ...parseElementTarget(filtered[1]), ...parseAt(filtered) }
+      return semanticOrRef("dblclick", parseElementTarget(filtered[1]), parseAt(filtered))
     }
 
     case "rightclick": {
-      return { type: "rightclick", ...parseElementTarget(filtered[1]), ...parseAt(filtered) }
+      return semanticOrRef("rightclick", parseElementTarget(filtered[1]), parseAt(filtered))
     }
 
     case "check": {

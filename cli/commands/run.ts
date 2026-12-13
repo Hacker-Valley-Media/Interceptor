@@ -10,32 +10,13 @@
  */
 import { readFileSync } from "node:fs"
 import { selfPrefix } from "../mcp/adapter"
+import { firstPlanProblem, isRecordedPlan } from "../../shared/plan-safety"
+import { splitLine } from "../../shared/plan-words"
 
 export type Step = { line: number; text: string; argv: string[] }
 export type StepResult = { line: number; command: string; code: number; ms: number; stdout: string; stderr: string }
 
-/** Shell-style words: whitespace splits, '...' is literal, "..." allows \" \\ \$ and \` (the escapes `monitor export --plan` writes), \ escapes outside quotes. */
-export function splitLine(line: string): string[] {
-  const out: string[] = []
-  let cur = "", inWord = false, quote: "'" | "\"" | null = null
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i]
-    if (quote === "'") { if (ch === "'") quote = null; else cur += ch; continue }
-    if (quote === "\"") {
-      if (ch === "\"") quote = null
-      else if (ch === "\\" && ["\"", "\\", "$", "`"].includes(line[i + 1])) cur += line[++i]
-      else cur += ch
-      continue
-    }
-    if (ch === "'" || ch === "\"") { quote = ch; inWord = true; continue }
-    if (ch === "\\" && i + 1 < line.length) { cur += line[++i]; inWord = true; continue }
-    if (/\s/.test(ch)) { if (inWord) { out.push(cur); cur = ""; inWord = false } continue }
-    cur += ch; inWord = true
-  }
-  if (quote) throw new Error(`unterminated ${quote} quote`)
-  if (inWord) out.push(cur)
-  return out
-}
+export { splitLine }
 
 export function parseScript(text: string): Step[] {
   const steps: Step[] = []
@@ -93,12 +74,29 @@ export function formatStep(r: StepResult, index: number, total: number, full: bo
   return [head, body, notes].filter(Boolean).join("\n")
 }
 
-async function runStep(prefix: string[], step: Step): Promise<StepResult> {
+const CHILD_GRACE_MS = 5000
+
+/**
+ * Runs one step as a child process. When `signal` aborts, the child is asked to end (SIGTERM, then
+ * SIGKILL after a grace period) and this waits for it to exit before returning, so no step is still
+ * acting on the page once the caller reports the run ended.
+ */
+async function runStep(prefix: string[], step: Step, signal?: AbortSignal): Promise<StepResult & { aborted?: boolean }> {
   const start = Date.now()
   const proc = Bun.spawn([...selfPrefix(), ...prefix, ...step.argv], { stdout: "pipe", stderr: "pipe", stdin: "ignore", env: { ...process.env, [IN_RUN_ENV]: "1" } })
+  let aborted = false
+  let killTimer: ReturnType<typeof setTimeout> | undefined
+  const onAbort = (): void => {
+    aborted = true
+    try { proc.kill("SIGTERM") } catch {}
+    killTimer = setTimeout(() => { try { proc.kill("SIGKILL") } catch {} }, CHILD_GRACE_MS)
+  }
+  if (signal?.aborted) onAbort(); else signal?.addEventListener("abort", onAbort, { once: true })
   const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
   const code = await proc.exited
-  return { line: step.line, command: step.text, code, ms: Date.now() - start, stdout, stderr }
+  clearTimeout(killTimer)
+  signal?.removeEventListener("abort", onAbort)
+  return { line: step.line, command: step.text, code, ms: Date.now() - start, stdout, stderr, ...(aborted ? { aborted } : {}) }
 }
 
 // Set on every step, so a step that reaches `run` by any spelling is refused
@@ -107,17 +105,26 @@ const IN_RUN_ENV = "INTERCEPTOR_IN_RUN"
 
 export type StepGate = (index: number, step: Step) => Promise<"go" | "stop">
 
-/** Runs the steps in order; `gate` is asked before each one and may end the run there (the step in flight is never cut short). */
+export type ExecuteResult = { results: StepResult[]; failed?: StepResult; stoppedBefore?: number; interruptedAt?: number }
+
+/**
+ * Runs the steps in order. `gate` is asked before each one and may end the run there (the step in
+ * flight is never cut short by it). `signal` is the hard stop: it ends the step in flight, waits for
+ * that step's process to exit, and starts no other step.
+ */
 export async function executeSteps(
   steps: Step[],
   prefix: string[],
-  opts: { keepGoing: boolean; full: boolean; jsonMode: boolean; gate?: StepGate; onStep?: (index: number, result: StepResult) => void },
-): Promise<{ results: StepResult[]; failed?: StepResult; stoppedBefore?: number }> {
+  opts: { keepGoing: boolean; full: boolean; jsonMode: boolean; gate?: StepGate; signal?: AbortSignal; onStep?: (index: number, result: StepResult) => void },
+): Promise<ExecuteResult> {
   const results: StepResult[] = []
   let failed: StepResult | undefined
   for (let i = 0; i < steps.length; i++) {
+    if (opts.signal?.aborted) return { results, failed, interruptedAt: i }
     if (opts.gate && (await opts.gate(i, steps[i])) === "stop") return { results, failed, stoppedBefore: i }
-    const r = await runStep(prefix, steps[i])
+    if (opts.signal?.aborted) return { results, failed, interruptedAt: i }
+    const r = await runStep(prefix, steps[i], opts.signal)
+    if (r.aborted) return { results, failed, interruptedAt: i }
     results.push(r)
     opts.onStep?.(i, r)
     if (!opts.jsonMode) console.log(formatStep(r, i, steps.length, opts.full, i === steps.length - 1 || (r.code !== 0 && !opts.keepGoing)) + "\n")
@@ -140,6 +147,9 @@ export async function runScript(filtered: string[], rawArgs: string[], opts: { j
   else throw new Error("run needs a script: interceptor run <file>, or pipe one in with interceptor run -")
   const steps = parseScript(text)
   if (!steps.length) throw new Error("run: the script has no commands")
+  // Only a plan `monitor export --plan` wrote is checked: a script a person wrote keeps working as it did.
+  const unsafe = isRecordedPlan(text) ? firstPlanProblem(text, "recorded", "this recorded plan") : undefined
+  if (unsafe) throw new Error(`${unsafe}. Nothing was run.`)
   const prefix = globalFlags(rawArgs)
   const started = Date.now()
   const { results, failed } = await executeSteps(steps, prefix, { keepGoing, full, jsonMode: opts.jsonMode })

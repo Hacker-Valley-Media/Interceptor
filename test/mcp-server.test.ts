@@ -108,6 +108,11 @@ describe("buildServer", () => {
         [["--frame=0", "--json", "ios", "eval", "1+1"], /arbitrary-exec/],
         [["--json", "--tab", "42", "eval", "1+1"], /arbitrary-exec/],
         [["--json", "desktop", "fs", "write", "/owned.txt", "value"], /destructive/],
+        // A macro run plays ungated child steps, and rm / save --force lose a file: raw reaches the same gates as the manifest's local verb.
+        [["macro", "run", "sort-newest"], /arbitrary-exec/],
+        [["--json", "--group", "owned", "macro", "run", "sort-newest", "--here"], /arbitrary-exec/],
+        [["macro", "rm", "sort-newest"], /destructive/],
+        [["macro", "save", "sort-newest", "sid-1", "--force"], /destructive/],
       ] as [string[], RegExp][]) {
         const result = await client.callTool({ name: "interceptor_raw", arguments: { args, confirm: true } })
         assert.equal(result.isError, true)

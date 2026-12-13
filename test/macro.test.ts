@@ -2,7 +2,7 @@
 // a plan built from a recorded session. Runs the real CLI against an isolated
 // macros folder and monitor-session folder.
 import { afterAll, describe, expect, test } from "bun:test"
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs"
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { captureShell } from "./helpers/shell-capture"
@@ -13,9 +13,11 @@ const ENV = { ...process.env, INTERCEPTOR_TEMP: TEMP, INTERCEPTOR_MONITOR_SESSIO
 
 const { parseScript } = await import("../cli/commands/run")
 const { applyStart, failureReason } = await import("../cli/commands/macro")
-const { recordedPageLoads, recordedRefError } = await import("../shared/macros")
+const { recordedPageLoads, macroPlanError, writeMacro } = await import("../shared/macros")
+const { macroSaveError } = await import("../cli/commands/macro")
 const { macroNameError, listMacros, parseMacroHeader } = await import("../shared/macros")
 const { escapeArg } = await import("../cli/commands/monitor")
+const { quoteArg } = await import("../shared/plan-words")
 
 afterAll(() => rmSync(TEMP, { recursive: true, force: true }))
 
@@ -25,8 +27,8 @@ function cli(...args: string[]) {
 }
 
 /** A person's recording, stopped, so `macro save` can pick it up. */
-function recordSession(sid: string, startedAt: number): void {
-  const r = captureShell(process.execPath, ["run", "test/helpers/record-macro-session.ts", sid, String(startedAt)], { env: ENV, timeout: 30_000 })
+function recordSession(sid: string, startedAt: number, status = "stopped", flavor = ""): void {
+  const r = captureShell(process.execPath, ["run", "test/helpers/record-macro-session.ts", sid, String(startedAt), status, flavor], { env: ENV, timeout: 30_000 })
   if (r.status !== 0) throw new Error(`fixture failed: ${r.stderr}`)
 }
 
@@ -55,6 +57,8 @@ describe("plan quoting", () => {
     const recorded = 'Pay $5 `now` "soon" \\ done'
     const [step] = parseScript(`interceptor type "textbox:Amount" "${escapeArg(recorded)}"`)
     expect(step.argv).toEqual(["type", "textbox:Amount", recorded])
+    const [multi] = parseScript(`interceptor type "textbox:Amount" ${quoteArg("one\ntwo")}`)
+    expect(multi.argv).toEqual(["type", "textbox:Amount", "one\ntwo"])
   })
 })
 
@@ -81,21 +85,51 @@ describe("save, list, show, rename, rm", () => {
     expect(readFileSync(file, "utf8")).not.toContain("# edited by hand")
   })
 
-  test("without a session id, save takes the newest stopped session", () => {
+  test("without a session id, save saves nothing and lists recent stopped sessions to pick from", () => {
     recordSession("sess-older", 1_700_000_200_000)
     recordSession("sess-newer", 1_700_000_300_000)
-    expect(cli("macro", "save", "newest-default").code).toBe(0)
-    expect(parseMacroHeader(readFileSync(join(MACROS, "newest-default.plan"), "utf8")).session).toBe("sess-newer")
+    const r = cli("macro", "save", "no-guess")
+    expect(r.code).toBe(1)
+    expect(r.stderr).toContain("macro save no-guess <sid>")
+    expect(r.stderr).toContain("sess-newer")
+    expect(existsSync(join(MACROS, "no-guess.plan"))).toBe(false)
+  })
+
+  test("a session that is still recording is refused", () => {
+    recordSession("sess-live", 1_700_000_350_000, "active")
+    const r = cli("macro", "save", "live-one", "sess-live")
+    expect(r.code).toBe(1)
+    expect(r.stderr).toContain("still recording")
+  })
+
+  test("a recording a replay could not honour is refused at save, naming the line, and nothing is written", () => {
+    recordSession("sess-secret", 1_700_000_360_000, "stopped", "secret")
+    const r = cli("macro", "save", "login-flow", "sess-secret")
+    expect(r.code).toBe(1)
+    expect(r.stderr).toContain("needs input that was not recorded")
+    expect(r.stderr).toMatch(/line \d+/)
+    expect(existsSync(join(MACROS, "login-flow.plan"))).toBe(false)
+  })
+
+  test("saved files are owner-only, written whole, and an overwrite leaves no temporary file behind", () => {
+    const text = "# Macro: priv\n\ninterceptor wait-stable\n"
+    writeMacro("priv", text, { dir: MACROS })
+    if (process.platform !== "win32") expect(statSync(join(MACROS, "priv.plan")).mode & 0o077).toBe(0)
+    writeMacro("priv", `${text}interceptor wait-stable\n`, { dir: MACROS, force: true })
+    expect(readFileSync(join(MACROS, "priv.plan"), "utf8")).toBe(`${text}interceptor wait-stable\n`)
+    expect(() => writeMacro("priv", text, { dir: MACROS })).toThrow("already exists")
+    expect(readFileSync(join(MACROS, "priv.plan"), "utf8")).toBe(`${text}interceptor wait-stable\n`)
+    expect(readdirSync(MACROS).filter(f => f.includes(".tmp"))).toEqual([])
   })
 
   test("list shows name, start site, step count and saved date; show prints the file", () => {
     const rows = listMacros(MACROS)
     const row = rows.find(r => r.name === "sort-newest")!
     expect(row.site).toBe("groups.example.test")
-    expect(row.steps).toBe(8) // tab new, wait-stable, then a read before each of click, click, type
+    expect(row.steps).toBe(5) // tab new, wait-stable, click, click, type
     const out = cli("macro", "list")
     expect(out.code).toBe(0)
-    expect(out.stdout).toMatch(/sort-newest\s+groups\.example\.test\s+8\s+\d{4}-\d{2}-\d{2}T/)
+    expect(out.stdout).toMatch(/sort-newest\s+groups\.example\.test\s+5\s+\d{4}-\d{2}-\d{2}T/)
     expect(cli("macro", "show", "sort-newest").stdout).toContain("# Macro: sort-newest")
     expect(cli("macro", "list", "--no-skills-hint").code).toBe(0)
     expect(cli("macro", "list", "--bogus").stderr).toContain("unknown flag --bogus")
@@ -105,7 +139,7 @@ describe("save, list, show, rename, rm", () => {
     expect(cli("macro", "rename", "sort-newest", "by-newest").code).toBe(0)
     expect(existsSync(join(MACROS, "sort-newest.plan"))).toBe(false)
     expect(readFileSync(join(MACROS, "by-newest.plan"), "utf8")).toContain("# Macro: by-newest")
-    expect(cli("macro", "rename", "by-newest", "newest-default").stderr).toContain("already exists")
+    expect(cli("macro", "rename", "by-newest", "priv").stderr).toContain("already exists")
     expect(cli("macro", "rm", "by-newest").code).toBe(0)
     expect(cli("macro", "show", "by-newest").code).toBe(1)
     expect(cli("macro", "rm", "../x").code).toBe(1)
@@ -152,14 +186,20 @@ describe("--url and --here on a plan built from a recorded session", () => {
   })
 
   test("a step on a recorded element ref is refused with its line named; role:name targets are fine", () => {
-    const text = ["# Macro: ref-flow", 'interceptor tab new "https://a.example.test/"', "interceptor read", 'interceptor click "button:Press"', "# ref e3 (no accessible name) — falling back to ref id, may be stale", 'interceptor click "e3"'].join("\n")
-    expect(recordedRefError("ref-flow", text)).toContain("line 6 (click e3)")
-    expect(recordedRefError("ref-flow", text)).toContain("role:name")
-    expect(recordedRefError("ref-flow", text)).toContain("`interceptor read` line before it")
-    expect(recordedRefError("ok", text.split("\n").slice(0, 4).join("\n"))).toBeUndefined()
-    expect(recordedRefError("bracketed", 'interceptor click "[e3]"')).toContain("line 1")
-    expect(recordedRefError("framed", 'interceptor click "e2_7"')).toContain("line 1")
-    expect(recordedRefError("typed", 'interceptor type "e12" "hello"')).toContain("line 1 (type e12)")
+    const text = ["# Macro: ref-flow", 'interceptor tab new "https://a.example.test/"', 'interceptor click "button:Press"', "# ref e3 (no accessible name) — falling back to ref id, may be stale", 'interceptor click "e3"'].join("\n")
+    expect(macroPlanError("ref-flow", text)).toContain("line 5 (click e3)")
+    expect(macroPlanError("ref-flow", text)).toContain("role:name")
+    expect(macroPlanError("ok", text.split("\n").slice(0, 3).join("\n"))).toBeUndefined()
+    expect(macroPlanError("bracketed", 'interceptor click "[e3]"')).toContain("line 1")
+    expect(macroPlanError("framed", 'interceptor click "e2_7"')).toContain("line 1")
+    expect(macroPlanError("typed", 'interceptor type "e12" "hello"')).toContain("line 1 (type e12)")
+    expect(macroPlanError("dbl", 'interceptor dblclick "e12"')).toContain("line 1 (dblclick e12)")
+  })
+
+  test("macroSaveError names why a plan is not worth keeping", () => {
+    expect(macroSaveError("x", "# (no events for session s)")).toContain("no replayable steps")
+    expect(macroSaveError("x", 'interceptor type "textbox:A" "unterminated')).toContain("cannot be read back")
+    expect(macroSaveError("x", 'interceptor tab new "https://a.test/"\ninterceptor click "button:Go"')).toBeUndefined()
   })
 
   test("--url refuses non-http URLs and a macro with no opening tab", () => {

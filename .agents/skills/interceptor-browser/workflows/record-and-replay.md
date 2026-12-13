@@ -63,7 +63,7 @@ Check for a saved macro first: `interceptor macro list`. A macro is a replay pla
 Save a plan you just exported as a macro, then replay it:
 
 ```bash
-interceptor macro save sort-newest <sid>           # <sid> optional: defaults to the newest stopped session
+interceptor macro save sort-newest <sid>           # <sid> is required: a stopped session, see `monitor list`
 interceptor macro list                             # name, start site, steps, saved date
 interceptor macro show sort-newest                 # the plan text, with header comments
 interceptor macro run sort-newest                  # opens the recorded start URL in your tab group
@@ -73,11 +73,15 @@ interceptor macro run sort-newest --here           # skip the opening tab; act o
 
 - A macro is the `--plan` text behind header comments (name, start URL, source session, saved date) in `~/.interceptor/macros/<name>.plan` (`INTERCEPTOR_MACROS_DIR` overrides the folder). Names use a-z, 0-9 and hyphens, 1 to 64 characters. `macro save` will not overwrite a name without `--force`.
 - `macro run` plays the file through the same engine as `interceptor run`: a failed step stops the run and names its line (`--keep-going` continues). `--context`, `--group` and `--tab` apply as for any command.
-- `macro pause|resume|stop [<runId>]` take effect between steps; the step in flight finishes. `macro status` lists runs; a run is registered with the daemon, so any client of the daemon steers the same one.
-- A click that loaded a new page is recorded as `navigate "<recorded URL>"`, which replays to the recorded page, not the one `--url` or `--here` chose. `macro run` with either flag prints a warning naming each such line on stderr, and a run started from the extension carries the same warnings on its reply and status row; edit those lines (`macro show`) or leave link-driven flows to an agent.
-- A step on an element with no accessible name is recorded as a ref (`click "e3"`), which can match a different element on replay. `macro run` refuses such a macro and names the line; edit it (`macro show`) to a `role:name` target first, and put an `interceptor read` line before the edited step, because a `role:name` target only matches elements a read registered on the page.
+- `macro pause|resume|stop [<runId>]` take effect between steps; the step in flight finishes. `macro status` lists runs; a run is registered with the local daemon, so any process of yours that can reach it steers the same one.
+- A click that loaded a new page is recorded as `navigate "<recorded URL>"`, which replays to the recorded page, not the one `--url` or `--here` chose. `macro run` with either flag prints a warning naming each such line on stderr; edit those lines (`macro show`) or leave link-driven flows to an agent.
+- `click`, `dblclick`, `rightclick` and `type` with a `role:name` target find the element on the page themselves, so a replayed tab needs no `read` first. Repeated edits to one field are saved as the last value only, and runs of `wait-stable` collapse to one.
+- A macro is refused, at `macro save` and again before `macro run`, with the line named, when a step cannot be replayed as written: an element with no accessible name (recorded as a ref such as `click "e3"`, which can match a different element on replay), a masked field (password, card number) whose value was never recorded, a typed value that starts with `--` (the command line would read it as a flag), or a step aimed at a recorded tab, group or context. Typed characters in a masked field are not recorded at all, and older recordings are cleaned when exported. `monitor export --plan | interceptor run -` stops on the same lines for a recorded plan; scripts written by hand are not checked.
+- A value with a line break or other control character is written as `$'...'` (`\n`, `\r`, `\t`, `\\`, `\'`, `\xHH`), which `run` reads back exactly.
+- `macro save` takes the session id: sessions do not record which context or group started them, so "the newest" could be another agent's recording. Files are owner-only and replaced atomically.
+- `Ctrl-C` or a kill during a run ends the step in flight, waits for its process to exit, starts no other step and reports the run stopped. A stop asked for during the last step finds nothing left to cancel, so that run ends done.
 - Replay skips scrolling, focus and hover, and a step that clicks a page-specific title will not carry over to other pages. Read the page after the macro for anything it does not capture; loop over many pages by running the macro with `--url` for each.
-- Review a plan before trusting it: typed text is saved as plain text, and password fields become `TODO` lines you must fill in.
+- Review a plan before trusting it: typed text is saved as plain text. Password fields become `TODO` lines, which stop a macro from saving or running rather than being skipped.
 
 A plan can still be read as a checklist and sent with `interceptor batch '[...]'`, or handed to another agent as a file.
 

@@ -8,7 +8,10 @@
  */
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { randomBytes } from "node:crypto"
+import { firstPlanProblem } from "./plan-safety"
+import { splitLine } from "./plan-words"
 
 export const MACRO_NAME_MAX = 64
 // Starts with a letter or digit so a name can never be read as a flag.
@@ -69,13 +72,14 @@ export function countSteps(text: string): number {
   return text.split(/\r?\n/).filter(l => l.trim() && !l.trim().startsWith("#")).length
 }
 
-/** Every runnable line with its 1-based line number in the file and its words, quotes trimmed. */
+/** Every runnable line with its 1-based line number in the file and its words. */
 function planSteps(text: string): Array<{ line: number; words: string[] }> {
   const out: Array<{ line: number; words: string[] }> = []
   text.split(/\r?\n/).forEach((raw, i) => {
     const t = raw.trim()
     if (!t || t.startsWith("#")) return
-    const words = t.split(/\s+/).map(w => w.replace(/^["']|["']$/g, ""))
+    let words: string[]
+    try { words = splitLine(t) } catch { words = t.split(/\s+/) }
     if (words[0] === "interceptor") words.shift()
     out.push({ line: i + 1, words })
   })
@@ -94,7 +98,7 @@ export function countRunSteps(text: string, here: boolean): number {
  * Lines after the opening `tab new` that load a page (`navigate`, `tab new`). A
  * click that loaded a new page is recorded as `navigate "<url>"`, so under --url
  * or --here such a line still goes to the recorded page. Read from the plan's
- * text so the CLI and the daemon (for runs the extension starts) agree.
+ * text so the warning names the same lines wherever it is shown.
  */
 export function recordedPageLoads(text: string): Array<{ line: number; command: string }> {
   return planSteps(text)
@@ -102,21 +106,16 @@ export function recordedPageLoads(text: string): Array<{ line: number; command: 
     .map(s => ({ line: s.line, command: s.words.slice(0, 3).join(" ") }))
 }
 
-const REF_ACTIONS = new Set(["click", "dblclick", "rightclick", "type"])
-
 /**
- * Why a macro cannot run: a step that acts on a recorded element ref (`click "e3"`,
- * written for an element with no accessible name). Refs are numbered in the order
- * the recorder used them, but a replay's `read` numbers them in page order, so
- * the ref could act on a different element. Undefined when the macro is safe.
+ * Why a macro cannot run as written, naming the line: a step on a recorded element ref,
+ * a masked field whose value was never recorded, or a step aimed at a recorded tab.
+ * Undefined when the macro is safe. Checked at save and again before every run.
  */
-export function recordedRefError(name: string, text: string): string | undefined {
-  const hit = planSteps(text).find(s => REF_ACTIONS.has(s.words[0]) && /^\[?e\d+(?:_\d+)?(?:\]|\||$)/.test(s.words[1] ?? ""))
-  if (!hit) return undefined
-  return `macro '${name}' line ${hit.line} (${hit.words.slice(0, 2).join(" ")}) acts on a recorded element ref, which can match a different element on replay; replace it with a role:name target and put an \`interceptor read\` line before it, since a role:name target only matches elements a read registered (see: interceptor macro show ${name})`
+export function macroPlanError(name: string, text: string): string | undefined {
+  return firstPlanProblem(text, "macro", `macro '${name}'`)
 }
 
-/** The stderr warning for one such line, shared by the CLI and the extension's run reply. */
+/** The stderr warning for one such line. */
 export const recordedPageWarning = (l: { line: number; command: string }): string =>
   `line ${l.line} (${l.command}) loads a page from the recording, so the run leaves the page you chose here and acts on the recorded one`
 
@@ -147,17 +146,31 @@ export function listMacros(dir = macrosDir()): MacroSummary[] {
   return out
 }
 
-/** Writes `<name>.plan`. Without `force`, an existing macro is never touched: the exclusive-create flag refuses even when two saves race. */
+/**
+ * Writes a file nobody else can read, never half-written. The text goes to a private temporary file in
+ * the same folder first. Exclusive: a hard link then claims the name, and fails if it exists even when
+ * two saves race. Otherwise a rename replaces it in one step, so a reader sees the old or the new plan, never a mix.
+ */
+function writeFileAtomic(path: string, text: string, exclusive: boolean, label: string): void {
+  const tmp = `${path}.${randomBytes(6).toString("hex")}.tmp`
+  writeFileSync(tmp, text, { flag: "wx", mode: 0o600 })
+  try {
+    if (exclusive) linkSync(tmp, path)
+    else renameSync(tmp, path)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") throw new Error(`macro '${label}' already exists; pass --force to overwrite it`)
+    throw err
+  } finally {
+    rmSync(tmp, { force: true })
+  }
+}
+
+/** Writes `<name>.plan` (owner-only). Without `force`, an existing macro is never touched. */
 export function writeMacro(name: string, text: string, opts: { force?: boolean; dir?: string } = {}): string {
   const dir = opts.dir ?? macrosDir()
   const path = macroPath(name, dir)
-  mkdirSync(dir, { recursive: true })
-  try {
-    writeFileSync(path, text, { flag: opts.force ? "w" : "wx" })
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "EEXIST") throw new Error(`macro '${name}' already exists; pass --force to overwrite it`)
-    throw err
-  }
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  writeFileAtomic(path, text, !opts.force, name)
   return path
 }
 
@@ -167,7 +180,7 @@ export function renameMacro(from: string, to: string, dir = macrosDir()): void {
   if (!existsSync(src)) throw new Error(`no macro named '${from}' (see: interceptor macro list)`)
   if (existsSync(dst)) throw new Error(`macro '${to}' already exists`)
   const text = readFileSync(src, "utf8").replace(/^# Macro: .*$/m, `# Macro: ${to}`)
-  writeFileSync(dst, text, { flag: "wx" })
+  try { writeFileAtomic(dst, text, true, to) } catch { throw new Error(`macro '${to}' already exists`) }
   rmSync(src)
 }
 

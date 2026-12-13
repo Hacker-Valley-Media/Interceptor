@@ -120,3 +120,16 @@ export function getInteractiveElements(): IndexedElement[] {
 
   return results
 }
+
+/**
+ * Gives every visible interactive element a ref without numbering them for a reader: unlike
+ * getInteractiveElements it leaves the index map alone, so indices a caller already holds stay valid.
+ * A `role:name` target looks elements up by ref, so on a page nobody has read yet it registers them first.
+ */
+export function registerInteractiveRefs(): void {
+  if (!document.body) return
+  walkWithShadow(document.body, (el) => {
+    const style = getComputedStyle(el)
+    if (isInteractive(el, INTERACTIVE_TAGS, INTERACTIVE_ROLES, style) && isVisible(el, style)) getOrAssignRef(el)
+  })
+}

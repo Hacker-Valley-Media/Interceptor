@@ -10,7 +10,7 @@
  */
 import { FLAG_INVENTORY } from "../normalize"
 import {
-  assertMacroName, countSteps, deleteMacro, formatMacro, listMacros, macrosDir, readMacro, recordedPageLoads, recordedPageWarning, recordedRefError, renameMacro, writeMacro,
+  assertMacroName, countSteps, deleteMacro, formatMacro, listMacros, macrosDir, readMacro, recordedPageLoads, recordedPageWarning, macroPlanError, renameMacro, writeMacro,
 } from "../../shared/macros"
 import { sendCommand } from "../transport"
 import { buildPlan, listSessions } from "./monitor"
@@ -42,19 +42,33 @@ function parseArgs(filtered: string[]): { sub: string; positional: string[]; url
   return { sub: filtered[1], positional, url, flags }
 }
 
-/** The newest stopped session: a flow the person finished recording. */
-function newestStoppedSession(): { sid: string; url?: string } {
-  const stopped = listSessions().filter(s => s.status === "stopped").sort((a, b) => b.startedAt - a.startedAt)
-  if (!stopped.length) throw new Error("no stopped monitor session to save (record one: interceptor monitor start, then monitor stop)")
-  return stopped[0]
+/**
+ * Why a plan cannot be kept as a macro: a step the replay could not honour, or text the runner would not read back as the
+ * steps that were recorded. Checked at save, so an unusable recording is refused when it is made, not on its first run.
+ */
+export function macroSaveError(name: string, plan: string): string | undefined {
+  if (countSteps(plan) === 0 || plan.startsWith("# (no events")) return "has no replayable steps"
+  const err = macroPlanError(name, plan)
+  if (err) return err.replace(/^macro '[^']*' cannot run: /, "")
+  try { parseScript(plan) } catch (e) { return `cannot be read back as steps: ${(e as Error).message}` }
+  return undefined
 }
 
 function saveMacro(name: string, sidArg: string | undefined, force: boolean): string {
   assertMacroName(name)
-  const session = sidArg ? listSessions().find(s => s.sid === sidArg) : newestStoppedSession()
+  const sessions = listSessions()
+  if (!sidArg) {
+    // Sessions record neither the context nor the group that started them, so "the newest" could be another agent's recording.
+    const recent = sessions.filter(s => s.status === "stopped").sort((a, b) => b.startedAt - a.startedAt).slice(0, 5)
+    const hint = recent.length ? `\nrecent stopped sessions:\n${recent.map(s => `  ${s.sid}  ${new Date(s.startedAt).toISOString()}  ${s.url ?? "-"}`).join("\n")}` : "\n(none stopped; record one: interceptor monitor start, then monitor stop)"
+    throw new Error(`macro save needs the session to keep: interceptor macro save ${name} <sid>${hint}`)
+  }
+  const session = sessions.find(s => s.sid === sidArg)
   if (!session) throw new Error(`no monitor session '${sidArg}' (see: interceptor monitor list)`)
+  if (session.status !== "stopped") throw new Error(`session ${session.sid} is still recording (stop it first: interceptor monitor stop)`)
   const plan = buildPlan(session.sid)
-  if (countSteps(plan) === 0 || plan.startsWith("# (no events")) throw new Error(`session ${session.sid} has no replayable steps`)
+  const problem = macroSaveError(name, plan)
+  if (problem) throw new Error(`session ${session.sid} ${problem}. Nothing was saved.`)
   writeMacro(name, formatMacro({ name, startUrl: session.url, session: session.sid }, plan), { force })
   return `saved macro '${name}' from session ${session.sid} (${countSteps(plan)} steps) in ${macrosDir()}`
 }
@@ -133,8 +147,8 @@ async function runMacro(filtered: string[], rawArgs: string[], jsonMode: boolean
   const name = assertMacroName(p.positional[0])
   if (p.url !== undefined && p.flags.has("--here")) throw new Error("pass --url or --here, not both")
   const text = readMacro(name)
-  const refError = recordedRefError(name, text)
-  if (refError) throw new Error(refError)
+  const planError = macroPlanError(name, text)
+  if (planError) throw new Error(`${planError}. Nothing was run.`)
   const parsed = parseScript(text)
   for (const s of parsed) {
     if (["macro", "run"].includes(commandWord(s.argv) ?? "")) throw new Error(`macro '${name}' line ${s.line}: a macro cannot run another macro or script`)
@@ -147,33 +161,35 @@ async function runMacro(filtered: string[], rawArgs: string[], jsonMode: boolean
   const keepGoing = p.flags.has("--keep-going")
   const prefix = globalFlags(rawArgs)
 
-  const preset = process.env.INTERCEPTOR_MACRO_RUN_ID
-  const run = await must("register", { macro: name, total: steps.length, ...(preset ? { runId: preset } : {}) }) as Row
+  const run = await must("register", { macro: name, total: steps.length }) as Row
   const runId = run.runId
   if (!jsonMode) console.error(`macro run ${runId}: '${name}', ${steps.length} steps`)
 
   // Between steps the gate asks the daemon; this timer keeps the run alive while a long step is in flight.
   const beat = setInterval(() => { void daemon("poll", { runId }).catch(() => {}) }, HEARTBEAT_MS)
   const started = Date.now()
-  // A run stopped by Ctrl-C or killed by a timeout would otherwise never report its end and show as lost.
-  // The flag also covers a poll reply already in flight, which would otherwise start one more step.
-  let interruptedBySignal = false
-  const interrupted = (signal: NodeJS.Signals, code: number) => () => {
-    interruptedBySignal = true
-    void daemon("finish", { runId, state: "stopped" }).catch(() => {}).finally(() => process.exit(code))
-    process.once(signal, () => process.exit(code))
+  // Ctrl-C or a kill ends the step in flight, waits for its process to exit, then reports the run stopped,
+  // so a run never shows as lost and no step keeps acting on the page after the run ended.
+  const abort = new AbortController()
+  let signalExit = 0
+  const interrupted = (code: number) => () => {
+    if (abort.signal.aborted) process.exit(code)
+    signalExit = code
+    abort.abort()
   }
-  const onInt = interrupted("SIGINT", 130)
-  const onTerm = interrupted("SIGTERM", 143)
+  const onInt = interrupted(130)
+  const onTerm = interrupted(143)
   process.once("SIGINT", onInt)
   process.once("SIGTERM", onTerm)
+  const finishStopped = async (): Promise<void> => { await daemon("finish", { runId, state: "stopped" }).catch(() => {}) }
   try {
     const out = await executeSteps(steps, prefix, {
-      keepGoing, full: p.flags.has("--full"), jsonMode,
+      keepGoing, full: p.flags.has("--full"), jsonMode, signal: abort.signal,
       gate: async () => {
         for (;;) {
+          if (abort.signal.aborted) return "stop"
           const { wanted } = await must("poll", { runId }) as { wanted: "run" | "pause" | "stop" }
-          if (wanted === "stop" || interruptedBySignal) return "stop"
+          if (wanted === "stop" || abort.signal.aborted) return "stop"
           if (wanted === "run") return "go"
           await sleep(POLL_MS)
         }
@@ -182,8 +198,15 @@ async function runMacro(filtered: string[], rawArgs: string[], jsonMode: boolean
     })
     const secs = ((Date.now() - started) / 1000).toFixed(1)
     const ok = out.results.filter(r => r.code === 0).length
+    if (out.interruptedAt !== undefined || (abort.signal.aborted && out.stoppedBefore !== undefined)) {
+      await finishStopped()
+      const at = out.interruptedAt ?? out.stoppedBefore!
+      if (jsonMode) console.log(JSON.stringify({ success: false, data: { runId, macro: name, stopped: true, interrupted: true, completed: ok, total: steps.length, steps: out.results } }, null, 2))
+      else console.log(`macro '${name}': interrupted ${out.interruptedAt !== undefined ? "during" : "before"} step ${at + 1} of ${steps.length} (${ok} ok, ${secs} s)`)
+      return signalExit || 130
+    }
     if (out.stoppedBefore !== undefined) {
-      await daemon("finish", { runId, state: "stopped" })
+      await finishStopped()
       if (jsonMode) console.log(JSON.stringify({ success: false, data: { runId, macro: name, stopped: true, completed: ok, total: steps.length, steps: out.results } }, null, 2))
       else console.log(`macro '${name}': stopped by request before step ${out.stoppedBefore + 1} of ${steps.length} (${ok} ok, ${secs} s)`)
       return 2
@@ -195,6 +218,7 @@ async function runMacro(filtered: string[], rawArgs: string[], jsonMode: boolean
       else console.log(`macro '${name}': ${ok}/${steps.length} steps ok; ${keepGoing ? "first failure" : "stopped"} at line ${out.failed.line} (${out.failed.command}): ${why} (${secs} s)`)
       return out.failed.code || 1
     }
+    // A stop asked for during the last step has nothing left to cancel: every step ran, so the run is done.
     await daemon("finish", { runId, state: "done" })
     if (jsonMode) console.log(JSON.stringify({ success: true, data: { runId, macro: name, completed: ok, total: steps.length, steps: out.results } }, null, 2))
     else console.log(`macro '${name}': ${ok}/${steps.length} steps ok (${secs} s)`)
