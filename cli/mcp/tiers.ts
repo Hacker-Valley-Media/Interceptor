@@ -209,6 +209,10 @@ export function classify(surface: Surface, verb: string, args: string[]): Classi
     return mk('mutate')
   }
 
+  // Capture writes raw page data to an operator-selected path. Gate it like
+  // save, including when selectors precede the subcommand.
+  if ((surface === "browser" || surface === "local") && verb === "net" &&
+      normalizeArgsSplit([verb, ...args]).argv[1] === "capture") return mk("exec")
   if ((surface === "browser" || surface === "local") && verb === "monitor") {
     const normalized = normalizeArgsSplit([verb, ...args]).argv
     if (normalized[1] === "task") {

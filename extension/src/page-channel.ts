@@ -12,6 +12,8 @@ const prefix = typeof __INTERCEPTOR_CHANNEL__ === "string" ? __INTERCEPTOR_CHANN
 
 export const CH = {
   net: `${prefix}.n`,
+  captureRequest: `${prefix}.br`,
+  captureReply: `${prefix}.ba`,
   headers: `${prefix}.h`,
   pageComm: `${prefix}.p`,
   sse: `${prefix}.s`,

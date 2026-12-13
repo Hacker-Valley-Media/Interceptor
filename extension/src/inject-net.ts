@@ -1,4 +1,6 @@
 import { CH } from "./page-channel"
+import { createBinaryCapture } from "./inject-binary"
+import type { CaptureRequest } from "../../shared/net-capture"
 import { claimRealm, emit, natives, on, ownString, replaceMethod, restack, stackSite, wrapApply, wrapConstruct } from "./inject-native"
 import {
   CAPTURED_BODY_CAP_BYTES, SSE_STREAM_CAP_BYTES, canReadBody, capText, isBinaryContentType,
@@ -16,6 +18,24 @@ if (claimRealm(CH.netHello)) {
   // Constructors used below, taken before page scripts can replace them.
   const { Response: NativeResponse, Request: NativeRequest } = window
   const originalFetch = window.fetch
+
+  // The explicit capture is local to this document. Passive capture in child
+  // frames and the ordinary text/SSE paths never participate in the transfer.
+  const capture = window === window.top ? createBinaryCapture() : undefined
+  if (capture) {
+    const { parse, stringify } = JSON
+    on(window, "pagehide", () => capture.clear())
+    on(document, CH.captureRequest, (event: CustomEvent) => {
+      if (typeof event.detail !== "string" || event.detail.length > 32768) return
+      try {
+        // control validates the untrusted document event again in this realm.
+        const request = parse(event.detail) as CaptureRequest
+        emit(document, CH.captureReply, stringify(capture.control(request)))
+      } catch {
+        emit(document, CH.captureReply, '{"state":"error","error":"Invalid capture request"}')
+      }
+    })
+  }
   let nextStreamId = 0
 
   type OverrideRule = {
@@ -426,7 +446,10 @@ if (claimRealm(CH.netHello)) {
       try {
         if (response.body === null) record({ body: "", truncated: false })
         else if (local) record(capText(mock?.body ?? ""))
-        else if (binary || response.bodyUsed || !canReadBody()) record(omittedBody())
+        else if (binary) {
+          record(omittedBody())
+          try { capture?.fetch(response) } catch { /* capture must never reject the page's fetch */ }
+        } else if (response.bodyUsed || !canReadBody()) record(omittedBody())
         else {
           const captured = !contentType || isTextContentType(contentType)
             ? readCappedText(response.clone().body)
@@ -509,8 +532,14 @@ if (claimRealm(CH.netHello)) {
     const mock = responseOverride(xhrUrl)
     const local = answersLocally(mock)
 
+    // Snapshot before a page's onload moves its ArrayBuffer to a worker.
+    // A reused XHR must only report the request from its latest open().
     on<ProgressEvent>(xhr, "load", (event) => {
+      if (xhrState.get(xhr) !== st) return
       const { status, contentType, emitBody } = loadEmitter(xhr)
+      if (capture && !local && isBinaryContentType(contentType)) {
+        try { capture.xhr(xhr, contentType) } catch { /* keep passive logging independent */ }
+      }
       try {
         const body = xhrBodyText(xhr, status, contentType, event.loaded, local)
         if ("body" in body) emitBody(body)
@@ -520,7 +549,7 @@ if (claimRealm(CH.netHello)) {
       if (Object.keys(xhrHeaders).length > 0) {
         emit(document, CH.headers, { url: xhrUrl, method: xhrMethod, headers: xhrHeaders, type: "xhr", timestamp: Date.now() })
       }
-    })
+    }, true)
 
     // Status and headers are read now: a blob body resolves later, after the page may
     // have aborted or reused the request, which resets both.
@@ -566,6 +595,7 @@ if (claimRealm(CH.netHello)) {
     const failures = { error: "NetworkError", abort: "AbortError", timeout: "TimeoutError" } as const
     for (const [kind, error] of Object.entries(failures)) {
       on(xhr, kind, () => {
+        if (xhrState.get(xhr) !== st) return
         emit(document, CH.net, {
           url: xhrUrl, method: xhrMethod, status: 0, body: "", type: "xhr", timestamp: Date.now(), truncated: false,
           contentType: "", requestHeaders: xhrHeaders, responseHeaders: {}, error

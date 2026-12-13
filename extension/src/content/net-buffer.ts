@@ -1,4 +1,5 @@
 import { CH } from "../page-channel"
+import { CAPTURE_CHUNK_BYTES, validateCaptureRequest } from "../../../shared/net-capture"
 import { ACTIVE_SSE_STREAM_CAP, BoundedLog, NET_BUFFER_BUDGET_BYTES, SSE_STREAM_CAP_BYTES, StreamWindow, capText, stringBytes } from "../net-capture-budget"
 import { budgetNetLogEntries, NET_LOG_REPLY_MAX_BYTES } from "../net-log-budget"
 const NET_BUFFER_CAP = 500
@@ -194,6 +195,31 @@ document.addEventListener(CH.sseError, ((e: CustomEvent) => {
 }) as EventListener)
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg.type === "net_capture") {
+    if (sender.id !== chrome.runtime.id || sender.tab || window !== window.top) return false
+    // One synchronous exchange. Ignore unsolicited replies and never forward
+    // an object from the page (including getters) to the extension runtime.
+    let reply = ""
+    let replies = 0
+    const receive = (event: Event) => {
+      if (++replies > 1) return
+      const data = (event as CustomEvent).detail
+      if (typeof data === "string" && data.length <= 4 * Math.ceil(CAPTURE_CHUNK_BYTES / 3) + 1024) reply = data
+    }
+    try {
+      const request = validateCaptureRequest(msg.request)
+      document.addEventListener(CH.captureReply, receive)
+      document.dispatchEvent(new CustomEvent(CH.captureRequest, { detail: JSON.stringify(request) }))
+      if (replies > 1) throw new Error("Conflicting capture replies")
+      if (reply) sendResponse({ success: true, data: JSON.parse(reply) })
+      else sendResponse({ success: false, error: "No capture hook in this document. Reload the tab before arming capture." })
+    } catch {
+      sendResponse({ success: false, error: "Invalid capture exchange" })
+    } finally {
+      document.removeEventListener(CH.captureReply, receive)
+    }
+    return true
+  }
   // A third-party frame's request, observed by the background (frame-net.ts).
   if (msg.type === "net_buffer_push") {
     if (sender.id !== chrome.runtime.id || sender.tab || !msg.entry || typeof msg.entry.url !== "string") return false

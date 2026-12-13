@@ -38,7 +38,7 @@ test("a single oversize row cannot exceed the byte budget or wipe valid history"
 })
 
 // Run the actual event listeners together, isolated from the test runner's globals.
-async function inFrame(body: string) {
+async function inFrame(body: string, beforeInject = "") {
   const child = Bun.spawn([process.execPath, "-e", `
     import assert from "node:assert/strict"
     import { GlobalRegistrator } from "@happy-dom/global-registrator"
@@ -46,6 +46,7 @@ async function inFrame(body: string) {
     let handler, respond
     globalThis.chrome = { runtime: { id: "test", onMessage: { addListener(fn) { handler = fn } } } }
     window.fetch = async req => respond(req)
+    ${beforeInject}
     const { CH } = await import("./extension/src/page-channel.ts")
     await import("./extension/src/content/net-buffer.ts")
     await import("./extension/src/inject-net.ts")
@@ -67,6 +68,125 @@ async function inFrame(body: string) {
   const error = await new Response(child.stderr).text()
   expect(await child.exited, error).toBe(0)
 }
+
+test("capture saves one selected original while all three passive entries remain empty", () => inFrame(`
+  const { handlePassiveNetActions } = await import("./extension/src/background/capabilities/passive-net.ts")
+  const { runCapture } = await import("./cli/net-capture.ts")
+  const { mkdtempSync, readFileSync, rmSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+  const dir = mkdtempSync(join(tmpdir(), "net-capture-"))
+  const out = join(dir, "file with spaces.bin")
+  const body = new Uint8Array(262145).fill(255)
+  body[42] = 0
+  let clones = 0, requests = 0, page
+  respond = request => {
+    requests++
+    const response = new Response(body, {status:206,headers:{"content-type":"video/mp4"}})
+    Object.defineProperty(response, "url", {value:request.url})
+    const clone = response.clone.bind(response)
+    response.clone = () => { clones++; return clone() }
+    return response
+  }
+  chrome.tabs = { sendMessage(tab, message, options, callback) {
+    assert.equal(tab, 1234567890)
+    assert.deepEqual(options, {frameId:0})
+    assert.ok(!JSON.stringify(message).includes(out))
+    handler(message, {id:"test"}, callback)
+  } }
+  const send = async request => {
+    const result = await handlePassiveNetActions({type:"net_capture",request},1234567890)
+    assert.equal(result.success,true,result.error)
+    return result.data
+  }
+  try {
+    const config = {domain:"page.test",filter:"/target",mime:"video/*",maxBytes:body.length,timeoutMs:3000}
+    const result = await runCapture({out,config},send,new AbortController().signal,() => {
+      page = (async () => {
+        for (const part of ["skip","target","target2"]) {
+          const response = await window.fetch("https://page.test/"+part,{method:"POST"})
+          assert.deepEqual(new Uint8Array(await response.arrayBuffer()),body)
+        }
+      })()
+    })
+    await page
+    assert.equal(requests,3)
+    assert.equal(clones,1)
+    assert.equal(result.status,206)
+    assert.equal(result.bytes,body.length)
+    assert.deepEqual(new Uint8Array(readFileSync(out)),body)
+    assert.equal(net("page.test").length,3)
+    assert.ok(net("page.test").every(row => row.body === "" && row.truncated))
+  } finally {
+    rmSync(dir,{recursive:true,force:true})
+  }
+`))
+
+test("a page moving the XHR buffer in onload still receives the original bytes", () => inFrame(`
+  const id = crypto.randomUUID()
+  const control = request => ask("net_capture",{request:{...request,id}})
+  const xhr = new XMLHttpRequest()
+  xhr.onload = () => {
+    const data = structuredClone(xhr.response,{transfer:[xhr.response]})
+    assert.equal(new Uint8Array(data)[0],42)
+  }
+  for (const suffix of ["a","b"]) {
+    xhr.open("GET",endpoint+"/"+suffix)
+    xhr.responseType = "arraybuffer"
+    assert.equal(control({op:"start",config:{filter:"/events/",maxBytes:10,timeoutMs:1000}}).state,"ready")
+    xhr.send()
+    assert.equal(xhr.response.byteLength,0)
+    assert.equal(control({op:"read",offset:0}).base64,"Kv8=")
+    assert.equal(control({op:"read",offset:2}).state,"done")
+    assert.equal(net("/events/"+suffix).length,1)
+  }
+  assert.equal(net("/events/").length,2)
+`, `
+  XMLHttpRequest.prototype.send = function() {
+    Object.defineProperties(this,{
+      status:{value:200,configurable:true},
+      response:{value:new Uint8Array([42,255]).buffer,configurable:true},
+      responseURL:{value:"https://page.test/events/target",configurable:true},
+    })
+    this.getResponseHeader = () => "application/octet-stream"
+    this.getAllResponseHeaders = () => "content-type: application/octet-stream"
+    this.dispatchEvent(new ProgressEvent("load",{loaded:2}))
+  }
+`))
+
+test("closed response channels do not replay a one-shot capture", () => inFrame(`
+  const {handlePassiveNetActions} = await import("./extension/src/background/capabilities/passive-net.ts")
+  let count = 0
+  chrome.tabs = { sendMessage(tab, message, options, callback) {
+    count++
+    chrome.runtime.lastError = {message:"message channel closed"}
+    callback()
+    delete chrome.runtime.lastError
+  }}
+  for (const operation of [{op:"start",config:{filter:"a",maxBytes:1,timeoutMs:1}},{op:"read",offset:0}]) {
+    const request = {...operation,id:crypto.randomUUID()}
+    const result = await handlePassiveNetActions({type:"net_capture",request},42)
+    assert.equal(result.success,false)
+    assert.equal(result.error,"message channel closed")
+  }
+  assert.equal(count,2)
+`))
+
+test("capture checks the sender, expires on pagehide and rejects malformed replies", () => inFrame(`
+  const request = {op:"start",id:crypto.randomUUID(),config:{domain:"page.test",maxBytes:12,timeoutMs:5000}}
+  const msg = {type:"net_capture",request}
+  assert.equal(handler(msg,{id:"other"},assert.fail),false)
+  assert.equal(handler(msg,{id:"test",tab:{}},assert.fail),false)
+  assert.equal(ask("net_capture",{request}).state,"ready")
+  window.dispatchEvent(new Event("pagehide"))
+  assert.equal(ask("net_capture",{request:{op:"read",id:request.id,offset:0}}).state,"error")
+  document.addEventListener(CH.captureRequest, () => emit(CH.captureReply,"private page content"),{once:true})
+  let result
+  handler(msg,{id:"test"},v=>result=v)
+  assert.equal(result.success,false)
+  assert.ok(!result.error.includes("private page content"))
+  assert.equal(ask("net_capture",{request:{op:"stop",id:request.id}}).state,"stopped")
+`))
 
 test("media skips cloning even on an SSE request, text and status survive, and filtering precedes budgeting", () => inFrame(`
   let clones = 0

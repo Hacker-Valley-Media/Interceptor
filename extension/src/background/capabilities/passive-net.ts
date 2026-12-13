@@ -1,6 +1,7 @@
 import { budgetNetLogEntries, NET_LOG_REPLY_MAX_BYTES } from "../../net-log-budget"
 export { budgetNetLogEntries, NET_LOG_BODY_BUDGET_BYTES, NET_LOG_REPLY_MAX_BYTES, NET_LOG_SINGLE_ENTRY_MAX_BYTES } from "../../net-log-budget"
 import { sendNetAllFrames, sendNetDirect } from "../content-bridge"
+import { validateCaptureRequest } from "../../../../shared/net-capture"
 
 type ActionResult = { success: boolean; error?: string; data?: unknown; tabId?: number }
 const PAGE_COMM_CONFIG_KEY = "interceptor_page_comm_capture"
@@ -68,6 +69,19 @@ export async function handlePassiveNetActions(
   tabId: number
 ): Promise<ActionResult> {
   switch (action.type) {
+    case "net_capture": {
+      // Never broadcast a capture to subframes. Only the CLI knows the path.
+      if (action.frameId !== undefined || action.anyTab) return { success: false, error: "Capture requires a managed top-level tab" }
+      try {
+        const request = validateCaptureRequest(action.request)
+        // Each delivered read consumes bytes. Retrying a start after a
+        // closed channel could also arm a different document.
+        return await sendNetDirect(tabId, { type: "net_capture", request }, { retry: false }) as ActionResult
+      } catch (err) {
+        return { success: false, error: (err as Error).message }
+      }
+    }
+
     case "net_log": {
       const result = await sendNetAllFrames(tabId, {
         type: "get_net_log",

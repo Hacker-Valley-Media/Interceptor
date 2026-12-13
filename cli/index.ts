@@ -23,6 +23,8 @@ import { parsePowerCommand, runDelegateCommand } from "./commands/power"
 import { parseNavigationCommand } from "./commands/navigation"
 import { parseTabsCommand } from "./commands/tabs"
 import { parseNetworkCommand } from "./commands/network"
+import { parseCaptureArgs, runCapture } from "./net-capture"
+import type { CaptureReply } from "../shared/net-capture"
 import { parseScreenshotCommand, writeTempScreenshot } from "./commands/screenshot"
 import { parseDataCommand } from "./commands/data"
 import { parseMetaCommand } from "./commands/meta"
@@ -265,6 +267,39 @@ async function main() {
   if (!ALL_KNOWN_CMDS.has(cmd)) {
     console.error(`error: unknown command '${cmd}'. Run 'interceptor help' for usage.${flagBundleHint(cmd)}`)
     process.exit(1)
+  }
+
+  if (cmd === "net" && filtered[1] === "capture") {
+    const tab = globalArgs[globalArgs.indexOf("--tab") + 1]
+    if (!globalTabId || !Number.isSafeInteger(globalTabId) || !/^\d+$/.test(tab) ||
+        globalArgs.indexOf("--tab") !== globalArgs.lastIndexOf("--tab") ||
+        anyTab || parseFrameFlag(globalArgs) !== undefined) {
+      throw new Error("net capture requires one --tab <managed tab ID> and the top document (no --frame or --any-tab)")
+    }
+    const options = parseCaptureArgs(filtered.slice(2))
+    if (!useWs) await ensureDaemon()
+    const controller = new AbortController()
+    const cancel = () => controller.abort()
+    process.on("SIGINT", cancel)
+    process.on("SIGTERM", cancel)
+    try {
+      const send = useWs ? sendCommandWs : sendCommand
+      const data = await runCapture(options, async request => {
+        const { result } = await send({ type: "net_capture", request }, globalTabId, globalContextId)
+        if (!result.success) throw new Error(result.error || "Capture failed")
+        if (result.tabId !== globalTabId) throw new Error("Capture tab changed")
+        return result.data as CaptureReply
+      }, controller.signal, () => console.error(`Capture ready on tab ${globalTabId}. Trigger the request now.`))
+      printResult({ success: true, data }, jsonMode)
+    } finally {
+      process.off("SIGINT", cancel)
+      process.off("SIGTERM", cancel)
+    }
+    return
+  }
+  if (cmd === "net" && filtered.slice(1 + normalized.positionalCount).some(arg =>
+    ["--domain", "--mime", "--max-bytes", "--timeout"].includes(arg))) {
+    throw new Error("These selectors and limits require net capture. See interceptor help net capture.")
   }
 
   // `websearch` validation happens before daemon auto-spawn so a malformed
