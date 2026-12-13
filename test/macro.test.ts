@@ -2,7 +2,7 @@
 // a plan built from a recorded session. Runs the real CLI against an isolated
 // macros folder and monitor-session folder.
 import { afterAll, describe, expect, test } from "bun:test"
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync, statSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { captureShell } from "./helpers/shell-capture"
@@ -13,7 +13,7 @@ const ENV = { ...process.env, INTERCEPTOR_TEMP: TEMP, INTERCEPTOR_MONITOR_SESSIO
 
 const { parseScript } = await import("../cli/commands/run")
 const { applyStart, failureReason } = await import("../cli/commands/macro")
-const { recordedPageLoads, macroPlanError, writeMacro } = await import("../shared/macros")
+const { recordedPageLoads, macroPlanError, writeMacro, renameMacro } = await import("../shared/macros")
 const { macroSaveError } = await import("../cli/commands/macro")
 const { macroNameError, listMacros, parseMacroHeader } = await import("../shared/macros")
 const { escapeArg } = await import("../cli/commands/monitor")
@@ -137,6 +137,19 @@ describe("save, list, show, rename, rm", () => {
     expect(cli("macro", "show", "sort-newest").stdout).toContain("# Macro: sort-newest")
     expect(cli("macro", "list", "--no-skills-hint").code).toBe(0)
     expect(cli("macro", "list", "--bogus").stderr).toContain("unknown flag --bogus")
+  })
+
+  test("a rename that cannot write says why, not that the name exists", () => {
+    if (process.platform === "win32" || process.getuid?.() === 0) return
+    const dir = join(TEMP, "readonly-macros")
+    mkdirSync(dir)
+    writeMacro("src", "# Macro: src\n\ninterceptor wait-stable\n", { dir })
+    chmodSync(dir, 0o500)
+    try {
+      expect(() => renameMacro("src", "dst", dir)).toThrow(/EACCES|permission/i)
+      expect(() => renameMacro("src", "dst", dir)).not.toThrow("already exists")
+    } finally { chmodSync(dir, 0o700) }
+    expect(existsSync(join(dir, "src.plan"))).toBe(true)
   })
 
   test("rename keeps the plan and updates the header; rm removes it; unknown names fail", () => {
