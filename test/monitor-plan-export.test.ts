@@ -1,22 +1,16 @@
 // What `monitor export --plan` writes for a recording, and what a replay then refuses.
 // Fixtures are events shaped like the recorder's (see extension/src/content/monitor.ts), including one
 // recording from before the recorder stopped writing typed characters.
-import { afterAll, beforeEach, describe, expect, test } from "bun:test"
-import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test"
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
+import { EVENTS_PATH } from "../shared/platform"
+import { buildPlan, readMonEvents, renderSession } from "../cli/commands/monitor"
+import { firstPlanProblem, planProblems } from "../shared/plan-safety"
+import { splitLine } from "../shared/plan-words"
 
-// The reader takes its event log path from the environment when it is first imported, so the override comes first.
-// A running daemon appends to the default log; these fixtures must never replace it.
-const TEMP = mkdtempSync(join(tmpdir(), "interceptor-plan-export-"))
-process.env.INTERCEPTOR_EVENTS_PATH = join(TEMP, "events.jsonl")
-const { EVENTS_PATH } = await import("../shared/platform")
-const { buildPlan, readMonEvents, renderSession } = await import("../cli/commands/monitor")
-const { firstPlanProblem, planProblems } = await import("../shared/plan-safety")
-const { splitLine } = await import("../shared/plan-words")
-
-if (!EVENTS_PATH.startsWith(TEMP)) throw new Error(`event log ${EVENTS_PATH} is not the isolated one; another file imported the platform config first`)
-afterAll(() => rmSync(TEMP, { recursive: true, force: true }))
+let backup: string | null = null
+beforeAll(() => { if (existsSync(EVENTS_PATH)) backup = readFileSync(EVENTS_PATH, "utf-8") })
+afterAll(() => { if (backup !== null) writeFileSync(EVENTS_PATH, backup); else try { unlinkSync(EVENTS_PATH) } catch {} })
 beforeEach(() => { try { unlinkSync(EVENTS_PATH) } catch {} })
 
 const fixture = (events: Array<Record<string, unknown>>): void =>

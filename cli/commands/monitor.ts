@@ -593,29 +593,17 @@ export function buildPlan(sid: string, includeSynthetic = false, includeBodies =
 
   // An unnamed field is told apart by its ref, so two unnamed fields of one role edited in a row both stay in the plan.
   const editTarget = (ev: MonEvent): string => !ev.n && ev.ref ? `ref:${ev.ref}` : `${ev.r || ev.tg || ""}:${ev.n || ""}`
-  /** True when the next thing the person did, apart from typing characters and page noise, is another edit of the same field. */
-  function supersededByLaterEdit(fromIdx: number): boolean {
+  /**
+   * True when the next thing the person did, apart from typing characters and page noise, is an input or change of the
+   * same field. The export drops a synthetic event, so one cannot stand in for the event that precedes it.
+   */
+  function followedByEdit(fromIdx: number): boolean {
     const here = evList[fromIdx].ev
     for (let j = fromIdx + 1; j < evList.length; j++) {
       const e = evList[j].ev
       const k = e.event
       if (k === "mut" || k === "scroll" || k === "focus" || k === "blur" || k === "fetch" || k === "xhr" || k === "mon_detach") continue
       if (k === "key" && (!e.kc || isTypedCharacter(e.kc))) continue
-      if (e.tr === false && !emitSynthetic) continue
-      return (k === "input" || k === "change") && editTarget(e) === editTarget(here)
-    }
-    return false
-  }
-
-  /** True when the next thing recorded after this key, apart from more typed characters and page noise, is an input or change of the same field. */
-  function followedByInput(fromIdx: number): boolean {
-    const here = evList[fromIdx].ev
-    for (let j = fromIdx + 1; j < evList.length; j++) {
-      const e = evList[j].ev
-      const k = e.event
-      if (k === "mut" || k === "scroll" || k === "focus" || k === "blur" || k === "fetch" || k === "xhr" || k === "mon_detach") continue
-      if (k === "key" && (!e.kc || isTypedCharacter(e.kc))) continue
-      // The export drops a synthetic input, so it cannot stand in for the key.
       if (e.tr === false && !emitSynthetic) continue
       return (k === "input" || k === "change") && editTarget(e) === editTarget(here)
     }
@@ -654,7 +642,7 @@ export function buildPlan(sid: string, includeSynthetic = false, includeBodies =
         const role = ev.r || ev.tg || ""
         const name = ev.n || ""
         // Several edits to one field in a row end in the last value: only that one is written.
-        if (supersededByLaterEdit(i)) break
+        if (followedByEdit(i)) break
         if (typeof ev.v === "string" && ev.v.startsWith("***") && ev.v.endsWith("***")) {
           lines.push(`# TODO: type into ${role}:${name} — original value was masked (length ${ev.v.length - 6})`)
           break
@@ -678,7 +666,7 @@ export function buildPlan(sid: string, includeSynthetic = false, includeBodies =
         // A typed character is not a step of its own when a field's input event follows: that event carries the
         // text, and a field that masks its value (a password) must not have its keystrokes written out. A character
         // pressed with no input after it is a page shortcut (j, /, ?), which only a keys step replays.
-        if (ev.kc && (!isTypedCharacter(ev.kc) || !followedByInput(i))) lines.push(`interceptor keys ${quoteArg(ev.kc)}`)
+        if (ev.kc && (!isTypedCharacter(ev.kc) || !followedByEdit(i))) lines.push(`interceptor keys ${quoteArg(ev.kc)}`)
         break
       case "submit":
         lines.push(`# form submit on ${ev.ref || "?"} (usually triggered by Enter or click — covered above)`)
