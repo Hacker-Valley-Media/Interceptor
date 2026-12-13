@@ -177,6 +177,14 @@ export async function runSteps(
   return { content }
 }
 
+/** Which surface and verb an `interceptor_raw` argv reaches, as the CLI would dispatch it after the global flags. */
+export function rawRoute(args: string[]): { surface: Surface; verb: string; rest: string[] } {
+  if (args[0] === "macos" || args[0] === "desktop" || args[0] === "ios") return { surface: args[0], verb: args[1] || "", rest: args.slice(2) }
+  const verb = args[0] || ""
+  const local = LOCAL_VERBS.some(item => item.v === verb) || ["run", "macro", "update", "daemon"].includes(verb)
+  return { surface: local ? "local" : "browser", verb, rest: args.slice(1) }
+}
+
 export function buildServer(platform: string = process.platform): McpServer {
   // Windows and Linux have no macOS or iOS surface: those tools are not offered there, and the
   // desktop menu lists only the families their provider has (shared/desktop-support.json).
@@ -331,11 +339,7 @@ export function buildServer(platform: string = process.platform): McpServer {
     }
     // Match CLI dispatch after global flags, retaining the original argv below.
     const args = buildFilteredArgs(a.args)
-    let surface: Surface = "browser", verb = args[0] || "", rest = args.slice(1)
-    if (args[0] === "macos") { surface = "macos"; verb = args[1] || ""; rest = args.slice(2) }
-    else if (args[0] === "desktop") { surface = "desktop"; verb = args[1] || ""; rest = args.slice(2) }
-    else if (args[0] === "ios") { surface = "ios"; verb = args[1] || ""; rest = args.slice(2) }
-    else if (LOCAL_VERBS.some(item => item.v === verb) || ["run", "update", "daemon"].includes(verb)) surface = "local"
+    const { surface, verb, rest } = rawRoute(args)
     return runVerb(surface, verb, rest, session, { group: gid(), confirm: a.confirm }, a.args)
   })
 

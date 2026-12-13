@@ -33,6 +33,7 @@ mock.module("./element-discovery", () => ({
   selectorMap: new Map(),
   nextIndex: 0,
   getInteractiveElements: () => [],
+  registerInteractiveRefs: () => {},
 }))
 
 afterEach(() => {

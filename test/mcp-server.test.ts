@@ -4,8 +4,17 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
 
 import { COMMAND_SPECS } from "../cli/manifest"
-import { buildServer } from "../cli/mcp/server"
+import { buildServer, rawRoute } from "../cli/mcp/server"
 import { withGlobalFlags } from "../cli/mcp/adapter"
+
+describe("interceptor_raw routing", () => {
+  test("a macro call reaches the surface the manifest lists it on", () => {
+    const listed = COMMAND_SPECS.find(spec => spec.name === "macro")?.surface
+    expect(listed).toBe("local")
+    expect(rawRoute(["macro", "run", "x"])).toEqual({ surface: "local", verb: "macro", rest: ["run", "x"] })
+    expect(rawRoute(["macos", "click"])).toEqual({ surface: "macos", verb: "click", rest: [] })
+  })
+})
 
 describe("buildServer", () => {
   test("new manifest entries do not expand typed menus or browser steps", async () => {
@@ -108,6 +117,11 @@ describe("buildServer", () => {
         [["--frame=0", "--json", "ios", "eval", "1+1"], /arbitrary-exec/],
         [["--json", "--tab", "42", "eval", "1+1"], /arbitrary-exec/],
         [["--json", "desktop", "fs", "write", "/owned.txt", "value"], /destructive/],
+        // A macro run plays ungated child steps, and rm / save --force lose a file: raw reaches the same gates as the manifest's local verb.
+        [["macro", "run", "sort-newest"], /arbitrary-exec/],
+        [["--json", "--group", "owned", "macro", "run", "sort-newest", "--here"], /arbitrary-exec/],
+        [["macro", "rm", "sort-newest"], /destructive/],
+        [["macro", "save", "sort-newest", "sid-1", "--force"], /destructive/],
       ] as [string[], RegExp][]) {
         const result = await client.callTool({ name: "interceptor_raw", arguments: { args, confirm: true } })
         assert.equal(result.isError, true)

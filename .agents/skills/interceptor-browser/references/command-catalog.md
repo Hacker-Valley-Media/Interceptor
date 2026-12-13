@@ -74,7 +74,7 @@ interceptor query "button span"                    # Returns e-refs; use interce
 interceptor type e9 "..."
 interceptor keys "Meta+K"               # Events carry legacy keyCode/which/charCode; Enter is 13, Shift+a arrives as A
 interceptor select e12 "Option label"   # native select: exact value first, then one exact label
-interceptor hover e3 | drag e4 e8 | dblclick e5 | rightclick e5
+interceptor hover e3 | drag e4 e8 | dblclick e5 | rightclick e5 | dblclick "button:Save" | rightclick "link:Docs"
 ```
 
 Native `select`, `type`, and `act <ref> <value>` share option validation. Invalid, ambiguous, disabled, and non-native targets fail without changing the selection. A multiple select replaces its selection with the one requested option. A successful changed selection emits input then change; page handlers that reject it produce an error. Use `html <ref>` to inspect coded option values. Custom dropdowns use their normal click/read workflow.
@@ -310,6 +310,20 @@ EOF
 # one command per line, no interceptor prefix; stops at the first failure (--keep-going to continue, --full for whole outputs)
 ```
 
+
+## Macros
+
+```bash
+interceptor macro save <name> <sid> [--force]        # Save a stopped recorded session as a named macro (keeps plans with lines a replay cannot honour, warning per line; `macro run` refuses them until edited)
+interceptor macro list                               # name, start site, step count, saved date
+interceptor macro show <name>                        # Print the saved plan
+interceptor macro run <name> [--url <url> | --here] [--keep-going]   # Replay; --url swaps the opening `tab new`, --here drops it
+interceptor macro pause|resume|stop [<runId>]        # Between steps; the step in flight finishes
+interceptor macro status [<runId>]                   # Runs: id, macro, step n of total, state
+interceptor macro rename <old> <new>
+interceptor macro rm <name>
+# files: ~/.interceptor/macros/<name>.plan (INTERCEPTOR_MACROS_DIR overrides); names a-z 0-9 hyphen, 1-64 chars
+```
 ## Batch + Raw
 
 ```bash

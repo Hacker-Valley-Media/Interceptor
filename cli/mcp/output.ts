@@ -24,6 +24,8 @@ const FENCE_VERBS = new Set([
   "headers", "table", "links", "images", "forms", "query", "state", "meta",
   "info", "page_info", "diff", "canvas", "ocr", "storage", "cookies", "downloads",
   "bookmarks", "history", "monitor", "act", "open",
+  // a saved macro and a run's step output carry recorded page text and what each step read
+  "macro", "run",
   // macos
   "value", "log", "vision", "nlp", "files", "notifications",
   // iOS accessibility results include app-controlled labels and speech.
@@ -88,8 +90,8 @@ export async function toResult(o: ToResultOpts): Promise<McpResult> {
   if (code !== 0 || successFalse) {
     const msg = [stdout.trim(), stderr.trim()].filter(Boolean).join("\n") || `exit ${code}`
     // Native refusal details can include target-provided names or captured
-    // post-action data. Preserve their contract and mark the text as data.
-    const text = o.fenceEnabled && o.surface === "desktop" ? fence(o.verb, msg) : msg
+    // post-action data, and a failed run quotes the step that failed. Preserve their contract and mark the text as data.
+    const text = o.fenceEnabled && (o.surface === "desktop" || o.verb === "macro" || o.verb === "run") ? fence(o.verb, msg) : msg
     return { ...nativeStructured, content: [{ type: "text", text }], isError: true }
   }
 

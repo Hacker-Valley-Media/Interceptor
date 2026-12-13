@@ -39,6 +39,8 @@ import { cleanupOwnedRuntimeFiles, clearDaemonRuntimeFiles, constantTimeTokenEqu
 import { DAEMON_HEALTH_SERVICE, LEGACY_HEALTH_BODY, probeDaemonHealth } from "../shared/daemon-health"
 import { assertNoInstallMaintenance } from "../shared/install-maintenance"
 import { VERSION } from "../cli/version"
+import { handleMacroOp, CLI_MACRO_OPS } from "./macro-ops"
+import { MacroRuns } from "./macro-runs"
 import { actionLogSummary, inboundLogSummary, outboundLogSummary, isSecretBearing } from "./redact"
 import * as secrets from "./secrets"
 import {desktopSecretActionError,desktopSecretResultError} from "../shared/desktop-secret-validation"
@@ -1467,6 +1469,10 @@ function handleNativeMessage(msg: { id?: string; type?: string; [key: string]: u
 }
 
 const extensionWsMap = new Map<string, ContextSocket>()
+
+// Macro runs execute in `interceptor macro run` processes; the daemon keeps their rows.
+const macroRuns = new MacroRuns()
+const macroDeps = { runs: macroRuns }
 // Runtime Agent surface: per-agent metadata for `macos runtime status`.
 // The agent's ws is stored in extensionWsMap under its runtime:<app> contextId so the
 // normal verb-routing / contexts / disambiguation paths work unchanged; this map
@@ -2184,6 +2190,14 @@ const socketHandlers: Bun.SocketHandler<undefined> = {
               ? describeContexts(ids, (c) => extensionWsMap.get(c), { runtime: NATIVE_CONTEXT_PREFIX, cdp: CDP_CONTEXT_PREFIX, ios: IOS_CONTEXT_PREFIX }, nativeExtensionId())
               : ids
             socketWriteFramed(socket, JSON.stringify({ id, result: { success: true, data: list } }))
+            continue
+          }
+
+          if (action?.type === "macro") {
+            const { op, ...rest } = action as { op?: unknown; [k: string]: unknown }
+            handleMacroOp(String(op ?? ""), rest, macroDeps, CLI_MACRO_OPS).then((reply) => {
+              socketWriteFramed(socket, JSON.stringify({ id, result: reply }))
+            })
             continue
           }
 
