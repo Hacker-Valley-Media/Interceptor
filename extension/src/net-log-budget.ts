@@ -20,7 +20,8 @@ export const NET_LOG_REPLY_MAX_BYTES = 56 * 1024 * 1024
 // undercounts multibyte bodies by up to 3x.
 // Count the body separately. JSON.stringify of a 48 MiB control-character
 // response could itself allocate 288 MiB before we discovered it did not fit.
-const utf8 = new TextEncoder()
+// The page hook imports only the size limit. Drop this allocation there.
+const utf8 = /* @__PURE__ */ new TextEncoder()
 function serializedBytes(value: unknown): number {
   const entry = value as { body?: string }
   if (typeof entry?.body !== "string" || !entry.body) return utf8.encode(JSON.stringify(value)).byteLength

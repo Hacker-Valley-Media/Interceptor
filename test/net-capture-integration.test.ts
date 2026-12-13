@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url"
 import { expect, test } from "bun:test"
 import { BoundedLog, capText, isBinaryContentType, isTextContentType, readCappedText, stringBytes } from "../extension/src/net-capture-budget"
 
@@ -5,9 +6,14 @@ test("MIME decisions use the type alone and keep textual subtypes", () => {
   for (const type of ["image/svg+xml", "application/grpc-web-text", "application/x-ndjson", 'text/plain; name="application/pdf"', "application/grpc+json", "application/zipper"]) {
     expect(isBinaryContentType(type)).toBe(false)
   }
-  for (const type of ["application/x-json", "application/jsonl", "application/x-amz-json-1.1"]) {
+  for (const type of [
+    "application/x-json", "application/jsonl", "application/x-amz-json-1.1",
+    "application/jsonlines", "application/x-jsonlines", "application/json5",
+    "application/x-json-stream", "application/jsonrequest", "application/vnd.api+json"
+  ]) {
     expect(isTextContentType(type)).toBe(true)
   }
+  expect(isTextContentType("application/octet-stream; name=payload.json")).toBe(false)
   for (const type of ["binary/octet-stream", " IMAGE/AVIF; name=foo.json", "application/mp4", "model/gltf-binary", "application/grpc+proto", "application/vnd.yt-ump; x=1"]) {
     expect(isBinaryContentType(type)).toBe(true)
   }
@@ -57,7 +63,7 @@ async function inFrame(body: string) {
     const MiB = 1024 * 1024
     const logged = () => new Promise(resolve => document.addEventListener(CH.net, resolve, {once:true}))
     ${body}
-  `], { cwd: new URL("..", import.meta.url).pathname, stdout: "ignore", stderr: "pipe", timeout: 12000 })
+  `], { cwd: fileURLToPath(new URL("..", import.meta.url)), stdout: "ignore", stderr: "pipe", timeout: 12000 })
   const error = await new Response(child.stderr).text()
   expect(await child.exited, error).toBe(0)
 }
@@ -264,7 +270,7 @@ test("sse tail drains the final pipe and only fails for data lost while followin
       }}))
       process.argv = [process.execPath, "cli/index.ts", "--ws", "sse", "tail", "--timeout", "2000"]
       await import("./cli/index.ts")
-    `], { cwd: new URL("..", import.meta.url).pathname, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 5000 })
+    `], { cwd: fileURLToPath(new URL("..", import.meta.url)), stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 5000 })
     const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
     expect(out.length, mode + " " + err).toBe(mode === "lost" ? 1 : 1048505)
     expect(out.endsWith("FINAL")).toBe(mode !== "lost")

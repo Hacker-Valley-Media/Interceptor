@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { fileURLToPath } from "node:url"
 import { readFileSync } from "node:fs"
 import {
   BoundedLog,
@@ -10,7 +11,7 @@ import {
   stringBytes,
 } from "../extension/src/net-capture-budget"
 
-const root = new URL("..", import.meta.url).pathname
+const root = fileURLToPath(new URL("..", import.meta.url))
 const injectNet = readFileSync(`${root}/extension/src/inject-net.ts`, "utf-8")
 const netBuffer = readFileSync(`${root}/extension/src/content/net-buffer.ts`, "utf-8")
 

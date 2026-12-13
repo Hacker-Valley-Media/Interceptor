@@ -12,7 +12,11 @@ export function mediaType(contentType: string): string {
 }
 
 export function isTextContentType(contentType: string): boolean {
-  return /^(?:text\/|application\/(?:javascript|x-javascript|(?:x-)?ndjson|x-json|jsonl|x-amz-json-1\.[01]|json-seq|graphql|grpc-web-text(?:\+proto)?|x-www-form-urlencoded)$)|(?:[/+])(?:json|xml)(?:$|\+)/.test(mediaType(contentType))
+  const type = mediaType(contentType)
+  // Keep the JSON family readable for typed XHR, including vendor subtypes
+  // and JSON Lines. A filename or other parameter cannot opt binary data in.
+  if (type.startsWith("application/") && type.includes("json")) return true
+  return /^(?:text\/|application\/(?:javascript|x-javascript|graphql|grpc-web-text(?:\+proto)?|x-www-form-urlencoded)$)|[\/+](?:json|xml)(?:$|\+)/.test(type)
 }
 
 export function isBinaryContentType(contentType: string): boolean {
