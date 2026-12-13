@@ -31,6 +31,8 @@ const answered: string[] = []
 const payloads: Array<Record<string, unknown>> = []
 let ready = false
 
+// A full-suite run loads the machine; the daemon and stand-in extension boot slowly there.
+const STARTUP_MS = 90_000
 const waitFor = async (pred: () => boolean, ms = 20_000): Promise<boolean> => {
   const deadline = Date.now() + ms
   while (Date.now() < deadline) { if (pred()) return true; await Bun.sleep(25) }
@@ -57,7 +59,7 @@ const SLOW = Array.from({ length: 3 }, () => "interceptor tabs")
 
 beforeAll(async () => {
   daemon = spawn({ cmd: ["bun", "run", "daemon/index.ts", "--", "--standalone"], env: ENV, stdin: "ignore", stdout: "ignore", stderr: "ignore" })
-  if (!(await waitFor(() => (!UNIX || existsSync(SOCK)) && existsSync(PID)))) throw new Error("isolated daemon never became ready")
+  if (!(await waitFor(() => (!UNIX || existsSync(SOCK)) && existsSync(PID), STARTUP_MS))) throw new Error("isolated daemon never became ready")
   fakeExt = spawn({ cmd: ["bun", "run", "test/fixtures/slow-extension.ts"], env: { ...ENV, FAKE_EXT_WS_PORT: String(WS_PORT), FAKE_EXT_DELAY_MS: String(STEP_MS) }, stdin: "ignore", stdout: "pipe", stderr: "inherit" })
   void (async () => {
     let buf = ""
@@ -71,9 +73,9 @@ beforeAll(async () => {
       }
     }
   })()
-  if (!(await waitFor(() => ready))) throw new Error("scripted extension never registered")
+  if (!(await waitFor(() => ready, STARTUP_MS))) throw new Error("scripted extension never registered")
   mkdirSync(MACROS, { recursive: true })
-}, 40_000)
+}, 2 * STARTUP_MS + 10_000)
 
 afterAll(async () => {
   fakeExt?.kill()
