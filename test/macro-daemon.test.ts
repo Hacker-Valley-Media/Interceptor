@@ -200,24 +200,22 @@ describe("what a run refuses or reports", () => {
 })
 
 describe("two runs at once", () => {
-  const second = (name: string, ...extra: string[]) => {
-    const before = answered.length
-    const r = cli("macro", "run", name, ...extra)
-    return { r, started: answered.length - before }
-  }
 
   for (const extra of [[], ["--here"], ["--url", "https://a.example.test/other"]]) {
     test(`a second run in the same group is refused before any step, naming the first (${extra.join(" ") || "no flag"})`, async () => {
       const tag = extra.join("").replace(/[^a-z]/g, "") || "plain"
       writeMacro(`first-${tag}`, ["interceptor tab new \"https://a.example.test/\"", ...SLOW])
-      writeMacro(`second-${tag}`, ["interceptor tab new \"https://a.example.test/\"", ...SLOW])
+      const token = `Second-${tag}-${process.pid}`
+      writeMacro(`second-${tag}`, ["interceptor tab new \"https://a.example.test/\"", `interceptor click "button:${token}"`])
       const proc = startRun(`first-${tag}`)
       const runId = await runIdOf(`first-${tag}`)
-      const { r, started } = second(`second-${tag}`, ...extra)
+      const r = cli("macro", "run", `second-${tag}`, ...extra)
       expect(r.code).not.toBe(0)
       expect(r.stderr + r.stdout).toContain(`macro run ${runId} ('first-${tag}') is already running in this tab group`)
       expect(r.stderr + r.stdout).toContain("--group")
-      expect(started).toBe(0)
+      // The stand-in's reports reach this process after the CLI returns, so give a step that did run time to show.
+      await new Promise(res => setTimeout(res, 1500))
+      expect(JSON.stringify(payloads)).not.toContain(token)
       expect(rows().filter(x => x.macro === `second-${tag}`)).toEqual([])
       cli("macro", "stop", runId)
       await proc.exited
@@ -266,12 +264,16 @@ describe("values and edited macros through the real runner", () => {
     expect(rec.status).toBe(0)
     const save = cli("macro", "save", "login-edit", "sess-pw")
     expect(save.code).toBe(0)
-    expect(save.stdout).toContain("warning: line")
     expect(save.stdout).toContain("needs input that was not recorded")
     const file = join(MACROS, "login-edit.plan")
+    // The warned number, the TODO's place in the saved file and the line run refuses on are one number.
+    const todoLine = readFileSync(file, "utf8").split("\n").findIndex(l => l.startsWith("# TODO: type into textbox:Password")) + 1
+    expect(todoLine).toBeGreaterThan(0)
+    expect(save.stdout).toContain(`warning: line ${todoLine} needs input`)
     const refused = cli("macro", "run", "login-edit", "--here")
     expect(refused.code).not.toBe(0)
     expect(refused.stderr + refused.stdout).toContain("Nothing was run")
+    expect(refused.stderr + refused.stdout).toContain(`line ${todoLine} needs input`)
     const text = readFileSync(file, "utf8").replace(/^# TODO: type into textbox:Password.*$/m, 'interceptor type "textbox:Password" "typed by a person"')
     writeFileSync(file, text)
     const before = payloads.length

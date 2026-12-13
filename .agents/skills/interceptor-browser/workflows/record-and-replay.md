@@ -83,7 +83,7 @@ interceptor macro run sort-newest --here           # skip the opening tab; act o
 - Replay skips scrolling, focus and hover, and a step that clicks a page-specific title will not carry over to other pages. Read the page after the macro for anything it does not capture; loop over many pages by running the macro with `--url` for each.
 - A typed value that starts with a dash is written as `type <target> -- "<value>"`; after `--` the command reads the rest as text, even when it spells a flag such as `--append`.
 - Two macro runs cannot share one tab group, because they would share its target tab: a second `macro run` in a group that already has an active run, or on a tab that has one (`--tab`), is refused before any step, naming the first run. Give it its own `--group <label>`, or wait for or stop the first (`macro stop <runId>`).
-- Review a plan before trusting it: typed text is saved as plain text. Password fields become `TODO` lines, which stop a macro from saving or running rather than being skipped.
+- Review a plan before trusting it: typed text is saved as plain text. Password fields become `TODO` lines: `macro save` keeps the plan and warns with the line number in the saved file, and `macro run` refuses until that line is edited.
 
 A plan can still be read as a checklist and sent with `interceptor batch '[...]'`, or handed to another agent as a file.
 

@@ -5,8 +5,8 @@
  * <sid> --plan` writes, saved under ~/.interceptor/macros (shared/macros.ts).
  * `macro run` plays it through the same step engine as `interceptor run`
  * (cli/commands/run.ts) and registers the run with the daemon, so another
- * terminal can pause, resume and stop it. Control is read between steps; a
- * stop or signal also ends the step in flight.
+ * terminal can pause, resume and stop it. Control is read between steps, so a
+ * stop lets the step in flight finish; Ctrl-C or a kill also ends that step.
  */
 import { FLAG_INVENTORY } from "../normalize"
 import {
@@ -71,8 +71,10 @@ function saveMacro(name: string, sidArg: string | undefined, force: boolean): { 
   const plan = buildPlan(session.sid)
   const problem = macroSaveError(plan)
   if (problem) throw new Error(`session ${session.sid} ${problem}. Nothing was saved.`)
-  const path = writeMacro(name, formatMacro({ name, startUrl: session.url, session: session.sid }, plan), { force })
-  const warnings = planProblems(plan, "macro").map(p => p.message)
+  const text = formatMacro({ name, startUrl: session.url, session: session.sid }, plan)
+  const path = writeMacro(name, text, { force })
+  // Numbered on the saved text: the header comments shift every line, and run names lines of the file.
+  const warnings = planProblems(text, "macro").map(p => p.message)
   const saved = `saved macro '${name}' from session ${session.sid} (${countSteps(plan)} steps) in ${macrosDir()}`
   if (!warnings.length) return { message: saved, warnings }
   const lines = warnings.map(w => `warning: ${w}`)
