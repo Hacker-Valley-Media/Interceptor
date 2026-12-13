@@ -125,15 +125,27 @@ test("capture saves one selected original while all three passive entries remain
 test("an XHR buffer moved by the page at DONE or load is captured before transfer", () => inFrame(`
   const id = crypto.randomUUID()
   const control = request => ask("net_capture",{request:{...request,id}})
-  const xhr = new XMLHttpRequest()
+  class MediaRequest extends XMLHttpRequest {}
+  const xhr = new MediaRequest()
+  assert.ok(xhr instanceof XMLHttpRequest)
+  assert.equal(xhr.constructor,MediaRequest)
+  assert.equal(XMLHttpRequest.DONE,4)
+  assert.equal(new XMLHttpRequest().constructor,XMLHttpRequest)
   const move = () => {
     const data = structuredClone(xhr.response,{transfer:[xhr.response]})
     assert.equal(new Uint8Array(data)[0],42)
   }
-  for (const suffix of ["a","b"]) {
+  // Chromium processes listeners on an XHR in registration order. Use a
+  // capture listener too so the test DOM cannot reorder ours ahead of it.
+  let early = true
+  xhr.addEventListener("readystatechange", () => {
+    if (early && completed.has(xhr)) move()
+  }, true)
+  for (const suffix of ["a","b","c"]) {
+    early = suffix === "a"
     xhr.open("GET",endpoint+"/"+suffix)
     xhr.onload = suffix === "b" ? move : null
-    xhr.onreadystatechange = () => { if (suffix === "a" && completed.has(xhr)) move() }
+    xhr.onreadystatechange = () => { if (suffix === "c" && completed.has(xhr)) move() }
     xhr.responseType = "arraybuffer"
     assert.equal(control({op:"start",config:{filter:"/events/",maxBytes:10,timeoutMs:1000}}).state,"ready")
     xhr.send()
@@ -142,12 +154,12 @@ test("an XHR buffer moved by the page at DONE or load is captured before transfe
     assert.equal(control({op:"read",offset:2}).state,"done")
     assert.equal(net("/events/"+suffix).length,1)
   }
-  assert.equal(net("/events/").length,2)
+  assert.equal(net("/events/").length,3)
   xhr.open("GET",endpoint+"/idle")
   xhr.onload = xhr.onreadystatechange = null
   xhr.send()
   assert.equal(pageReads,0)
-  assert.equal(doneReads,3)
+  assert.equal(doneReads,4)
 `, `
   // Model the browser getter and an independent page override on the instance.
   let pageReads = 0, doneReads = 0

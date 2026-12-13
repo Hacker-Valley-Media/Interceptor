@@ -16,7 +16,7 @@ export const PAGE_SHELLS = {
   // each padded name costs a frame about 130 KB of heap.
   net: [
     "m:fetch", "m:open", "m:setRequestHeader", "m:send", "m:close", "m:postMessage", "m:sendBeacon",
-    "c:EventSource", "c:WebSocket", "c:BroadcastChannel",
+    "c:XMLHttpRequest", "c:EventSource", "c:WebSocket", "c:BroadcastChannel",
   ],
   // The tab's own frames (inject-page.ts).
   page: [

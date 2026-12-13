@@ -522,7 +522,16 @@ if (claimRealm(CH.netHello)) {
     return result
   }))
 
-  // A stable listener is registered only once even when the page reuses the XHR.
+  // Chromium can call an earlier onreadystatechange before a capture listener
+  // on the same XHR. Register at construction, before the page can transfer the
+  // buffer. Repeating this at send for pre-existing XHRs uses the same listener.
+  if (capture) {
+    replaceMethod(window, "XMLHttpRequest", original => wrapConstruct(original, (args, newTarget) => {
+      const xhr = natives.construct(original, args, newTarget) as XMLHttpRequest
+      on(xhr, "readystatechange", captureXhrDone, true)
+      return xhr
+    }))
+  }
   function captureXhrDone(this: XMLHttpRequest) {
     if (!xhrReadyState || !xhrState.get(this)?.captureBinary) return
     try {
@@ -540,8 +549,7 @@ if (claimRealm(CH.netHello)) {
     const mock = responseOverride(xhrUrl)
     const local = answersLocally(mock)
 
-    // DONE can trigger a transfer to a worker before load. Snapshot before
-    // ordinary readystatechange listeners, with load as a fallback.
+    // Take the snapshot at DONE, with load as a fallback.
     st.captureBinary = !!capture && !local
     if (st.captureBinary) on(xhr, "readystatechange", captureXhrDone, true)
     // A reused XHR must only report the request from its latest open().
