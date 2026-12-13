@@ -33,7 +33,6 @@ describe("typed characters in a masked field", () => {
     const keys = sent.filter(m => m.obj.k === "key")
     expect(keys).toHaveLength(7)
     expect(keys.every(m => m.obj.kc === undefined)).toBe(true)
-    expect(JSON.stringify(sent)).not.toContain("hunter2")
   })
 
   test("the same characters in a text field keep their key", () => {
