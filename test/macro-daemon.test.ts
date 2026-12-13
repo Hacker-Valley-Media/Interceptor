@@ -10,8 +10,11 @@ import { captureShell } from "./helpers/shell-capture"
 
 const TEMP = mkdtempSync(join(tmpdir(), "interceptor-macro-daemon-"))
 const MACROS = join(TEMP, "macros")
-const WS_PORT = 38252
-const IPC_PORT = 38251
+// Free ports picked per run: a second run of this file (or any other listener) on fixed ports would make the
+// standalone daemon exit at once.
+const freePort = (): number => { const s = Bun.serve({ port: 0, fetch: () => new Response("") }); const p = s.port as number; s.stop(true); return p }
+const WS_PORT = freePort()
+const IPC_PORT = freePort()
 const STEP_MS = 1500
 const ENV = {
   ...process.env,
@@ -31,8 +34,6 @@ const answered: string[] = []
 const payloads: Array<Record<string, unknown>> = []
 let ready = false
 
-// A full-suite run loads the machine; the daemon and stand-in extension boot slowly there.
-const STARTUP_MS = 90_000
 const waitFor = async (pred: () => boolean, ms = 20_000): Promise<boolean> => {
   const deadline = Date.now() + ms
   while (Date.now() < deadline) { if (pred()) return true; await Bun.sleep(25) }
@@ -59,7 +60,7 @@ const SLOW = Array.from({ length: 3 }, () => "interceptor tabs")
 
 beforeAll(async () => {
   daemon = spawn({ cmd: ["bun", "run", "daemon/index.ts", "--", "--standalone"], env: ENV, stdin: "ignore", stdout: "ignore", stderr: "ignore" })
-  if (!(await waitFor(() => (!UNIX || existsSync(SOCK)) && existsSync(PID), STARTUP_MS))) throw new Error("isolated daemon never became ready")
+  if (!(await waitFor(() => (!UNIX || existsSync(SOCK)) && existsSync(PID) || daemon!.exitCode !== null)) || daemon.exitCode !== null) throw new Error(`isolated daemon ${daemon.exitCode !== null ? `exited with ${daemon.exitCode}` : "never became ready"} (ports ${IPC_PORT}/${WS_PORT})`)
   fakeExt = spawn({ cmd: ["bun", "run", "test/fixtures/slow-extension.ts"], env: { ...ENV, FAKE_EXT_WS_PORT: String(WS_PORT), FAKE_EXT_DELAY_MS: String(STEP_MS) }, stdin: "ignore", stdout: "pipe", stderr: "inherit" })
   void (async () => {
     let buf = ""
@@ -73,9 +74,9 @@ beforeAll(async () => {
       }
     }
   })()
-  if (!(await waitFor(() => ready, STARTUP_MS))) throw new Error("scripted extension never registered")
+  if (!(await waitFor(() => ready))) throw new Error("scripted extension never registered")
   mkdirSync(MACROS, { recursive: true })
-}, 2 * STARTUP_MS + 10_000)
+}, 40_000)
 
 afterAll(async () => {
   fakeExt?.kill()
