@@ -30,6 +30,8 @@ export const omittedBody = (): CappedBody => ({ body: "", truncated: true })
 
 // All clone readers in this frame share one in-flight allowance. A page
 // starting many large downloads cannot multiply the per-response limit.
+// Use the original clock even if a page later installs fake timers.
+const { setTimeout: scheduleExpiry, clearTimeout: cancelExpiry } = globalThis
 let pendingBytes = 0
 let readers = 0
 export function canReadBody(): boolean {
@@ -50,7 +52,7 @@ export async function readCappedText(stream: ReadableStream<Uint8Array> | null, 
     expired = true
     void reader.cancel().catch(() => {})
   }
-  let timer = setTimeout(expire, idleMs)
+  let timer = scheduleExpiry(expire, idleMs)
   readers++
   try {
     for (;;) {
@@ -58,8 +60,8 @@ export async function readCappedText(stream: ReadableStream<Uint8Array> | null, 
       if (expired) return { body, truncated: true }
       if (done) return { body: body + decoder.decode(), truncated: false }
       if (!value.byteLength) continue
-      clearTimeout(timer)
-      timer = setTimeout(expire, idleMs)
+      cancelExpiry(timer)
+      timer = scheduleExpiry(expire, idleMs)
       const room = Math.min(capBytes - bytes, NET_LOG_SINGLE_ENTRY_MAX_BYTES - pendingBytes)
       if (value.byteLength > room) {
         // Do not flush a partial code point or wait for the page's tee branch.
@@ -72,7 +74,7 @@ export async function readCappedText(stream: ReadableStream<Uint8Array> | null, 
       body += decoder.decode(value, { stream: true })
     }
   } finally {
-    clearTimeout(timer)
+    cancelExpiry(timer)
     readers--
     pendingBytes -= bytes
     reader.releaseLock()

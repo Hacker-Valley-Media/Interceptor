@@ -198,6 +198,22 @@ test("a live fetch tail receives the end past 2 MiB and a late reader learns of 
   assert.equal(net()[0].truncated, true)
 `))
 
+test("a page replacing its timers cannot prevent a capture from expiring", () => inFrame(`
+  const { readCappedText } = await import("./extension/src/net-capture-budget.ts")
+  const stream = new ReadableStream({ start(c) { c.enqueue(bytes("partial")) } })
+  const schedule = globalThis.setTimeout
+  const stop = globalThis.clearTimeout
+  try {
+    globalThis.setTimeout = () => { throw Error("page clock is paused") }
+    globalThis.clearTimeout = () => { throw Error("page clock is paused") }
+    const result = await Promise.race([readCappedText(stream, MiB, 30), Bun.sleep(1000)])
+    assert.deepEqual(result, {body:"partial", truncated:true})
+  } finally {
+    globalThis.setTimeout = schedule
+    globalThis.clearTimeout = stop
+  }
+`))
+
 test("a stalled clone releases the frame allowance and leaves the page branch readable", () => inFrame(`
   const { readCappedText, canReadBody } = await import("./extension/src/net-capture-budget.ts")
   let controller
