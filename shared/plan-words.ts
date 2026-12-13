@@ -69,7 +69,7 @@ export function quoteArg(value: string): string {
     else if (ch === "\t") out += "\\t"
     else if (CONTROL.test(ch)) {
       const code = ch.charCodeAt(0)
-      // U+0085, U+2028 and U+2029 are line breaks to some readers but not to \xHH: keep them as the character.
+      // U+2028 and U+2029 are above \xFF, so they stay as the character; they are still line breaks to some readers, which is why they need $'...' at all.
       out += code <= 0xff ? `\\x${code.toString(16).padStart(2, "0")}` : ch
     } else out += ch
   }

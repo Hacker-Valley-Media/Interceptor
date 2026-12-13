@@ -3,7 +3,7 @@
 // (test/fixtures/slow-extension.ts) stands in for the browser and answers each action after a fixed delay.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { spawn } from "bun"
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { captureShell } from "./helpers/shell-capture"
@@ -28,6 +28,7 @@ const UNIX = process.platform !== "win32"
 let daemon: ReturnType<typeof spawn> | null = null
 let fakeExt: ReturnType<typeof spawn> | null = null
 const answered: string[] = []
+const payloads: Array<Record<string, unknown>> = []
 let ready = false
 
 const waitFor = async (pred: () => boolean, ms = 20_000): Promise<boolean> => {
@@ -50,6 +51,8 @@ const runIdOf = async (name: string): Promise<string> => {
   expect(await waitFor(() => { id = rows().find(r => r.macro === name)?.runId ?? ""; return !!id })).toBe(true)
   return id
 }
+/** Whether a process is still running a step whose command line holds this token. */
+const stepProcessAlive = (token: string): boolean => captureShell("ps", ["-ax", "-o", "command="], { timeout: 10_000 }).stdout.includes(token)
 const SLOW = Array.from({ length: 3 }, () => "interceptor tabs")
 
 beforeAll(async () => {
@@ -64,7 +67,7 @@ beforeAll(async () => {
       while ((i = buf.indexOf("\n")) >= 0) {
         const e = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1)
         if (e.ready) ready = true
-        else if (e.action) answered.push(e.action)
+        else if (e.action) { answered.push(e.action); payloads.push(e.payload) }
       }
     }
   })()
@@ -131,13 +134,20 @@ describe("interruption", () => {
   for (const [signal, code] of [["SIGTERM", 143], ["SIGINT", 130]] as const) {
     test(`${signal} during a step ends that step, starts no other, and reports stopped only after the process exits`, async () => {
       const name = `kill-${signal.toLowerCase()}`
-      writeMacro(name, SLOW)
+      // The token is in the step's command line, so the step's own process can be found while it is in flight.
+      const token = `button:Token-${signal}-${process.pid}`
+      writeMacro(name, Array.from({ length: 3 }, () => `interceptor click "${token}"`))
       const before = answered.length
       const proc = startRun(name)
       const runId = await runIdOf(name)
       expect(await waitFor(() => answered.length === before + 1)).toBe(true)
+      expect(stepProcessAlive(token)).toBe(true)
+      const signalledAt = Date.now()
       proc.kill(signal)
       expect(await proc.exited).toBe(code)
+      // The run process waited for the step's process to end rather than for the step's reply, which is STEP_MS away.
+      expect(Date.now() - signalledAt).toBeLessThan(STEP_MS - 500)
+      expect(stepProcessAlive(token)).toBe(false)
       // Once the run process is gone its row says stopped, not running or lost.
       expect(status(runId).state).toBe("stopped")
       await Bun.sleep(STEP_MS + 500)
@@ -187,4 +197,83 @@ describe("what a run refuses or reports", () => {
     expect(r.stderr).toContain("warning: line 6 (navigate https://a.example.test/one/post/1)")
     expect(r.stderr).not.toContain("line 4")
   }, 60_000)
+})
+
+describe("two runs at once", () => {
+  const second = (name: string, ...extra: string[]) => {
+    const before = answered.length
+    const r = cli("macro", "run", name, ...extra)
+    return { r, started: answered.length - before }
+  }
+
+  for (const extra of [[], ["--here"], ["--url", "https://a.example.test/other"]]) {
+    test(`a second run in the same group is refused before any step, naming the first (${extra.join(" ") || "no flag"})`, async () => {
+      const tag = extra.join("").replace(/[^a-z]/g, "") || "plain"
+      writeMacro(`first-${tag}`, ["interceptor tab new \"https://a.example.test/\"", ...SLOW])
+      writeMacro(`second-${tag}`, ["interceptor tab new \"https://a.example.test/\"", ...SLOW])
+      const proc = startRun(`first-${tag}`)
+      const runId = await runIdOf(`first-${tag}`)
+      const { r, started } = second(`second-${tag}`, ...extra)
+      expect(r.code).not.toBe(0)
+      expect(r.stderr + r.stdout).toContain(`macro run ${runId} ('first-${tag}') is already running in this tab group`)
+      expect(r.stderr + r.stdout).toContain("--group")
+      expect(started).toBe(0)
+      expect(rows().filter(x => x.macro === `second-${tag}`)).toEqual([])
+      cli("macro", "stop", runId)
+      await proc.exited
+    }, 60_000)
+  }
+
+  test("runs in two groups both finish, and a run in the same group is accepted once the first has ended", async () => {
+    writeMacro("lane-a", SLOW.slice(0, 1))
+    writeMacro("lane-b", SLOW.slice(0, 1))
+    const a = startRun("lane-a", "--group", "lane-a")
+    const b = startRun("lane-b", "--group", "lane-b")
+    expect(await a.exited).toBe(0)
+    expect(await b.exited).toBe(0)
+    expect(rows().filter(r => r.macro.startsWith("lane-")).map(r => r.state)).toEqual(["done", "done"])
+    const again = startRun("lane-a", "--group", "lane-a")
+    expect(await again.exited).toBe(0)
+  }, 60_000)
+})
+
+describe("values and edited macros through the real runner", () => {
+  // The recorder's text for five awkward values, typed back by `macro run`, must reach the page unchanged.
+  const VALUES = ["--append", "line one\nline two", 'say "hi" \\ back', "cost $5 `date`", "-x"]
+
+  test("a flag-like, multiline, quoted, backslash, dollar and backtick value is typed exactly as recorded", async () => {
+    const started = Date.now()
+    const rec = captureShell(process.execPath, ["run", "test/helpers/record-macro-session.ts", "sess-values", String(started), "stopped", "values"], { env: ENV, timeout: 30_000 })
+    expect(rec.status).toBe(0)
+    const save = cli("macro", "save", "values-flow", "sess-values")
+    expect(save.code).toBe(0)
+    expect(save.stdout).not.toContain("warning")
+    const before = payloads.length
+    const run = cli("macro", "run", "values-flow", "--here")
+    expect(run).toMatchObject({ code: 0 })
+    // The run is synchronous in this process, so the stand-in's report of each action is read afterwards.
+    await waitFor(() => payloads.slice(before).filter(p => p.type === "find_and_type").length === VALUES.length + 1, 5000)
+    const typed = payloads.slice(before).filter(p => p.type === "find_and_type").map(p => p.inputText)
+    // The recorded session also types "yarn" into its search box first.
+    expect(typed).toEqual(["yarn", ...VALUES])
+  }, 120_000)
+
+  test("a macro saved with a line it cannot replay is kept with a warning, refused at run, and runs once the line is edited", async () => {
+    const rec = captureShell(process.execPath, ["run", "test/helpers/record-macro-session.ts", "sess-pw", String(Date.now()), "stopped", "secret"], { env: ENV, timeout: 30_000 })
+    expect(rec.status).toBe(0)
+    const save = cli("macro", "save", "login-edit", "sess-pw")
+    expect(save.code).toBe(0)
+    expect(save.stdout).toContain("warning: line")
+    expect(save.stdout).toContain("needs input that was not recorded")
+    const file = join(MACROS, "login-edit.plan")
+    const refused = cli("macro", "run", "login-edit", "--here")
+    expect(refused.code).not.toBe(0)
+    expect(refused.stderr + refused.stdout).toContain("Nothing was run")
+    const text = readFileSync(file, "utf8").replace(/^# TODO: type into textbox:Password.*$/m, 'interceptor type "textbox:Password" "typed by a person"')
+    writeFileSync(file, text)
+    const before = payloads.length
+    const run = cli("macro", "run", "login-edit", "--here")
+    expect(run).toMatchObject({ code: 0 })
+    expect(await waitFor(() => payloads.slice(before).some(p => p.type === "find_and_type" && p.inputText === "typed by a person"))).toBe(true)
+  }, 120_000)
 })

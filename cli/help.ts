@@ -378,8 +378,8 @@ Actions:
   --selector with --trusted/--os refuses before input. Run interceptor query "<css>" for e-refs, then interceptor click <ref> --trusted.
   A click with no DOM change returns a warning. No trusted click follows automatically; --trusted sends one.
   interceptor click <index> --at X,Y        Click at coordinates on element
-  interceptor dblclick <index> --at X,Y     Double-click at coordinates
-  interceptor rightclick <index> --at X,Y   Right-click at coordinates
+  interceptor dblclick <index|role:name>    Double-click an element (--at X,Y for coordinates)
+  interceptor rightclick <index|role:name>  Right-click an element (--at X,Y for coordinates)
   interceptor type <index|ref> <text>        Type into element (clears first)
   interceptor type <index|ref> <text> --append  Type without clearing
   interceptor type "role:name" <text>        Type using semantic selector (e.g. "button:Submit")

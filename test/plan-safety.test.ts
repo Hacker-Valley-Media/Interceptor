@@ -61,6 +61,11 @@ describe("interceptor run on a recorded plan", () => {
     expect(r.out).toContain("line 5 needs input that was not recorded")
   })
 
+  test("text after -- is a value, even when it spells a scope flag or looks like a ref", () => {
+    expect(planProblems('interceptor type "textbox:Name" -- "--tab"\ninterceptor type "textbox:Name" -- "e3"', "macro")).toEqual([])
+    expect(planProblems('interceptor type "textbox:Name" --tab 5 -- "x"', "macro")).toHaveLength(1)
+  })
+
   test("a script someone wrote, with a bare ref and a --tab, still runs its steps", () => {
     const file = join(TEMP, "hand-written.txt")
     writeFileSync(file, "interceptor click e3 --tab 7\n")

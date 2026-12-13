@@ -71,8 +71,11 @@ export function parseActionsCommand(filtered: string[], positionalCount?: number
     }
 
     case "type": {
-      const append = filtered.includes("--append")
-      const useOs = hasTrustedFlag(filtered)
+      // Flags are read only from the span after the positionals, so typed text that happens to equal a
+      // flag name (`type field -- --append`) stays text.
+      const flagArgs = positionalCount !== undefined ? filtered.slice(positionalCount + 1) : filtered
+      const append = flagArgs.includes("--append")
+      const useOs = hasTrustedFlag(flagArgs)
       const target = parseElementTarget(filtered[1])
       // Normalized argv is [cmd, ...positionals, ...flags]; the typed text is
       // the positional span after the target. Sweeping everything after index 2
@@ -85,9 +88,9 @@ export function parseActionsCommand(filtered: string[], positionalCount?: number
       // issue #244: `--secret <name>` types a vault value by name. The daemon
       // resolves it after logging and checks the page host against the
       // secret's allowlist; the CLI process never holds the value.
-      const secretIdx = filtered.indexOf("--secret")
+      const secretIdx = flagArgs.indexOf("--secret")
       if (secretIdx !== -1) {
-        const secretName = filtered[secretIdx + 1]
+        const secretName = flagArgs[secretIdx + 1]
         if (!secretName || secretName.startsWith("--")) { console.error("error: --secret requires a secret name"); process.exit(1) }
         if (textArgs.join("").length) { console.error("error: --secret and literal text are mutually exclusive"); process.exit(1) }
         if (useOs) return { type: "os_type", ...target, secret: secretName }
@@ -101,15 +104,15 @@ export function parseActionsCommand(filtered: string[], positionalCount?: number
       // The daemon reads and decrypts the credential, verifies the requested
       // host matches the live page host, and delivers the value by the same
       // leak-proof legs as --secret; the CLI never holds it.
-      const browserLoginIdx = filtered.indexOf("--browser-login")
+      const browserLoginIdx = flagArgs.indexOf("--browser-login")
       if (browserLoginIdx !== -1) {
-        const host = filtered[browserLoginIdx + 1]
+        const host = flagArgs[browserLoginIdx + 1]
         if (!host || host.startsWith("--")) { console.error("error: --browser-login requires a host (e.g. --browser-login my.functionhealth.com)"); process.exit(1) }
         if (secretIdx !== -1) { console.error("error: --browser-login and --secret are mutually exclusive"); process.exit(1) }
         if (textArgs.join("").length) { console.error("error: --browser-login and literal text are mutually exclusive"); process.exit(1) }
-        const field = filtered.includes("--user") ? "user" : "pass"
-        const browserIdx = filtered.indexOf("--browser")
-        const browserKey = browserIdx !== -1 ? filtered[browserIdx + 1] : undefined
+        const field = flagArgs.includes("--user") ? "user" : "pass"
+        const browserIdx = flagArgs.indexOf("--browser")
+        const browserKey = browserIdx !== -1 ? flagArgs[browserIdx + 1] : undefined
         if (browserIdx !== -1 && (!browserKey || browserKey.startsWith("--"))) { console.error("error: --browser requires a value (chrome|brave|vivaldi|edge|chromium|arc)"); process.exit(1) }
         const browserLogin: { host: string; field: string; browser?: string } = browserKey ? { host, field, browser: browserKey } : { host, field }
         if (useOs) return { type: "os_type", ...target, browserLogin }

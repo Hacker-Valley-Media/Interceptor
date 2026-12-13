@@ -179,11 +179,15 @@ Caps: 64 KiB per entry, JSON / text / XML / JS content types only, conservative 
 [`buildPlan`](cli/commands/monitor.ts) walks the session events and emits a runnable `interceptor` script. Notable special cases:
 
 - `mon_attach` with `reason === "child_tab"` → `interceptor tab new "<url>"` + `interceptor wait-stable`
-- `mon_attach` with `reason === "focus_switch"` → `interceptor tab switch <tabId>` + `interceptor wait-stable`
+- `mon_attach` with `reason === "focus_switch"` → a comment, then the commands that follow carry `--tab <tabId>`
 - `mut` between two actions → inserts `interceptor wait-stable`
 - every role:name `click`, `dblclick`, `rclick`, `input` / `change` → a `role:name` step the page resolves itself (no `read` line); refs fall back to ids with no accessible name, which a saved macro refuses
 - `nav` with `typ === "hard" | "reload"` → `interceptor navigate "<url>"`
-- masked password `input` → `# TODO` line
+- masked password `input` → `# TODO` line; the characters typed into such a field are never recorded, and older recordings are cleaned when exported
+- a character key is written as `keys` only when no `input` / `change` follows it (a page shortcut); otherwise the field's input event carries the text
+- several edits of one field in a row → one `type` step with the last value; a value is written with `"..."`, or `$'...'` when it holds control characters, and after `--` when it starts with a dash
+- consecutive identical `wait-stable` lines → one
+- `interceptor run` on a recorded plan, and `macro save` / `macro run`, stop before the first step and name the line of a ref action, a `# TODO` input, or a step aimed at a recorded tab, group or context ([`shared/plan-safety.ts`](shared/plan-safety.ts))
 - correlated `fetch` / `xhr` with no persisted body → `# interceptor net log --filter ...` cue line
 
 The macOS monitor has its own planner, [`MonitorReplayPlanner`](interceptor-bridge/Sources/Domains/MonitorReplayPlanner.swift), behind `interceptor macos monitor export <sid> --plan`. Its plans never ask for focus. A recorded app change becomes `interceptor macos open "<app>"`, once per app (a no-op on a running app, a background launch otherwise), never `app activate` or `app launch`. The one case that can still change the frontmost app is a cold launch: an app may activate itself while it starts, whatever the launch asked for. Every `click`, `type`, `keys`, `scroll`, and `menu` line carries `--app "<app>"`, so the plan replays against each app in the background through the window-addressed delivery described under *macOS bridge*. Pinned by `MonitorReplayPlannerTests`.

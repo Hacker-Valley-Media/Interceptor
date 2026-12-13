@@ -2,9 +2,8 @@
  * daemon/macro-runs.ts — the registry of macro runs.
  *
  * A run executes in a `interceptor macro run` process (cli/commands/macro.ts);
- * the daemon only keeps its row, so the CLI and the extension popup see and
- * steer the same run. Control is cooperative: the run process reads the wanted
- * state between steps, so the step in flight always finishes.
+ * the daemon only keeps its row, so other terminals see and steer the same run.
+ * Control is cooperative: the run process reads the wanted state between steps.
  */
 
 export type MacroRunState = "running" | "paused" | "stopping" | "done" | "failed" | "stopped" | "lost"
@@ -18,6 +17,8 @@ export type MacroRun = {
   state: MacroRunState
   startedAt: number
   updatedAt: number
+  /** Where the run's steps act: its tab group, or `tab:<id>` when pinned to a tab; empty is the default group. */
+  group?: string
   /** Line of the macro's file the run stopped at, when a step failed. */
   failedLine?: number
   error?: string
@@ -35,11 +36,19 @@ export class MacroRuns {
   private runs = new Map<string, MacroRun>()
   constructor(private now: () => number = Date.now, private newId: () => string = () => crypto.randomUUID().slice(0, 8)) {}
 
-  register(input: { macro: string; total: number }): MacroRun {
+  /**
+   * Two runs in one group share its auto-target tab: after one run's opening `tab new`, the other's later
+   * steps would act in that tab. So a second active run in a group is refused until the first ends.
+   */
+  register(input: { macro: string; total: number; group?: string }): MacroRun {
+    const busy = input.group === undefined ? undefined : [...this.runs.values()].find(r => r.group === input.group && isActiveRunState(r.state) && !this.silent(r))
+    if (busy) {
+      throw new Error(`macro run ${busy.runId} ('${busy.macro}') is already running in this tab group, and two runs would share one target tab. Wait for it, stop it (interceptor macro stop ${busy.runId}), or give this run its own --group <label>.`)
+    }
     const runId = this.newId()
     if (this.runs.has(runId)) throw new Error(`run ${runId} is already registered`)
     const t = this.now()
-    const run: MacroRun = { runId, macro: input.macro, step: 0, total: input.total, state: "running", startedAt: t, updatedAt: t }
+    const run: MacroRun = { runId, macro: input.macro, step: 0, total: input.total, state: "running", startedAt: t, updatedAt: t, ...(input.group === undefined ? {} : { group: input.group }) }
     this.runs.set(runId, run)
     this.trim()
     return { ...run }

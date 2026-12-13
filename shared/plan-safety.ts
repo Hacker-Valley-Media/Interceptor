@@ -40,6 +40,8 @@ function stepShape(argv: string[]): { command?: string; args: string[]; scoped: 
   let command: string | undefined
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i], name = a.split("=", 1)[0]
+    // `--` ends the flags: what follows is text, even when it spells a flag.
+    if (a === "--" && command !== undefined) { args.push(...argv.slice(i + 1)); break }
     if (SCOPE_VALUE_FLAGS.has(name)) { scoped.push(name); if (!a.includes("=")) i++; continue }
     if (SCOPE_BOOL_FLAGS.has(a)) { scoped.push(a); continue }
     if (command === undefined) command = a

@@ -4,14 +4,16 @@
  * A macro is a recorded flow kept by name: the replay plan `monitor export
  * <sid> --plan` writes, saved under ~/.interceptor/macros (shared/macros.ts).
  * `macro run` plays it through the same step engine as `interceptor run`
- * (cli/commands/run.ts) and registers the run with the daemon, so the CLI and
- * the extension popup pause, resume and stop the same run. Control is read
- * between steps: the step in flight always finishes.
+ * (cli/commands/run.ts) and registers the run with the daemon, so another
+ * terminal can pause, resume and stop it. Control is read between steps; a
+ * stop or signal also ends the step in flight.
  */
 import { FLAG_INVENTORY } from "../normalize"
 import {
   assertMacroName, countSteps, deleteMacro, formatMacro, listMacros, macrosDir, readMacro, recordedPageLoads, recordedPageWarning, macroPlanError, renameMacro, writeMacro,
 } from "../../shared/macros"
+import { planProblems } from "../../shared/plan-safety"
+import { parseTabFlag, resolveGroupScope } from "../parse"
 import { sendCommand } from "../transport"
 import { buildPlan, listSessions } from "./monitor"
 import { commandWord, executeSteps, globalFlags, parseScript, type Step } from "./run"
@@ -43,18 +45,18 @@ function parseArgs(filtered: string[]): { sub: string; positional: string[]; url
 }
 
 /**
- * Why a plan cannot be kept as a macro: a step the replay could not honour, or text the runner would not read back as the
- * steps that were recorded. Checked at save, so an unusable recording is refused when it is made, not on its first run.
+ * Why a plan cannot be kept as a macro at all: no steps, or text the runner would not read back as the steps that were
+ * recorded. Checked at save, so an unusable recording is refused when it is made, not on its first run. Steps that
+ * parse but cannot replay as written (a recorded ref, a masked field, a recorded tab) are kept with a warning per line,
+ * so the file can be edited; `macro run` refuses them until then.
  */
-export function macroSaveError(name: string, plan: string): string | undefined {
+export function macroSaveError(plan: string): string | undefined {
   if (countSteps(plan) === 0 || plan.startsWith("# (no events")) return "has no replayable steps"
-  const err = macroPlanError(name, plan)
-  if (err) return err.replace(/^macro '[^']*' cannot run: /, "")
   try { parseScript(plan) } catch (e) { return `cannot be read back as steps: ${(e as Error).message}` }
   return undefined
 }
 
-function saveMacro(name: string, sidArg: string | undefined, force: boolean): string {
+function saveMacro(name: string, sidArg: string | undefined, force: boolean): { message: string; warnings: string[] } {
   assertMacroName(name)
   const sessions = listSessions()
   if (!sidArg) {
@@ -67,10 +69,14 @@ function saveMacro(name: string, sidArg: string | undefined, force: boolean): st
   if (!session) throw new Error(`no monitor session '${sidArg}' (see: interceptor monitor list)`)
   if (session.status !== "stopped") throw new Error(`session ${session.sid} is still recording (stop it first: interceptor monitor stop)`)
   const plan = buildPlan(session.sid)
-  const problem = macroSaveError(name, plan)
+  const problem = macroSaveError(plan)
   if (problem) throw new Error(`session ${session.sid} ${problem}. Nothing was saved.`)
-  writeMacro(name, formatMacro({ name, startUrl: session.url, session: session.sid }, plan), { force })
-  return `saved macro '${name}' from session ${session.sid} (${countSteps(plan)} steps) in ${macrosDir()}`
+  const path = writeMacro(name, formatMacro({ name, startUrl: session.url, session: session.sid }, plan), { force })
+  const warnings = planProblems(plan, "macro").map(p => p.message)
+  const saved = `saved macro '${name}' from session ${session.sid} (${countSteps(plan)} steps) in ${macrosDir()}`
+  if (!warnings.length) return { message: saved, warnings }
+  const lines = warnings.map(w => `warning: ${w}`)
+  return { message: [saved, ...lines, `macro run refuses '${name}' until these lines are edited in ${path}`].join("\n"), warnings }
 }
 
 function pad(s: string, w: number): string { return s.length >= w ? s : s + " ".repeat(w - s.length) }
@@ -161,7 +167,10 @@ async function runMacro(filtered: string[], rawArgs: string[], jsonMode: boolean
   const keepGoing = p.flags.has("--keep-going")
   const prefix = globalFlags(rawArgs)
 
-  const run = await must("register", { macro: name, total: steps.length }) as Row
+  // The run's steps act in the pinned tab, or else the group's target tab, so that is what two runs must not share.
+  const tab = parseTabFlag(rawArgs)
+  const group = tab !== undefined ? `tab:${tab}` : resolveGroupScope(rawArgs).label ?? ""
+  const run = await must("register", { macro: name, total: steps.length, group }) as Row
   const runId = run.runId
   if (!jsonMode) console.error(`macro run ${runId}: '${name}', ${steps.length} steps`)
 
@@ -239,8 +248,8 @@ export async function runMacroCommand(filtered: string[], rawArgs: string[], opt
   const name = p.positional[0]
   switch (p.sub) {
     case "save": {
-      const message = saveMacro(name, p.positional[1], p.flags.has("--force"))
-      out({ name }, message)
+      const { message, warnings } = saveMacro(name, p.positional[1], p.flags.has("--force"))
+      out(warnings.length ? { name, warnings } : { name }, message)
       return 0
     }
     case "list": {

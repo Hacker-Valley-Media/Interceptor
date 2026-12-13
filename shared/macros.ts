@@ -3,8 +3,7 @@
  *
  * A macro is the replay plan `monitor export <sid> --plan` writes, behind a few
  * header comments, in `~/.interceptor/macros/<name>.plan` (INTERCEPTOR_MACROS_DIR
- * overrides the folder). Plain files, no pure-function state: the CLI and the
- * daemon (for the extension) both read and write through here.
+ * overrides the folder). Plain files: the CLI reads and writes them through here.
  */
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -87,12 +86,6 @@ function planSteps(text: string): Array<{ line: number; words: string[] }> {
 }
 
 const opensTab = (words: string[]): boolean => words[0] === "tab" && words[1] === "new"
-
-/** Steps a run plays: with `here` the opening `tab new` is dropped, as `macro run --here` does. */
-export function countRunSteps(text: string, here: boolean): number {
-  const steps = planSteps(text)
-  return here && steps[0] && opensTab(steps[0].words) ? steps.length - 1 : steps.length
-}
 
 /**
  * Lines after the opening `tab new` that load a page (`navigate`, `tab new`). A
@@ -180,7 +173,12 @@ export function renameMacro(from: string, to: string, dir = macrosDir()): void {
   if (!existsSync(src)) throw new Error(`no macro named '${from}' (see: interceptor macro list)`)
   if (existsSync(dst)) throw new Error(`macro '${to}' already exists`)
   const text = readFileSync(src, "utf8").replace(/^# Macro: .*$/m, `# Macro: ${to}`)
-  try { writeFileAtomic(dst, text, true, to) } catch { throw new Error(`macro '${to}' already exists`) }
+  try {
+    writeFileAtomic(dst, text, true, to)
+  } catch (err) {
+    if (err instanceof Error && err.message.includes("already exists")) throw new Error(`macro '${to}' already exists`)
+    throw err
+  }
   rmSync(src)
 }
 

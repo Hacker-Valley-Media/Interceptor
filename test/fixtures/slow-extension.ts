@@ -1,6 +1,6 @@
 // Stand-in for the browser extension in test/macro-daemon.test.ts. It registers with the daemon and answers
 // every forwarded action with success after FAKE_EXT_DELAY_MS, so a macro step stays in flight for a known
-// time. Writes {"ready":true} when registered and {"action": <type>} for each action it answers.
+// time. Writes {"ready":true} when registered and {"action": <type>, "payload": <the whole action>} for each action it answers.
 const port = process.env.FAKE_EXT_WS_PORT
 if (!port) throw new Error("FAKE_EXT_WS_PORT is required")
 const delay = Number(process.env.FAKE_EXT_DELAY_MS ?? 1500)
@@ -17,7 +17,7 @@ const connect = (): void => {
     const m = JSON.parse(String(event.data))
     if (m.type === "context_registered") { registered = true; out({ ready: true }); return }
     if (m.id && m.action) {
-      out({ action: m.action.type })
+      out({ action: m.action.type, payload: m.action })
       setTimeout(() => ws.send(JSON.stringify({ id: m.id, result: { success: true, data: [] } })), delay)
     }
   }

@@ -111,4 +111,14 @@ describe("MacroRuns", () => {
     expect(runs.get(r.runId)).toMatchObject({ state: "stopped", step: 2 })
     expect(runs.get(r.runId)?.error).toBeUndefined()
   })
+
+  test("a second active run in one group is refused naming the first; another group, and the same group once it ended, are fine", () => {
+    const { runs } = registry()
+    const a = runs.register({ macro: "first", total: 2, group: "lane-1" })
+    expect(() => runs.register({ macro: "second", total: 2, group: "lane-1" })).toThrow(`macro run ${a.runId} ('first') is already running in this tab group`)
+    expect(runs.list().map(r => r.macro)).toEqual(["first"])
+    expect(runs.register({ macro: "other", total: 1, group: "lane-2" }).macro).toBe("other")
+    runs.finish(a.runId, "done")
+    expect(runs.register({ macro: "third", total: 1, group: "lane-1" }).macro).toBe("third")
+  })
 })

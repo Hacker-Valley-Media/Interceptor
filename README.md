@@ -315,7 +315,7 @@ interceptor macro list
 interceptor macro run sort-newest --url https://example.com/groups/other
 ```
 
-`macro run` plays the saved plan through `interceptor run`, stops at the first failed step and names its line. `macro pause`, `resume` and `stop` act between steps. Agents should check `interceptor macro list` before rediscovering a flow.
+`macro run` plays the saved plan through `interceptor run`, stops at the first failed step and names its line. `macro pause`, `resume` and `stop` act between steps, and a stop or Ctrl-C also ends the step in flight. A second run in a tab group that already has an active run is refused; give it its own `--group <label>`. Agents should check `interceptor macro list` before rediscovering a flow.
 
 Native Mac recording uses `interceptor macos monitor` and the same `export <session-id> --plan` pattern. Review a generated plan, supply any missing inputs, and check the result when replaying it.
 

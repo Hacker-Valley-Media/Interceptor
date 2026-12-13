@@ -80,11 +80,50 @@ describe("what a replay refuses to guess", () => {
     expect(planProblems(plan, "recorded").map(p => p.kind)).toEqual(["manual"])
   })
 
-  test("a typed value that starts with -- is not written as a runnable step", () => {
-    fixture([start, { event: "input", r: "textbox", n: "Flags", v: "--force" }, stop])
+  test("a value that starts with a dash is typed after --, which the runner reads as text even when it spells a flag", () => {
+    fixture([start, { event: "input", r: "textbox", n: "Flags", v: "--append" }, stop])
     const plan = buildPlan("pe")
-    expect(steps(plan).some(s => s.startsWith("interceptor type"))).toBe(false)
-    expect(planProblems(plan, "macro")[0]).toMatchObject({ kind: "manual" })
+    expect(steps(plan)).toContain('interceptor type "textbox:Flags" -- "--append"')
+    expect(planProblems(plan, "macro")).toEqual([])
+    const [word, , , dashes, value] = splitLine('interceptor type "textbox:Flags" -- "--append"')
+    expect([word, dashes, value]).toEqual(["interceptor", "--", "--append"])
+  })
+
+  test("a recorded focus switch before a dash-led value puts --tab ahead of the --", () => {
+    fixture([start, { event: "mon_attach", reason: "focus_switch", tid: 77 }, { event: "input", r: "textbox", n: "Flags", v: "--x" }, stop])
+    expect(steps(buildPlan("pe"))).toContain('interceptor type "textbox:Flags" --tab 77 -- "--x"')
+  })
+
+  test("a page shortcut with no input after it is a keys step, while the same keys typed into a field are not", () => {
+    fixture([start,
+      { event: "key", r: "body", kc: "j" },
+      { event: "key", r: "textbox", n: "Name", kc: "a" }, { event: "input", r: "textbox", n: "Name", v: "a" },
+      { event: "key", r: "body", kc: "/" },
+      stop])
+    expect(steps(buildPlan("pe")).filter(l => l.includes("keys") || l.includes("type"))).toEqual(['interceptor keys "j"', 'interceptor type "textbox:Name" "a"', 'interceptor keys "/"'])
+  })
+
+  test("a bare + key is a typed character: a password's + is never written, an ordinary + in a field is typed from its input", () => {
+    fixture([start,
+      { event: "key", r: "textbox", n: "Password", kc: "+" }, { event: "input", r: "textbox", n: "Password", v: "***1***" },
+      { event: "key", r: "textbox", n: "Sum", kc: "+" }, { event: "input", r: "textbox", n: "Sum", v: "+" },
+      { event: "key", r: "body", kc: "Control++" },
+      stop])
+    const plan = buildPlan("pe")
+    expect(steps(plan)).not.toContain('interceptor keys "+"')
+    expect(steps(plan)).toContain('interceptor type "textbox:Sum" "+"')
+    expect(steps(plan)).toContain('interceptor keys "Control++"')
+    expect(readMonEvents("pe").filter(e => e.event === "key" && e.n === "Password").every(e => e.kc === undefined)).toBe(true)
+  })
+
+  test("two unnamed fields of one role edited in a row both stay in the plan, each with its ref", () => {
+    fixture([start,
+      { event: "input", r: "textbox", ref: "e4", v: "first" },
+      { event: "input", r: "textbox", ref: "e5", v: "second" },
+      stop])
+    const plan = buildPlan("pe")
+    expect(steps(plan).filter(l => l.startsWith("interceptor type"))).toEqual(['interceptor type "e4" "first"', 'interceptor type "e5" "second"'])
+    expect(planProblems(plan, "recorded").map(p => p.kind)).toEqual(["ref", "ref"])
   })
 
   test("a recorded focus switch leaves --tab steps that a macro refuses, naming the line", () => {

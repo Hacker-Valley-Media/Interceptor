@@ -102,13 +102,17 @@ describe("save, list, show, rename, rm", () => {
     expect(r.stderr).toContain("still recording")
   })
 
-  test("a recording a replay could not honour is refused at save, naming the line, and nothing is written", () => {
+  test("a recording with a masked field is saved with one warning per problem line, and the saved file can be edited into a runnable macro", () => {
     recordSession("sess-secret", 1_700_000_360_000, "stopped", "secret")
     const r = cli("macro", "save", "login-flow", "sess-secret")
-    expect(r.code).toBe(1)
-    expect(r.stderr).toContain("needs input that was not recorded")
-    expect(r.stderr).toMatch(/line \d+/)
-    expect(existsSync(join(MACROS, "login-flow.plan"))).toBe(false)
+    expect(r.code).toBe(0)
+    expect(r.stdout).toMatch(/warning: line \d+ needs input that was not recorded/)
+    expect(r.stdout).toContain("macro run refuses 'login-flow'")
+    const text = readFileSync(join(MACROS, "login-flow.plan"), "utf8")
+    expect(macroPlanError("login-flow", text)).toContain("needs input that was not recorded")
+    const edited = text.replace(/^# TODO: type into textbox:Password.*$/m, 'interceptor type "textbox:Password" --secret login-password')
+    expect(macroPlanError("login-flow", edited)).toBeUndefined()
+    expect(cli("macro", "save", "login-json", "sess-secret", "--json").stdout).toContain('"warnings"')
   })
 
   test("saved files are owner-only, written whole, and an overwrite leaves no temporary file behind", () => {
@@ -196,10 +200,11 @@ describe("--url and --here on a plan built from a recorded session", () => {
     expect(macroPlanError("dbl", 'interceptor dblclick "e12"')).toContain("line 1 (dblclick e12)")
   })
 
-  test("macroSaveError names why a plan is not worth keeping", () => {
-    expect(macroSaveError("x", "# (no events for session s)")).toContain("no replayable steps")
-    expect(macroSaveError("x", 'interceptor type "textbox:A" "unterminated')).toContain("cannot be read back")
-    expect(macroSaveError("x", 'interceptor tab new "https://a.test/"\ninterceptor click "button:Go"')).toBeUndefined()
+  test("macroSaveError names why a plan is not worth keeping, and passes a plan with steps it cannot replay", () => {
+    expect(macroSaveError("# (no events for session s)")).toContain("no replayable steps")
+    expect(macroSaveError('interceptor type "textbox:A" "unterminated')).toContain("cannot be read back")
+    expect(macroSaveError('interceptor tab new "https://a.test/"\ninterceptor click "button:Go"')).toBeUndefined()
+    expect(macroSaveError('interceptor tab new "https://a.test/"\ninterceptor click "e3"')).toBeUndefined()
   })
 
   test("--url refuses non-http URLs and a macro with no opening tab", () => {

@@ -530,10 +530,11 @@ export { escapeArg }
 /** A character key with no Control, Alt or Meta held: its text reaches the field as an input event, so the plan types it from there. */
 function isTypedCharacter(kc: string | undefined): boolean {
   if (!kc) return false
-  const parts = kc.split("+")
-  const key = parts[parts.length - 1] === "" && kc.endsWith("++") ? "+" : parts[parts.length - 1]
+  // The key itself may be "+", which the joined form writes as a trailing "+" (or "Control++").
+  const key = kc === "+" ? "+" : kc.endsWith("++") ? "+" : kc.split("+").pop() as string
+  const modifiers = kc === "+" ? [] : kc.endsWith("++") ? kc.slice(0, -2).split("+") : kc.split("+").slice(0, -1)
   if ([...key].length !== 1) return false
-  return !parts.slice(0, -1).some(m => m === "Control" || m === "Alt" || m === "Meta")
+  return !modifiers.some(m => m === "Control" || m === "Alt" || m === "Meta")
 }
 
 export function buildPlan(sid: string, includeSynthetic = false, includeBodies = false): string {
@@ -559,10 +560,15 @@ export function buildPlan(sid: string, includeSynthetic = false, includeBodies =
   // Commands emitted after a recorded focus switch target that tab with --tab
   // until a child-tab handoff (`tab new` makes the new tab the auto-target).
   let replayTab: { tid: number; from: number } | undefined
+  // Where the `--` sits in a type line: a flag added after it would be typed as text, so it goes before.
+  const flagEnd = new Map<number, number>()
   const closeReplayTab = (): void => {
     if (!replayTab) return
     for (let j = replayTab.from; j < lines.length; j++) {
-      if (lines[j].startsWith("interceptor ") && !lines[j].startsWith("interceptor tab new")) lines[j] += ` --tab ${replayTab.tid}`
+      if (lines[j].startsWith("interceptor ") && !lines[j].startsWith("interceptor tab new")) {
+        const at = flagEnd.get(j)
+        lines[j] = at === undefined ? lines[j] + ` --tab ${replayTab.tid}` : `${lines[j].slice(0, at)} --tab ${replayTab.tid}${lines[j].slice(at)}`
+      }
     }
     replayTab = undefined
   }
@@ -585,7 +591,8 @@ export function buildPlan(sid: string, includeSynthetic = false, includeBodies =
     return evList.length
   }
 
-  const editTarget = (ev: MonEvent): string => ev.ref && !(ev.r || ev.tg) ? `ref:${ev.ref}` : `${ev.r || ev.tg || ""}:${ev.n || ""}`
+  // An unnamed field is told apart by its ref, so two unnamed fields of one role edited in a row both stay in the plan.
+  const editTarget = (ev: MonEvent): string => !ev.n && ev.ref ? `ref:${ev.ref}` : `${ev.r || ev.tg || ""}:${ev.n || ""}`
   /** True when the next thing the person did, apart from typing characters and page noise, is another edit of the same field. */
   function supersededByLaterEdit(fromIdx: number): boolean {
     const here = evList[fromIdx].ev
@@ -595,6 +602,19 @@ export function buildPlan(sid: string, includeSynthetic = false, includeBodies =
       if (k === "mut" || k === "scroll" || k === "focus" || k === "blur" || k === "fetch" || k === "xhr" || k === "mon_detach") continue
       if (k === "key" && (!e.kc || isTypedCharacter(e.kc))) continue
       if (e.tr === false && !emitSynthetic) continue
+      return (k === "input" || k === "change") && editTarget(e) === editTarget(here)
+    }
+    return false
+  }
+
+  /** True when the next thing recorded after this key, apart from more typed characters and page noise, is an input or change of the same field. */
+  function followedByInput(fromIdx: number): boolean {
+    const here = evList[fromIdx].ev
+    for (let j = fromIdx + 1; j < evList.length; j++) {
+      const e = evList[j].ev
+      const k = e.event
+      if (k === "mut" || k === "scroll" || k === "focus" || k === "blur" || k === "fetch" || k === "xhr" || k === "mon_detach") continue
+      if (k === "key" && (!e.kc || isTypedCharacter(e.kc))) continue
       return (k === "input" || k === "change") && editTarget(e) === editTarget(here)
     }
     return false
@@ -638,23 +658,25 @@ export function buildPlan(sid: string, includeSynthetic = false, includeBodies =
           break
         }
         const value = (ev.v as string) || ""
-        // A value that begins with `--` would be read as a flag of the type command, not as text.
-        if (value.startsWith("--")) {
-          lines.push(`# TODO: type into ${role}:${name} — the recorded text starts with "--", which the command line would read as a flag`)
-          break
+        // `--` ends the flags, so a value that starts with a dash is typed as text.
+        const pushType = (target: string): void => {
+          const head = `interceptor type ${quoteArg(target)}`
+          if (value.startsWith("-")) flagEnd.set(lines.length, head.length)
+          lines.push(value.startsWith("-") ? `${head} -- ${quoteArg(value)}` : `${head} ${quoteArg(value)}`)
         }
         if (role && name) {
-          lines.push(`interceptor type ${quoteArg(`${role}:${name}`)} ${quoteArg(value)}`)
+          pushType(`${role}:${name}`)
         } else if (ev.ref) {
           lines.push(`# ref ${ev.ref} (no accessible name)`)
-          lines.push(`interceptor type ${quoteArg(ev.ref)} ${quoteArg(value)}`)
+          pushType(ev.ref)
         }
         break
       }
       case "key":
-        // A typed character is not a step of its own: the field's input event carries the text, and a field
-        // that masks its value (a password) must not have its keystrokes written out.
-        if (ev.kc && !isTypedCharacter(ev.kc)) lines.push(`interceptor keys ${quoteArg(ev.kc)}`)
+        // A typed character is not a step of its own when a field's input event follows: that event carries the
+        // text, and a field that masks its value (a password) must not have its keystrokes written out. A character
+        // pressed with no input after it is a page shortcut (j, /, ?), which only a keys step replays.
+        if (ev.kc && (!isTypedCharacter(ev.kc) || !followedByInput(i))) lines.push(`interceptor keys ${quoteArg(ev.kc)}`)
         break
       case "submit":
         lines.push(`# form submit on ${ev.ref || "?"} (usually triggered by Enter or click — covered above)`)
