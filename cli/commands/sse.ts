@@ -44,6 +44,7 @@ log       Show completed SSE streams from the buffer (up to 50 most recent).
 streams   List currently active SSE streams with URL, chunk count, byte count.
 tail      Waits up to --timeout ms (default 60000) for a stream to start, then
           prints that stream as it arrives, polled every 200ms, including its
-          final chunk. Exits 0 when the stream ends, 1 if none started.
+          final chunk. Each stream keeps its latest 2 MiB. Exits 1 if none
+          started or capture missed data, with a warning for incomplete output.
           Use --filter to match a URL pattern (e.g. --filter f/conversation).
 `

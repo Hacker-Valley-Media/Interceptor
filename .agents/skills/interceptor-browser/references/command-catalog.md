@@ -129,7 +129,7 @@ SSE:
 
 ```bash
 interceptor sse streams | log
-interceptor sse tail [--filter <p>] [--timeout 60000]   # waits for a stream, prints it to its last chunk, exits 1 if none starts
+interceptor sse tail [--filter <p>] [--timeout 60000]   # polls a 2 MiB rolling window, exits 1 on missed data or no stream
 ```
 
 Page communication (WebSocket / Beacon / BroadcastChannel, no CDP):

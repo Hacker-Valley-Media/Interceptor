@@ -616,6 +616,7 @@ async function main() {
     let offset = 0
     let stream: number | undefined
     let waitingNoted = false
+    let missed = false
 
     while (Date.now() - startTime < timeout) {
       try {
@@ -625,14 +626,16 @@ async function main() {
           : await sendCommand(chunkAction, globalTabId, globalContextId)
         const result = unwrapResult(resp)
         if (result?.success && result.data) {
-          const d = result.data as { active: boolean; text?: string; offset?: number; stream?: number }
+          const d = result.data as { active: boolean; text?: string; offset?: number; stream?: number; truncated?: boolean }
           if (stream === undefined && typeof d.stream === "number") stream = d.stream
-          if (d.text) {
-            process.stdout.write(d.text)
-            offset = d.offset || offset
+          if (d.truncated && !missed) {
+            console.error("warning: SSE capture incomplete (history lost or stream interrupted)")
+            missed = true
           }
+          if (d.text) process.stdout.write(d.text)
+          offset = d.offset ?? offset
           // The tailed stream ended; its final chunk was printed above.
-          if (!d.active && stream !== undefined) process.exit(0)
+          if (!d.active && stream !== undefined) process.exit(missed ? 1 : 0)
           if (stream === undefined && !waitingNoted) {
             waitingNoted = true
             console.error(`waiting for an SSE stream${filter ? ` matching '${filter}'` : ""} (up to ${Math.round(timeout / 1000)}s)…`)
@@ -645,7 +648,7 @@ async function main() {
       console.error(`error: no SSE stream${filter ? ` matching '${filter}'` : ""} started within ${Math.round(timeout / 1000)}s`)
       process.exit(1)
     }
-    process.exit(0)
+    process.exit(missed ? 1 : 0)
   }
 
   let pendingMonitorTaskId: string | undefined

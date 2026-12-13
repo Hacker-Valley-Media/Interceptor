@@ -1,0 +1,215 @@
+import { expect, test } from "bun:test"
+import { BoundedLog, capText, isBinaryContentType, readCappedText, stringBytes } from "../extension/src/net-capture-budget"
+
+test("MIME decisions use the type alone and keep textual subtypes", () => {
+  for (const type of ["image/svg+xml", "application/grpc-web-text", "application/x-ndjson", 'text/plain; name="application/pdf"', "application/grpc+json", "application/zipper"]) {
+    expect(isBinaryContentType(type)).toBe(false)
+  }
+  for (const type of [" IMAGE/AVIF; name=foo.json", "application/mp4", "model/gltf-binary", "application/grpc+proto", "application/vnd.yt-ump; x=1"]) {
+    expect(isBinaryContentType(type)).toBe(true)
+  }
+})
+
+test("caps stop before a split Unicode character in both text and streams", async () => {
+  const bytes = new TextEncoder().encode("ab😀z")
+  for (const limit of [2, 3, 4, 5, 6]) {
+    const expected = { body: limit < 6 ? "ab" : "ab😀", truncated: true }
+    expect(capText("ab😀z", limit)).toEqual(expected)
+    const stream = new ReadableStream({ start(c) { c.enqueue(bytes.slice(0, 4)); c.enqueue(bytes.slice(4)); c.close() } })
+    expect(await readCappedText(stream, limit)).toEqual(expected)
+  }
+  expect(capText("ab😀z", 7)).toEqual({ body: "ab😀z", truncated: false })
+})
+
+test("a single oversize row cannot exceed the byte budget or wipe valid history", () => {
+  const log = new BoundedLog<string>(2, 10, stringBytes)
+  for (const item of ["a", "b", "c", "123456"]) log.push(item)
+  expect(log.snapshot()).toEqual(["b", "c"])
+  expect(log.byteSize).toBe(4)
+})
+
+// Run the actual event listeners together, isolated from the test runner's globals.
+async function inFrame(body: string) {
+  const child = Bun.spawn([process.execPath, "-e", `
+    import assert from "node:assert/strict"
+    import { GlobalRegistrator } from "@happy-dom/global-registrator"
+    GlobalRegistrator.register({ url: "https://page.test/" })
+    let handler, respond
+    globalThis.chrome = { runtime: { id: "test", onMessage: { addListener(fn) { handler = fn } } } }
+    window.fetch = async req => respond(req)
+    const { CH } = await import("./extension/src/page-channel.ts")
+    await import("./extension/src/content/net-buffer.ts")
+    await import("./extension/src/inject-net.ts")
+    function ask(type, msg = {}) {
+      let result
+      handler({ type, ...msg }, { id:"test" }, r => result = r)
+      assert.equal(result?.success, true)
+      return result.data
+    }
+    const emit = (type, detail) => document.dispatchEvent(new CustomEvent(type, { detail }))
+    const net = (filter) => ask("get_net_log", {filter})
+    const tail = (msg) => ask("get_sse_chunk", msg)
+    const bytes = text => new TextEncoder().encode(text)
+    const endpoint = "https://page.test/events"
+    const MiB = 1024 * 1024
+    const logged = () => new Promise(resolve => document.addEventListener(CH.net, resolve, {once:true}))
+    ${body}
+  `], { cwd: new URL("..", import.meta.url).pathname, stdout: "ignore", stderr: "pipe", timeout: 12000 })
+  const error = await new Response(child.stderr).text()
+  expect(await child.exited, error).toBe(0)
+}
+
+test("media skips cloning even on an SSE request, text and status survive, and filtering precedes budgeting", () => inFrame(`
+  let clones = 0
+  respond = () => {
+    const res = new Response(new Uint8Array([0xff, 42]), { status: 206, headers: { "content-type": "application/vnd.yt-ump", "x-test": "ok" } })
+    res.clone = () => { clones++; throw Error("media was cloned") }
+    return res
+  }
+  for (let i = 0; i < 505; i++) {
+    const response = await window.fetch(endpoint + "/" + i, {headers: {accept:"text/event-stream"}})
+    assert.equal(new Uint8Array(await response.arrayBuffer())[1], 42)
+  }
+  assert.equal(clones, 0)
+  const rows = net()
+  assert.equal(rows.length, 500)
+  assert.ok(rows.every(e => e.body === "" && e.truncated && e.status === 206 && e.responseHeaders["x-test"] === "ok"))
+  assert.equal(ask("get_sse_log").length, 0)
+  assert.equal(ask("get_captured_headers").length, 200)
+  const body = "x".repeat(7_399_996) + "DONE"
+  respond = () => new Response(body, { headers: { "content-type": "text/x-component" } })
+  const ready = logged()
+  assert.equal(await (await window.fetch(endpoint + "/rsc")).text(), body)
+  await ready
+  emit(CH.net, { url: "/newer", body: "z".repeat(2*MiB), timestamp: Date.now() })
+  assert.equal(net("/rsc")[0].body, body)
+  assert.equal(net("/rsc")[0].truncated, false)
+  assert.equal(net().find(e => e.url.endsWith("/rsc")).truncated, true)
+  ask("clear_net_log")
+  assert.equal(net().length, 0)
+  assert.equal(ask("get_captured_headers").length, 0)
+`), 15000)
+
+test("the newest large exact match survives intervening small traffic and the next large body replaces it", () => inFrame(`
+  const huge = "x".repeat(20*MiB) + "tail"
+  emit(CH.net, { url: "/huge", body: huge, status: 200 })
+  emit(CH.net, { url: "/tiny", body: "done", status: 200 })
+  assert.ok(net("/huge")[0].body.endsWith("tail"))
+  emit(CH.net, { url: "/replacement", body: huge, status: 200 })
+  assert.equal(net("/huge")[0].truncated, true)
+  assert.equal(net("/replacement")[0].body.length, huge.length)
+  assert.equal(net("/tiny")[0].body, "done")
+`), 15000)
+
+test("fetch preserves SVG and the page keeps all bytes after its clone is capped", () => inFrame(`
+  for (const [type, text] of [["image/svg+xml", "<svg/>"], ["application/unknown", "x".repeat(2*MiB)]]) {
+    respond = () => new Response(text, { headers: { "content-type": type } })
+    const ready = logged()
+    const response = await window.fetch(endpoint)
+    assert.equal(response.bodyUsed, false)
+    assert.equal(await response.text(), text)
+    await ready
+    const entry = net().at(-1)
+    assert.equal(entry.body, text.slice(0, MiB))
+    assert.equal(entry.truncated, text.length > MiB)
+  }
+`))
+
+test("retiring text preserves metadata, oversized metadata cannot displace the log", () => inFrame(`
+  for (let i=0; i<18; i++) emit(CH.net, {url: "/item/" + i, status: 200, responseHeaders: {tag: String(i)}, body: String(i % 10).repeat(MiB)})
+  const first = net("/item/0")[0]
+  assert.equal(first.body, "")
+  assert.equal(first.status, 200)
+  assert.equal(first.responseHeaders.tag, "0")
+  assert.equal(first.truncated, true)
+  assert.equal(net("/item/17")[0].body.length, MiB)
+  emit(CH.net, {url: "/oversize", responseHeaders: {huge: "h".repeat(3*MiB)}, body:"test"})
+  assert.equal(net("/oversize").length, 0)
+  assert.equal(net("/item/").length, 18)
+  emit(CH.headers, {url: "/header", headers: {ok:"1"}})
+  assert.equal(ask("get_captured_headers")[0].headers.ok, "1")
+`))
+
+test("a live fetch tail receives the end past 2 MiB and a late reader learns of the gap", () => inFrame(`
+  let source
+  const response = new Response(new ReadableStream({ start(c){ source = c } }), {headers: {"content-type": "text/event-stream"}})
+  respond = () => response
+  const reader = (await window.fetch(endpoint)).body.getReader()
+  const prefix = "é".repeat(MiB)
+  source.enqueue(bytes(prefix))
+  await reader.read()
+  const first = tail({})
+  assert.equal(first.text, prefix)
+  assert.equal(first.offset, MiB)
+  assert.equal(first.totalBytes, 2*MiB)
+  const last = "data: FINAL\\n\\n"
+  source.enqueue(bytes(last))
+  source.close()
+  while (!(await reader.read()).done) {}
+  const end = tail({ stream: first.stream, since: first.offset })
+  assert.equal(end.text, last)
+  assert.equal(end.active, false)
+  assert.equal(end.offset, prefix.length + last.length)
+  assert.equal(end.truncated, false)
+  const late = tail({ stream: first.stream, since: 0 })
+  assert.equal(late.truncated, true)
+  assert.ok(late.text.endsWith(last) && !late.text.includes("�"))
+  const done = ask("get_sse_log")[0]
+  assert.equal(done.totalBytes, 2*MiB + bytes(last).length)
+  assert.equal(done.totalChunks, 2)
+  assert.equal(done.truncated, true)
+  assert.ok(bytes(done.body).length <= 2*MiB)
+  assert.equal(net()[0].truncated, true)
+`))
+
+test("capacity evicts the idle stream, not the oldest stream still receiving", () => inFrame(`
+  const put = (i, seq) => emit(CH.sse, {url: "/stream/" + i, streamId:i, seq, timestamp: 100 + i + 20 * seq, chunk: "x"})
+  for (let i=0; i<20; i++) put(i, 0)
+  put(0, 1)
+  put(20, 0)
+  assert.equal(tail({stream:100}).text, "xx")
+  assert.equal(tail({stream:100}).active, true)
+  assert.equal(tail({stream:101}).active, false)
+  assert.equal(tail({stream:101}).truncated, true)
+  put(1, 1)
+  assert.equal(ask("get_sse_streams").some(s=>s.url==="/stream/1"), false)
+`))
+
+test("overlapping streams at one URL keep separate cursors and release slots on cancellation", () => inFrame(`
+  const readers = []
+  for (let i = 0; i < 21; i++) {
+    respond = () => new Response(new ReadableStream({start(c){ c.enqueue(bytes("data: " + i)) }}), {headers: {"content-type":"text/event-stream"}})
+    const reader = (await window.fetch(endpoint)).body.getReader()
+    readers.push(reader)
+    await reader.read()
+  }
+  const streams = ask("get_sse_streams")
+  assert.equal(streams.length, 20)
+  assert.equal(new Set(streams.map(s => s.currentText)).size, 20)
+  for (const r of readers) await r.cancel()
+  assert.equal(ask("get_sse_streams").length, 0)
+  assert.ok(ask("get_sse_log").every(s => s.truncated))
+`))
+
+test("a split UTF-8 stream, normal EventSource close and a failed reader have distinct endings", () => inFrame(`
+  emit(CH.sse, {url: "/es", chunk: "漢".repeat(800000), seq: -1, timestamp: 100})
+  emit(CH.sse, {url: "/es", chunk: "end", seq: -1, timestamp: 101})
+  emit(CH.sseClose, {url: "/es"})
+  const es = ask("get_sse_log")[0]
+  assert.equal(es.totalBytes, 2400003)
+  assert.ok(es.truncated && es.body.endsWith("end") && !es.body.includes("�"))
+  let source
+  respond = () => new Response(new ReadableStream({ start(c) { source = c } }), {headers: {"content-type":"text/event-stream"}})
+  const reader = (await window.fetch(endpoint)).body.getReader()
+  const b = bytes("🙂")
+  source.enqueue(b.slice(0,2))
+  await reader.read()
+  source.enqueue(b.slice(2))
+  await reader.read()
+  const first = tail({})
+  assert.equal(first.text, "🙂")
+  source.error(new Error("disconnected"))
+  await assert.rejects(reader.read())
+  assert.equal(ask("get_sse_streams").length, 0)
+  assert.equal(tail({stream:first.stream,since:first.offset}).truncated, true)
+`))
