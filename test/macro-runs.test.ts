@@ -81,6 +81,23 @@ describe("MacroRuns", () => {
     expect(() => runs.poll("nope")).toThrow("no macro run 'nope'")
   })
 
+  test("a silent run whose group another run took is told to stop when it wakes, not resumed", () => {
+    const { runs, advance } = registry()
+    runs.register({ macro: "a", total: 3, group: "g" })
+    advance(MACRO_RUN_STALE_MS + 1)
+    runs.register({ macro: "b", total: 3, group: "g" })
+    expect(runs.poll("run1").wanted).toBe("stop")
+    expect(runs.poll("run2").wanted).toBe("run")
+  })
+
+  test("a silent run in another group is not revoked by a new run", () => {
+    const { runs, advance } = registry()
+    runs.register({ macro: "a", total: 3, group: "g" })
+    advance(MACRO_RUN_STALE_MS + 1)
+    runs.register({ macro: "b", total: 3, group: "h" })
+    expect(runs.poll("run1").wanted).toBe("run")
+  })
+
   test("a silent live run is kept when more than 20 finished runs are registered after it", () => {
     const { runs, advance } = registry()
     runs.register({ macro: "slept", total: 3 })

@@ -11,7 +11,7 @@ var __esm = (fn, res, err) => () => {
 };
 
 // extension/src/page-channel.ts
-var prefix = "ubunvqwodl", CH;
+var prefix = "mzkileowtu", CH;
 var init_page_channel = __esm(() => {
   CH = {
     net: `${prefix}.n`,
@@ -28,6 +28,7 @@ var init_page_channel = __esm(() => {
     fileDrop: `${prefix}.d`,
     fileDropAck: `${prefix}.da`,
     stageFile: `${prefix}.f`,
+    stageFileAck: `${prefix}.fa`,
     canvasLog: `${prefix}.cl`,
     canvasObject: `${prefix}.co`,
     netHello: `${prefix}.nh`,
@@ -445,6 +446,15 @@ function getInteractiveElements() {
     }
   });
   return results;
+}
+function registerInteractiveRefs() {
+  if (!document.body)
+    return;
+  walkWithShadow(document.body, (el) => {
+    const style = getComputedStyle(el);
+    if (isInteractive(el, INTERACTIVE_TAGS, INTERACTIVE_ROLES, style) && isVisible(el, style))
+      getOrAssignRef(el);
+  });
 }
 var selectorMap, nextIndex = 0, INTERACTIVE_TAGS, INTERACTIVE_ROLES;
 var init_element_discovery = __esm(() => {
@@ -1588,10 +1598,12 @@ function handleKeydown(e) {
     const info = describeTarget(target);
     const t = Date.now();
     const sSnapshot = seq;
+    const typedCharacter = [...ke.key].length === 1 && !ke.metaKey && (!ke.ctrlKey || ke.altKey);
+    const hidden = typedCharacter && target instanceof Element && isPasswordLike(target);
     emit({
       k: "key",
       ...info,
-      kc: parts.join("+"),
+      ...hidden ? {} : { kc: parts.join("+") },
       tr: ke.isTrusted
     });
     if (ke.key === "Enter" || ke.key === "Tab" || ke.key === "Escape" || ke.key.startsWith("Arrow")) {
@@ -2211,6 +2223,60 @@ init_input_simulation();
 init_ref_registry();
 init_deep_query();
 init_a11y_tree();
+
+// extension/src/content/semantic-match.ts
+init_sensitive();
+init_ref_registry();
+init_element_discovery();
+init_a11y_tree();
+function findBestMatch(name, role, text) {
+  const query = (name || text || "").toLowerCase();
+  const targetRole = (role || "").toLowerCase();
+  const isTextPseudoRole = targetRole === "text";
+  let best = null;
+  registerInteractiveRefs();
+  for (const [refId, weakRef] of refRegistry) {
+    const el = weakRef.deref();
+    if (!el || !el.isConnected || !isVisible(el))
+      continue;
+    const elRole = getEffectiveRole(el).toLowerCase();
+    const elName = getAccessibleName(el).toLowerCase();
+    let score = 0;
+    let nameScore = 0;
+    if (targetRole && !isTextPseudoRole && elRole !== targetRole)
+      continue;
+    if (targetRole && !isTextPseudoRole && elRole === targetRole)
+      score += 50;
+    if (query) {
+      if (elName === query)
+        nameScore += 100;
+      else if (elName.includes(query))
+        nameScore += 60;
+      const id = el.getAttribute("id")?.toLowerCase();
+      if (id?.includes(query))
+        nameScore += 50;
+      const placeholder = el.getAttribute("placeholder")?.toLowerCase();
+      if (placeholder?.includes(query))
+        nameScore += 40;
+      if (isTextPseudoRole) {
+        const elText = safeText(el).trim().toLowerCase();
+        if (elText === query)
+          nameScore += 80;
+        else if (elText.includes(query))
+          nameScore += 50;
+      }
+      score += nameScore;
+    }
+    if (query && nameScore === 0)
+      continue;
+    if (score >= 30 && (!best || score > best.score)) {
+      best = { refId, role: getEffectiveRole(el), name: getAccessibleName(el), score, element: el };
+    }
+  }
+  return best;
+}
+
+// extension/src/content/actions/click.ts
 async function handleClick(action) {
   const el = resolveElement(action.index, action.ref);
   if (!el)
@@ -2254,10 +2320,16 @@ async function handleClickSelector(action) {
   }
   return { success: true, data: msg, refId: clickedRef };
 }
+function targetOf(action) {
+  if (action.ref === undefined && action.index === undefined && (action.name !== undefined || action.role !== undefined)) {
+    return findBestMatch(action.name, action.role)?.element ?? null;
+  }
+  return resolveElement(action.index, action.ref);
+}
 async function handleDblclick(action) {
-  const el = resolveElement(action.index, action.ref);
+  const el = targetOf(action);
   if (!el)
-    return staleElementError(action, "double-clicked");
+    return action.name !== undefined || action.role !== undefined ? { success: false, error: `no element matching ${action.role}:${action.name}` } : staleElementError(action, "double-clicked");
   scrollIntoViewIfNeeded(el);
   dispatchClickSequence(el, action.x, action.y);
   const rect = el.getBoundingClientRect();
@@ -2267,9 +2339,9 @@ async function handleDblclick(action) {
   return { success: true };
 }
 async function handleRightclick(action) {
-  const el = resolveElement(action.index, action.ref);
+  const el = targetOf(action);
   if (!el)
-    return staleElementError(action, "right-clicked");
+    return action.name !== undefined || action.role !== undefined ? { success: false, error: `no element matching ${action.role}:${action.name}` } : staleElementError(action, "right-clicked");
   scrollIntoViewIfNeeded(el);
   const rect = el.getBoundingClientRect();
   const x = action.x !== undefined ? rect.left + action.x : rect.left + rect.width / 2;
@@ -2624,7 +2696,7 @@ var WATCHED = ["pointerdown", "mousedown", "mouseup", "click", "keydown", "befor
 var FRAME_TAGS = new Set(["IFRAME", "FRAME", "FENCEDFRAME", "OBJECT", "EMBED"]);
 var seen = [];
 var disarm2 = null;
-function targetOf(x, y) {
+function targetOf2(x, y) {
   const inRoot = (root) => x !== undefined && y !== undefined ? root.elementFromPoint(x, y) : root.activeElement;
   let el = inRoot(document);
   for (let root = el && getShadowRoot(el);root; root = el && getShadowRoot(el)) {
@@ -2637,7 +2709,7 @@ function targetOf(x, y) {
 }
 function handleInputWatch(action) {
   disarm2?.();
-  const target = targetOf(action.x, action.y);
+  const target = targetOf2(action.x, action.y);
   if (!target || FRAME_TAGS.has(target.tagName))
     return { success: true, data: { armed: false } };
   const events = seen = [];
@@ -2825,9 +2897,22 @@ function verifyUploaded(target, fileName, nameAlreadyPresent) {
 function stageForPicker(bytes, name, type) {
   const blob = new Blob([bytes.buffer], { type: type || "application/octet-stream" });
   const blobUrl = URL.createObjectURL(blob);
-  document.dispatchEvent(new CustomEvent(CH.stageFile, {
-    detail: { blobUrl, name, type }
-  }));
+  let staged = false;
+  const onAck = () => {
+    staged = true;
+  };
+  document.addEventListener(CH.stageFileAck, onAck, true);
+  try {
+    document.dispatchEvent(new CustomEvent(CH.stageFile, { detail: { blobUrl, name, type } }));
+  } finally {
+    document.removeEventListener(CH.stageFileAck, onAck, true);
+  }
+  if (staged)
+    return true;
+  try {
+    URL.revokeObjectURL(blobUrl);
+  } catch {}
+  return false;
 }
 var chunkBuffers = new Map;
 function handleFileUploadChunk(action) {
@@ -2879,7 +2964,9 @@ async function handleFileUpload(action) {
   }
   const file = new File([bytes.buffer], fileName, { type: mimeType });
   if (action.picker === true) {
-    stageForPicker(bytes, fileName, mimeType);
+    if (!stageForPicker(bytes, fileName, mimeType)) {
+      return { success: false, error: "--picker: this frame has no showOpenFilePicker() shim (a frame from another site, or a browser without the File System Access API); use the element's file input or --dropzone" };
+    }
     return {
       success: true,
       data: {
@@ -3690,53 +3777,6 @@ async function handlePanels(_action) {
     });
   });
   return { success: true, data: { panels } };
-}
-
-// extension/src/content/semantic-match.ts
-init_sensitive();
-init_ref_registry();
-init_element_discovery();
-init_a11y_tree();
-function findBestMatch(name, role, text) {
-  const query = (name || text || "").toLowerCase();
-  const targetRole = (role || "").toLowerCase();
-  const isTextPseudoRole = targetRole === "text";
-  let best = null;
-  for (const [refId, weakRef] of refRegistry) {
-    const el = weakRef.deref();
-    if (!el || !el.isConnected || !isVisible(el))
-      continue;
-    const elRole = getEffectiveRole(el).toLowerCase();
-    const elName = getAccessibleName(el).toLowerCase();
-    let score = 0;
-    if (targetRole && !isTextPseudoRole && elRole !== targetRole)
-      continue;
-    if (targetRole && !isTextPseudoRole && elRole === targetRole)
-      score += 50;
-    if (query) {
-      if (elName === query)
-        score += 100;
-      else if (elName.includes(query))
-        score += 60;
-      const id = el.getAttribute("id")?.toLowerCase();
-      if (id?.includes(query))
-        score += 50;
-      const placeholder = el.getAttribute("placeholder")?.toLowerCase();
-      if (placeholder?.includes(query))
-        score += 40;
-      if (isTextPseudoRole) {
-        const elText = safeText(el).trim().toLowerCase();
-        if (elText === query)
-          score += 80;
-        else if (elText.includes(query))
-          score += 50;
-      }
-    }
-    if (score >= 30 && (!best || score > best.score)) {
-      best = { refId, role: getEffectiveRole(el), name: getAccessibleName(el), score, element: el };
-    }
-  }
-  return best;
 }
 
 // extension/src/content/find.ts

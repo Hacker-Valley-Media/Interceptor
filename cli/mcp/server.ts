@@ -125,6 +125,18 @@ function classifyExecuted(surface: Surface, cliArgs: string[]) {
   return classify(surface, executed[verbAt] ?? "", executed.slice(verbAt + 1))
 }
 
+/** The session flags added to a call. macro and run replay in this session's tab group; without it `macro run x --here` could act on another managed tab. */
+export function sessionFlags(surface: Surface, verb: string, flags: { group?: string; context?: string; tab?: number; device?: string; session?: string }) {
+  const replays = surface === "local" && (verb === "macro" || verb === "run")
+  return {
+    group: surface === "browser" || replays ? flags.group : undefined,
+    context: surface === "browser" ? flags.context : undefined,
+    tab: surface === "browser" ? flags.tab : undefined,
+    device: surface === "ios" ? flags.device : undefined,
+    session: surface === "ios" ? flags.session : undefined,
+  }
+}
+
 async function runVerb(
   surface: Surface, verb: string, args: string[],
   session: Session,
@@ -136,13 +148,7 @@ async function runVerb(
   if (!g.allowed) {
     return { content: [{ type: "text", text: g.reason || "refused" }], isError: true }
   }
-  const injected = withGlobalFlags(cliArgs, {
-    group: surface === "browser" ? flags.group : undefined,
-    context: surface === "browser" ? flags.context : undefined,
-    tab: surface === "browser" ? flags.tab : undefined,
-    device: surface === "ios" ? flags.device : undefined,
-    session: surface === "ios" ? flags.session : undefined,
-  })
+  const injected = withGlobalFlags(cliArgs, sessionFlags(surface, verb, flags))
   // The neutral desktop contract carries typed refusal and delivery metadata.
   // Keep classification on the caller's arguments and request JSON only after
   // the operator gate, including calls routed through interceptor_read/raw.
@@ -319,7 +325,7 @@ export function buildServer(platform: string = process.platform): McpServer {
     annotations: { readOnlyHint: false },
   }, async (a: { verb: string; args?: string[]; confirm?: boolean }) => {
     const args = a.args || []
-    return runVerb("local", a.verb, args, session, { confirm: a.confirm }, [a.verb, ...args])
+    return runVerb("local", a.verb, args, session, { group: gid(), confirm: a.confirm }, [a.verb, ...args])
   })
 
   // ── interceptor_raw (escape hatch — off unless operator allows `raw`) ────────

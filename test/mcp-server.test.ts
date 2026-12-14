@@ -4,7 +4,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
 
 import { COMMAND_SPECS } from "../cli/manifest"
-import { buildServer, rawRoute } from "../cli/mcp/server"
+import { buildServer, rawRoute, sessionFlags } from "../cli/mcp/server"
 import { withGlobalFlags } from "../cli/mcp/adapter"
 
 describe("interceptor_raw routing", () => {
@@ -269,6 +269,13 @@ describe("buildServer", () => {
 
   test("browser verb menu is non-empty (enum source of truth)", () => {
     expect(COMMAND_SPECS.filter(c => c.surface === "browser").length).toBeGreaterThan(20)
+  })
+
+  test("macro and run replays carry the MCP session's group, other local verbs do not", () => {
+    expect(withGlobalFlags(["macro", "run", "x", "--here"], sessionFlags("local", "macro", { group: "mcp-9" })))
+      .toEqual(["macro", "run", "x", "--here", "--group", "mcp-9"])
+    expect(withGlobalFlags(["run", "f.plan"], sessionFlags("local", "run", { group: "mcp-9" }))).toEqual(["run", "f.plan", "--group", "mcp-9"])
+    expect(withGlobalFlags(["status"], sessionFlags("local", "status", { group: "mcp-9" }))).toEqual(["status"])
   })
 
   test("MCP keeps its explicit hard group instead of relying on host session scope", () => {

@@ -45,6 +45,12 @@ export class MacroRuns {
     if (busy) {
       throw new Error(`macro run ${busy.runId} ('${busy.macro}') is already running in this tab group, and two runs would share one target tab. Wait for it, stop it (interceptor macro stop ${busy.runId}), or give this run its own --group <label>.`)
     }
+    // A silent run in this group that is taken over must not resume beside the new one: its next poll is told to stop.
+    if (input.group !== undefined) {
+      for (const r of this.runs.values()) {
+        if (r.group === input.group && isActiveRunState(r.state) && this.silent(r)) r.state = "stopping"
+      }
+    }
     const runId = this.newId()
     if (this.runs.has(runId)) throw new Error(`run ${runId} is already registered`)
     const t = this.now()
