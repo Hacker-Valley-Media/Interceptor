@@ -35,6 +35,15 @@ describe("net capture memory budget", () => {
     }
   })
 
+  test("a split UTF-8 BOM does not hide the JSON prefix at the probe boundary", async () => {
+    const body = JSON.stringify({ text: "x".repeat(80) })
+    const encoded = new TextEncoder().encode("\ufeff" + body)
+    for (const split of [1, 2]) {
+      const stream = streamOf([encoded.slice(0, split), encoded.slice(split)])
+      expect(await readCappedText(stream, { structuredOnly: true })).toEqual({ body, truncated: false })
+    }
+  })
+
   test("a split octet prefix and UTF-8 survive, rejected or incomplete octets leave no preview", async () => {
     const text = '1:"$Sreact.fragment"\n0:{"data":"' + "x".repeat(80) + '😀"}\n'
     const bytes = new TextEncoder().encode(text)

@@ -256,7 +256,9 @@ test("media skips cloning even on an SSE request, text and status survive, and f
 test("passive octet streams retain Flight and JSON, never binary or arbitrary text", () => inFrame(`
   const flight = '1:"$Sreact.fragment"\\n0:{"data":"' + "x".repeat(7_400_000) + '😀"}\\n'
   const json = '  [{"total":2}]'
+  const hint = ':HL["/a.css","style"]\\n0:["$","main",null,{}]\\n'
   for (const [data, expected] of [
+    [bytes(hint), hint], [bytes(":H plain text"), ""],
     [bytes(flight), flight], [bytes(json), json], [bytes("ordinary text"), ""],
     [new Uint8Array([80,75,3,4]), ""], [bytes('{"x":"abc\\u0000"}'), ""],
     [new Uint8Array([...bytes('{"x":"'), 255, ...bytes('"}')]), ""]

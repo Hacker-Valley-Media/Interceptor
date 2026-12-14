@@ -29,11 +29,11 @@ function structuredPrefix(text: string): boolean {
   const start = text.slice(0, PROBE_BYTES).trimStart()
   return /^\{\s*["}]/.test(start) ||
     /^\[\s*(?:\]|["[{\d-]|true|false|null)/.test(start) ||
-    /^[\da-f]{1,8}:(?:I\[|["[{])/.test(start)
+    /^[\da-f]{1,8}:(?:I\[|["[{])/.test(start) || /^:H[a-zA-Z]\[/.test(start)
 }
 
-export function probeOctets(bytes: Uint8Array, previous = ""): boolean {
-  return structuredPrefix(previous + new TextDecoder().decode(bytes.subarray(0, PROBE_BYTES)))
+export function probeOctets(bytes: Uint8Array): boolean {
+  return structuredPrefix(new TextDecoder().decode(bytes.subarray(0, PROBE_BYTES)))
 }
 
 export function isStructuredText(text: string): boolean {
@@ -50,6 +50,8 @@ export async function readCappedText(stream: ReadableStream<Uint8Array> | null, 
   if (!stream) return { body: "", truncated: false }
   const reader = stream.getReader()
   const decoder = new TextDecoder()
+  // A UTF-8 BOM can span chunks. Probe the raw prefix with one decoder.
+  const prefix = structuredOnly ? new Uint8Array(PROBE_BYTES) : null
   let body = ""
   let bytes = 0
   // A connection can remain open after consuming the entire allowance.
@@ -74,16 +76,18 @@ export async function readCappedText(stream: ReadableStream<Uint8Array> | null, 
       cancelExpiry(timer)
       timer = scheduleExpiry(expire, idleMs)
       const room = Math.min(capBytes - bytes, NET_LOG_SINGLE_ENTRY_MAX_BYTES - pendingBytes)
-      const probe = bytes < PROBE_BYTES && bytes + value.byteLength >= PROBE_BYTES
-      if (structuredOnly && (value.byteLength > room || (probe && !probeOctets(value, body)))) {
-        void reader.cancel().catch(() => {})
-        return omittedBody()
+      if (prefix && bytes < PROBE_BYTES) {
+        prefix.set(value.subarray(0, PROBE_BYTES - bytes), bytes)
+        if (bytes + value.byteLength >= PROBE_BYTES && !probeOctets(prefix)) {
+          void reader.cancel().catch(() => {})
+          return omittedBody()
+        }
       }
       if (value.byteLength > room) {
         // Do not flush a partial code point or wait for the page's tee branch.
-        body += decoder.decode(value.subarray(0, room), { stream: true })
+        if (!structuredOnly) body += decoder.decode(value.subarray(0, room), { stream: true })
         void reader.cancel().catch(() => {})
-        return { body, truncated: true }
+        return structuredOnly ? omittedBody() : { body, truncated: true }
       }
       bytes += value.byteLength
       pendingBytes += value.byteLength
