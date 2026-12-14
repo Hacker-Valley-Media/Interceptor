@@ -26,13 +26,42 @@ function streamOf(chunks: Uint8Array[]): ReadableStream<Uint8Array> {
 }
 
 describe("net capture memory budget", () => {
-  test("media and binary responses are never decoded into strings", () => {
+  test("octet streams are still classified as binary for explicit capture", () => {
     for (const ct of ["video/mp4", "audio/webm", "application/vnd.yt-ump", "application/octet-stream", "image/webp", "font/woff2", "application/x-protobuf"]) {
       expect(isBinaryContentType(ct)).toBe(true)
     }
     for (const ct of ["application/json", "text/html; charset=utf-8", "text/event-stream", ""]) {
       expect(isBinaryContentType(ct)).toBe(false)
     }
+  })
+
+  test("a split UTF-8 BOM does not hide the JSON prefix at the probe boundary", async () => {
+    const body = JSON.stringify({ text: "x".repeat(80) })
+    const encoded = new TextEncoder().encode("\ufeff" + body)
+    for (const split of [1, 2]) {
+      const stream = streamOf([encoded.slice(0, split), encoded.slice(split)])
+      expect(await readCappedText(stream, { structuredOnly: true })).toEqual({ body, truncated: false })
+    }
+  })
+
+  test("a split octet prefix and UTF-8 survive, rejected or incomplete octets leave no preview", async () => {
+    const text = '1:"$Sreact.fragment"\n0:{"data":"' + "x".repeat(80) + '😀"}\n'
+    const bytes = new TextEncoder().encode(text)
+    const rejected = { body: "", truncated: true }
+    const structuredOnly = true
+    const split = streamOf([bytes.slice(0, 1), bytes.slice(1, -5), bytes.slice(-5)])
+    expect(await readCappedText(split, { structuredOnly })).toEqual({ body: text, truncated: false })
+    expect(await readCappedText(streamOf([bytes]), { structuredOnly, capBytes: 64 })).toEqual(rejected)
+    expect(await readCappedText(streamOf([bytes, new Uint8Array([255])]), { structuredOnly })).toEqual(rejected)
+    const stalled = new ReadableStream<Uint8Array>({ start(c) { c.enqueue(bytes) } })
+    expect(await readCappedText(stalled, { structuredOnly, idleMs: 20 })).toEqual(rejected)
+    let cancelled = false
+    const binary = new ReadableStream<Uint8Array>({
+      start(c) { c.enqueue(new Uint8Array(64)) },
+      cancel() { cancelled = true },
+    })
+    expect(await readCappedText(binary, { structuredOnly })).toEqual(rejected)
+    expect(cancelled).toBe(true)
   })
 
   test("readCappedText stops at the cap and cancels the stream", async () => {
@@ -43,7 +72,7 @@ describe("net capture memory budget", () => {
       pull(controller) { pulls++; controller.enqueue(chunk) },
       cancel() { cancelled = true },
     })
-    const out = await readCappedText(stream, CAPTURED_BODY_CAP_BYTES)
+    const out = await readCappedText(stream, { capBytes: CAPTURED_BODY_CAP_BYTES })
     expect(out.truncated).toBe(true)
     expect(out.body.length).toBe(CAPTURED_BODY_CAP_BYTES)
     expect(cancelled).toBe(true)

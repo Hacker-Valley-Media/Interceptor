@@ -4,7 +4,7 @@ import type { CaptureRequest } from "../../shared/net-capture"
 import { claimRealm, emit, natives, on, ownString, replaceMethod, restack, stackSite, wrapApply, wrapConstruct } from "./inject-native"
 import {
   CAPTURED_BODY_CAP_BYTES, SSE_STREAM_CAP_BYTES, canReadBody, capText, isBinaryContentType,
-  isTextContentType, mediaType, omittedBody, readCappedText, type CappedBody
+  isStructuredText, isTextContentType, mediaType, omittedBody, probeOctets, readCappedText, type CappedBody
 } from "./net-capture-budget"
 import { NET_LOG_SINGLE_ENTRY_MAX_BYTES } from "./net-log-budget"
 
@@ -126,32 +126,40 @@ if (claimRealm(CH.netHello)) {
     try { return new TextEncoder().encode(text).byteLength } catch { return text.length }
   }
 
+  const isOctetStream = (type: string) => /^(?:application|binary)\/octet-stream$/.test(mediaType(type))
+
   // An XHR body as text. `responseText` throws unless responseType is "" or "text";
   // apps that set "json" (LinkedIn's voyager-web company pages) or a binary type used
   // to lose the whole entry silently. Binary bodies are decoded only when textual.
   function xhrBodyText(xhr: XMLHttpRequest, status: number, contentType: string, loaded: number, mocked: boolean): CappedBody | Promise<CappedBody> {
     if (NULL_BODY_STATUS.has(status) || (!mocked && loaded === 0)) return { body: "", truncated: false }
     if (loaded > NET_LOG_SINGLE_ENTRY_MAX_BYTES) return omittedBody()
-    if (!mocked && isBinaryContentType(contentType)) return omittedBody()
+    const octet = !mocked && isOctetStream(contentType)
+    if (!mocked && !octet && isBinaryContentType(contentType)) return omittedBody()
+    const captureText = (text: string) => {
+      if (octet && !isStructuredText(text)) return omittedBody()
+      const result = capText(text)
+      return octet && result.truncated ? omittedBody() : result
+    }
     // Text types and local answers (which define responseText on the instance).
     try {
       const text = xhr.responseText
-      return capText(text)
+      return captureText(text)
     } catch {}
     const type = xhr.responseType
     const response: unknown = xhr.response
     if (response == null) return { body: "", truncated: false }
-    if (type === "json") return capText(JSON.stringify(response))
-    if (type === "document") return capText((response as Document).documentElement?.outerHTML ?? "")
-    if (!isTextContentType(contentType)) return omittedBody()
+    if (type === "json") return captureText(JSON.stringify(response))
+    if (type === "document") return octet ? omittedBody() : capText((response as Document).documentElement?.outerHTML ?? "")
+    if (!octet && !isTextContentType(contentType)) return omittedBody()
     if (type === "arraybuffer") {
       const bytes = new Uint8Array(response as ArrayBuffer)
-      if (bytes.byteLength > NET_LOG_SINGLE_ENTRY_MAX_BYTES) return omittedBody()
-      return capText(new TextDecoder().decode(bytes))
+      if (bytes.byteLength > NET_LOG_SINGLE_ENTRY_MAX_BYTES || (octet && !probeOctets(bytes))) return omittedBody()
+      return captureText(new TextDecoder().decode(bytes))
     }
     if (type === "blob" && canReadBody()) {
       const blob = response as Blob
-      if (blob.size <= NET_LOG_SINGLE_ENTRY_MAX_BYTES) return readCappedText(blob.stream())
+      if (blob.size <= NET_LOG_SINGLE_ENTRY_MAX_BYTES) return readCappedText(blob.stream(), { structuredOnly: octet })
     }
     return omittedBody()
   }
@@ -447,13 +455,15 @@ if (claimRealm(CH.netHello)) {
         if (response.body === null) record({ body: "", truncated: false })
         else if (local) record(capText(mock?.body ?? ""))
         else if (binary) {
-          record(omittedBody())
           try { capture?.fetch(response) } catch { /* capture must never reject the page's fetch */ }
+          if (isOctetStream(contentType) && !response.bodyUsed && canReadBody()) {
+            void readCappedText(response.clone().body, { structuredOnly: true }).then(record, () => record(omittedBody()))
+          } else record(omittedBody())
         } else if (response.bodyUsed || !canReadBody()) record(omittedBody())
         else {
           const captured = !contentType || isTextContentType(contentType)
             ? readCappedText(response.clone().body)
-            : readCappedText(response.clone().body, CAPTURED_BODY_CAP_BYTES)
+            : readCappedText(response.clone().body, { capBytes: CAPTURED_BODY_CAP_BYTES })
           void captured.then(record, () => record(omittedBody()))
         }
       } catch { record(omittedBody()) }

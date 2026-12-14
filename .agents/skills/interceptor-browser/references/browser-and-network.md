@@ -30,7 +30,7 @@ interceptor net headers --filter api
 interceptor net log --filter api --limit 20
 ```
 
-- Read passive `net log` first. It records fetch/XHR automatically in every frame, including cross-site frames. It keeps bounded text bodies such as JSON and SVG. Known binary types have an empty body with `truncated: true`. Document and script loads observed by the browser carry `"source": "webrequest"` with no body. Workers' requests are not captured.
+- Read passive `net log` first. It records fetch/XHR automatically in every frame, including cross-site frames. It keeps bounded text bodies such as JSON and SVG. For `application/octet-stream` and `binary/octet-stream`, it also keeps complete text that looks like a JSON object, JSON array or React Flight stream within the text budget. Other binary bodies stay empty with `truncated: true`. Document and script loads observed by the browser carry `"source": "webrequest"` with no body. Workers' requests are not captured.
 - Read `net headers` when CSRF or auth headers matter.
 - Use `override "*pattern*" key=value` to change pagination or filters before the page sends the request.
 - Use `override "*pattern*" --status <code> [--body <text>]` or `--delay <ms>` to change what the page receives; set it after the page has loaded.
@@ -46,9 +46,9 @@ interceptor net capture --group render --tab 123 --filter /download --mime 'audi
 
 - Specify at least one of `--filter` (case-sensitive substring of the final URL, up to 4096 characters), `--domain` (exact hostname without port) or `--mime` (for example `application/zip` or `audio/*`). All supplied selectors must match.
 - The command waits for one successful binary fetch or XHR with a Blob or ArrayBuffer in the current top document. It uses the original response, including a POST. HTTP 206 gives you just that range. Native media loads, child frames, workers, opaque responses, local overrides and past traffic are outside this command.
-- Match the URL as encoded by the browser, including `%20` for a space and omitting fragments. Eligibility follows the binary types skipped by the passive log, including audio, video, raster images, PDF, ZIP (`application/zip`) and `application/octet-stream`. Missing types and unknown application subtypes do not qualify.
+- Match the URL as encoded by the browser, including `%20` for a space and omitting fragments. Eligible types include audio, video, raster images, PDF, ZIP (`application/zip`) and octet streams, even when the passive log recognizes structured text. Missing types and unknown application subtypes do not qualify.
 - A selected fetch reads a clone. If the page cancels or stops reading, the browser can keep bytes queued for its branch until the capture ends. Interrupt the CLI to cancel its copy. After a forced process kill, the browser releases its slot at the original deadline.
-- The parent directory must exist and support hard links. Use a private volume with ownership enabled. The CLI requests mode 0600 and refuses an existing filename. Treat the saved bytes as untrusted. The result includes the path, size, SHA-256, MIME type, HTTP status and source. Logs, HAR and monitor exports still omit known binary bodies.
+- The parent directory must exist and support hard links. Use a private volume with ownership enabled. The CLI requests mode 0600 and refuses an existing filename. Treat the saved bytes as untrusted. The result includes the path, size, SHA-256, MIME type, HTTP status and source. Saving a file does not add its bytes to logs, HAR or monitor exports.
 - `--max-bytes` defaults to 67108864 (64 MiB), maximum 134217728. `--timeout` covers the wait and transfer in milliseconds, default 30000 and maximum 120000. Navigation, interruption or an oversized response ends the capture. For a Blob the page still holds, use `save`.
 - Over MCP this file write requires the exec tier.
 
