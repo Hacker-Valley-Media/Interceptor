@@ -2344,7 +2344,7 @@ async function handleCaptureStreamActions(action, tabId) {
 }
 
 // extension/src/page-channel.ts
-var prefix = "mzkileowtu";
+var prefix = "ubunvqwodl";
 var CH = {
   net: `${prefix}.n`,
   headers: `${prefix}.h`,
@@ -2360,7 +2360,6 @@ var CH = {
   fileDrop: `${prefix}.d`,
   fileDropAck: `${prefix}.da`,
   stageFile: `${prefix}.f`,
-  stageFileAck: `${prefix}.fa`,
   canvasLog: `${prefix}.cl`,
   canvasObject: `${prefix}.co`,
   netHello: `${prefix}.nh`,
@@ -3796,7 +3795,7 @@ var CSP_BYPASS_RULE_ID = 910000;
 function isTrustedTypesError(error) {
   if (!error)
     return false;
-  return /Trusted Type assignment requirements|TrustedScript|TrustedTypePolicyFactory|require-trusted-types-for/i.test(error);
+  return /trusted ?types?\b|trustedscript|require-trusted-types-for|createPolicy/i.test(error);
 }
 function isCspUnsafeEvalError(error) {
   if (!error)

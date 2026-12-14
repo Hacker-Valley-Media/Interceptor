@@ -1,5 +1,5 @@
 // extension/src/page-channel.ts
-var prefix = "mzkileowtu";
+var prefix = "ubunvqwodl";
 var CH = {
   net: `${prefix}.n`,
   headers: `${prefix}.h`,
@@ -15,7 +15,6 @@ var CH = {
   fileDrop: `${prefix}.d`,
   fileDropAck: `${prefix}.da`,
   stageFile: `${prefix}.f`,
-  stageFileAck: `${prefix}.fa`,
   canvasLog: `${prefix}.cl`,
   canvasObject: `${prefix}.co`,
   netHello: `${prefix}.nh`,
