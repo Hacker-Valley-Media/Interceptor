@@ -25,7 +25,7 @@ test("caps stop before a split Unicode character in both text and streams", asyn
     const expected = { body: limit < 6 ? "ab" : "ab😀", truncated: true }
     expect(capText("ab😀z", limit)).toEqual(expected)
     const stream = new ReadableStream({ start(c) { c.enqueue(bytes.slice(0, 4)); c.enqueue(bytes.slice(4)); c.close() } })
-    expect(await readCappedText(stream, limit)).toEqual(expected)
+    expect(await readCappedText(stream, { capBytes: limit })).toEqual(expected)
   }
   expect(capText("ab😀z", 7)).toEqual({ body: "ab😀z", truncated: false })
 })
@@ -253,6 +253,27 @@ test("media skips cloning even on an SSE request, text and status survive, and f
   assert.equal(ask("get_captured_headers").length, 0)
 `), 15000)
 
+test("passive octet streams retain Flight and JSON, never binary or arbitrary text", () => inFrame(`
+  const flight = '1:"$Sreact.fragment"\\n0:{"data":"' + "x".repeat(7_400_000) + '😀"}\\n'
+  const json = '  [{"total":2}]'
+  for (const [data, expected] of [
+    [bytes(flight), flight], [bytes(json), json], [bytes("ordinary text"), ""],
+    [new Uint8Array([80,75,3,4]), ""], [bytes('{"x":"abc\\u0000"}'), ""],
+    [new Uint8Array([...bytes('{"x":"'), 255, ...bytes('"}')]), ""]
+  ]) {
+    respond = () => new Response(data, { headers: { "content-type": "Application/Octet-Stream; name=test.json" } })
+    const ready = logged()
+    const response = await window.fetch(endpoint, {method:"POST"})
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), data)
+    await ready
+    const row = net().at(-1)
+    assert.equal(row.body.length, expected.length)
+    assert.equal(row.body, expected)
+    assert.equal(row.truncated, !expected)
+    assert.equal(row.contentType, "application/octet-stream; name=test.json")
+  }
+`), 15000)
+
 test("the newest large exact match survives intervening small traffic and the next large body replaces it", () => inFrame(`
   const huge = "x".repeat(20*MiB) + "tail"
   emit(CH.net, { url: "/huge", body: huge, status: 200 })
@@ -360,7 +381,7 @@ test("a page replacing its timers cannot prevent a capture from expiring", () =>
   try {
     globalThis.setTimeout = () => { throw Error("page clock is paused") }
     globalThis.clearTimeout = () => { throw Error("page clock is paused") }
-    const result = await Promise.race([readCappedText(stream, MiB, 30), Bun.sleep(1000)])
+    const result = await Promise.race([readCappedText(stream, {capBytes:MiB,idleMs:30}), Bun.sleep(1000)])
     assert.deepEqual(result, {body:"partial", truncated:true})
   } finally {
     globalThis.setTimeout = schedule
@@ -375,7 +396,7 @@ test("a stalled clone releases the frame allowance and leaves the page branch re
   const [capture, page] = stream.tee()
   const reader = page.getReader()
   const limit = 48 * MiB
-  const reading = readCappedText(capture, limit, 100)
+  const reading = readCappedText(capture, {capBytes:limit,idleMs:100})
   controller.enqueue(new Uint8Array(limit).fill(65))
   assert.equal((await reader.read()).value.length, limit)
   await new Promise(resolve => setImmediate(resolve))

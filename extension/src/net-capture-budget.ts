@@ -22,7 +22,31 @@ export function canReadBody(): boolean {
   return readers < 64 && pendingBytes < NET_LOG_SINGLE_ENTRY_MAX_BYTES
 }
 
-export async function readCappedText(stream: ReadableStream<Uint8Array> | null, capBytes = NET_LOG_SINGLE_ENTRY_MAX_BYTES, idleMs = 15000): Promise<CappedBody> {
+// Some servers label JSON and React Flight rows as octet streams. A MIME
+// parameter or a printable string alone is not evidence of either format.
+const PROBE_BYTES = 64
+function structuredPrefix(text: string): boolean {
+  const start = text.slice(0, PROBE_BYTES).trimStart()
+  return /^\{\s*["}]/.test(start) ||
+    /^\[\s*(?:\]|["[{\d-]|true|false|null)/.test(start) ||
+    /^[\da-f]{1,8}:(?:I\[|["[{])/.test(start)
+}
+
+export function probeOctets(bytes: Uint8Array, previous = ""): boolean {
+  return structuredPrefix(previous + new TextDecoder().decode(bytes.subarray(0, PROBE_BYTES)))
+}
+
+export function isStructuredText(text: string): boolean {
+  if (!structuredPrefix(text) || /[\x00-\x08\x0b\x0c\x0e-\x1f\ufffd]/.test(text)) return false
+  const first = text.trimStart()[0]
+  if (first === "{") return text.trimEnd().endsWith("}")
+  if (first === "[") return text.trimEnd().endsWith("]")
+  return true
+}
+
+export async function readCappedText(stream: ReadableStream<Uint8Array> | null, {
+  capBytes = NET_LOG_SINGLE_ENTRY_MAX_BYTES, idleMs = 15000, structuredOnly = false
+}: { capBytes?: number; idleMs?: number; structuredOnly?: boolean } = {}): Promise<CappedBody> {
   if (!stream) return { body: "", truncated: false }
   const reader = stream.getReader()
   const decoder = new TextDecoder()
@@ -41,12 +65,20 @@ export async function readCappedText(stream: ReadableStream<Uint8Array> | null, 
   try {
     for (;;) {
       const { done, value } = await reader.read()
-      if (expired) return { body, truncated: true }
-      if (done) return { body: body + decoder.decode(), truncated: false }
+      if (expired) return structuredOnly ? omittedBody() : { body, truncated: true }
+      if (done) {
+        body += decoder.decode()
+        return structuredOnly && !isStructuredText(body) ? omittedBody() : { body, truncated: false }
+      }
       if (!value.byteLength) continue
       cancelExpiry(timer)
       timer = scheduleExpiry(expire, idleMs)
       const room = Math.min(capBytes - bytes, NET_LOG_SINGLE_ENTRY_MAX_BYTES - pendingBytes)
+      const probe = bytes < PROBE_BYTES && bytes + value.byteLength >= PROBE_BYTES
+      if (structuredOnly && (value.byteLength > room || (probe && !probeOctets(value, body)))) {
+        void reader.cancel().catch(() => {})
+        return omittedBody()
+      }
       if (value.byteLength > room) {
         // Do not flush a partial code point or wait for the page's tee branch.
         body += decoder.decode(value.subarray(0, room), { stream: true })
