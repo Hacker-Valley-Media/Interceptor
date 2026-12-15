@@ -169,10 +169,10 @@ async function runMacro(filtered: string[], rawArgs: string[], jsonMode: boolean
   const keepGoing = p.flags.has("--keep-going")
   const prefix = globalFlags(rawArgs)
 
-  // The run's steps act in the pinned tab, or else the group's target tab, so that is what two runs must not share.
+  // A pinned run still moves its group's auto-target with `tab new`, so it reserves the group as well as its tab.
   const tab = parseTabFlag(rawArgs)
-  const group = tab !== undefined ? `tab:${tab}` : resolveGroupScope(rawArgs).label ?? ""
-  const run = await must("register", { macro: name, total: steps.length, group }) as Row
+  const group = resolveGroupScope(rawArgs).label ?? ""
+  const run = await must("register", { macro: name, total: steps.length, group, ...(tab === undefined ? {} : { tab }) }) as Row
   const runId = run.runId
   if (!jsonMode) console.error(`macro run ${runId}: '${name}', ${steps.length} steps`)
 

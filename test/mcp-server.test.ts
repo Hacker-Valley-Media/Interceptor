@@ -278,6 +278,10 @@ describe("buildServer", () => {
     expect(withGlobalFlags(["status"], sessionFlags("local", "status", { group: "mcp-9" }))).toEqual(["status"])
   })
 
+  test("a replay that opts out with --shared-group is not given the session group", () => {
+    expect(withGlobalFlags(["run", "f.plan", "--shared-group"], sessionFlags("local", "run", { group: "mcp-9" }))).toEqual(["run", "f.plan", "--shared-group"])
+  })
+
   test("MCP keeps its explicit hard group instead of relying on host session scope", () => {
     expect(withGlobalFlags(["open", "https://example.com"], { group: "mcp-1234" }))
       .toEqual(["open", "https://example.com", "--group", "mcp-1234"])

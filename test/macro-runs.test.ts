@@ -90,6 +90,14 @@ describe("MacroRuns", () => {
     expect(runs.poll("run2").wanted).toBe("run")
   })
 
+  test("a run pinned to a tab reserves its group, and a tab is pinned by one run only", () => {
+    const { runs } = registry()
+    const a = runs.register({ macro: "a", total: 2, group: "g", tab: 12 })
+    expect(() => runs.register({ macro: "b", total: 2, group: "g" })).toThrow(`macro run ${a.runId} ('a') is already running`)
+    expect(() => runs.register({ macro: "c", total: 2, group: "h", tab: 12 })).toThrow("already running")
+    expect(runs.register({ macro: "d", total: 2, group: "h", tab: 13 }).macro).toBe("d")
+  })
+
   test("a silent run in another group is not revoked by a new run", () => {
     const { runs, advance } = registry()
     runs.register({ macro: "a", total: 3, group: "g" })

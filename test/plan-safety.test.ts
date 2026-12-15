@@ -40,6 +40,13 @@ describe("planProblems", () => {
     expect(planProblems(text, "macro").map(p => [p.line, p.kind])).toEqual([[1, "ref"], [2, "ref"], [3, "scope"]])
   })
 
+  test("a ref is found after type's own flags, and a flag's value is not taken for the target", () => {
+    expect(planProblems('interceptor type --append "e3" "hello"\ninterceptor type --trusted "e4" "hi"', "macro").map(p => [p.line, p.kind])).toEqual([[1, "ref"], [2, "ref"]])
+    expect(planProblems('interceptor type "textbox:Name" --secret e3', "macro")).toEqual([])
+    expect(planProblems('interceptor type --secret pw "textbox:Password"', "macro")).toEqual([])
+    expect(planProblems('interceptor type --secret pw "e5"', "macro").map(p => p.line)).toEqual([1])
+  })
+
   test("a macro keeps no --group, --context or --any-tab of the session that recorded it", () => {
     for (const flag of ["--group work", "--context c1", "--any-tab", "--frame 3"]) {
       expect(planProblems(`interceptor click "button:Go" ${flag}`, "macro").map(p => p.kind)).toEqual(["scope"])
@@ -74,8 +81,13 @@ describe("interceptor run on a recorded plan", () => {
   test("a script someone wrote, with a bare ref and a --tab, still runs its steps", () => {
     const file = join(TEMP, "hand-written.txt")
     writeFileSync(file, "interceptor click e3 --tab 7\n")
-    const r = run(file)
-    expect(r.out).toContain("[1/1] interceptor click e3 --tab 7")
-    expect(r.out).not.toContain("Nothing was run")
+    // The click step starts a detached daemon in the isolated temp dir; stop it before the dir is removed.
+    try {
+      const r = run(file)
+      expect(r.out).toContain("[1/1] interceptor click e3 --tab 7")
+      expect(r.out).not.toContain("Nothing was run")
+    } finally {
+      captureShell(process.execPath, ["run", "cli/index.ts", "daemon", "stop", "--reason", "manual", "--no-skills-hint"], { env: { ...process.env, INTERCEPTOR_TEMP: TEMP }, timeout: 30_000 })
+    }
   })
 })

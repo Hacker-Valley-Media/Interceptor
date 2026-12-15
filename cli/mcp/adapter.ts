@@ -51,7 +51,8 @@ export function withGlobalFlags(
   const out = [...args]
   const end = out.indexOf("--"), literalArgs = end < 0 ? [] : out.splice(end)
   const has = (f: string) => out.includes(f)
-  if (opts.group && !has("--group")) out.push("--group", opts.group)
+  // The CLI refuses --shared-group beside --group, so the caller's opt-out keeps the session group off.
+  if (opts.group && !has("--group") && !has("--shared-group")) out.push("--group", opts.group)
   if (opts.context && !has("--context")) out.push("--context", opts.context)
   if (opts.tab !== undefined && !has("--tab")) out.push("--tab", String(opts.tab))
   if (opts.device && !has("--on") && !has("--context")) out.push("--on", opts.device)

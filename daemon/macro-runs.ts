@@ -17,8 +17,10 @@ export type MacroRun = {
   state: MacroRunState
   startedAt: number
   updatedAt: number
-  /** Where the run's steps act: its tab group, or `tab:<id>` when pinned to a tab; empty is the default group. */
+  /** The tab group the run's steps act in, also when pinned to a tab: its steps can still move the group's auto-target. Empty is the default group. */
   group?: string
+  /** The tab id a run pinned with --tab; two runs never pin one tab. */
+  tab?: number
   /** Line of the macro's file the run stopped at, when a step failed. */
   failedLine?: number
   error?: string
@@ -38,23 +40,24 @@ export class MacroRuns {
 
   /**
    * Two runs in one group share its auto-target tab: after one run's opening `tab new`, the other's later
-   * steps would act in that tab. So a second active run in a group is refused until the first ends.
+   * steps would act in that tab. So a second active run in a group is refused until the first ends. A run
+   * pinned to a tab reserves its group too, and a tab pinned by one run cannot be pinned by another.
    */
-  register(input: { macro: string; total: number; group?: string }): MacroRun {
-    const busy = input.group === undefined ? undefined : [...this.runs.values()].find(r => r.group === input.group && isActiveRunState(r.state) && !this.silent(r))
+  register(input: { macro: string; total: number; group?: string; tab?: number }): MacroRun {
+    const clash = (r: MacroRun): boolean =>
+      (input.group !== undefined && r.group === input.group) || (input.tab !== undefined && r.tab === input.tab)
+    const busy = [...this.runs.values()].find(r => clash(r) && isActiveRunState(r.state) && !this.silent(r))
     if (busy) {
       throw new Error(`macro run ${busy.runId} ('${busy.macro}') is already running in this tab group, and two runs would share one target tab. Wait for it, stop it (interceptor macro stop ${busy.runId}), or give this run its own --group <label>.`)
     }
     // A silent run in this group that is taken over must not resume beside the new one: its next poll is told to stop.
-    if (input.group !== undefined) {
-      for (const r of this.runs.values()) {
-        if (r.group === input.group && isActiveRunState(r.state) && this.silent(r)) r.state = "stopping"
-      }
+    for (const r of this.runs.values()) {
+      if (clash(r) && isActiveRunState(r.state) && this.silent(r)) r.state = "stopping"
     }
     const runId = this.newId()
     if (this.runs.has(runId)) throw new Error(`run ${runId} is already registered`)
     const t = this.now()
-    const run: MacroRun = { runId, macro: input.macro, step: 0, total: input.total, state: "running", startedAt: t, updatedAt: t, ...(input.group === undefined ? {} : { group: input.group }) }
+    const run: MacroRun = { runId, macro: input.macro, step: 0, total: input.total, state: "running", startedAt: t, updatedAt: t, ...(input.group === undefined ? {} : { group: input.group }), ...(input.tab === undefined ? {} : { tab: input.tab }) }
     this.runs.set(runId, run)
     this.trim()
     return { ...run }

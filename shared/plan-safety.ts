@@ -51,6 +51,20 @@ function stepShape(argv: string[]): { command?: string; args: string[]; scoped: 
   return { command, args, scoped }
 }
 
+const TYPE_BARE_FLAGS = new Set(["--append", "--user", "--trusted", "--os"])
+const TYPE_VALUE_FLAGS = new Set(["--secret", "--browser-login", "--browser"])
+
+/** The element a step acts on: `type` takes its own flags before the target (`type --append e3 text`), the other actions take the first argument. */
+function targetOf(command: string, args: string[]): string {
+  if (command !== "type") return args[0] ?? ""
+  for (let i = 0; i < args.length; i++) {
+    if (TYPE_BARE_FLAGS.has(args[i])) continue
+    if (TYPE_VALUE_FLAGS.has(args[i])) { i++; continue }
+    return args[i]
+  }
+  return ""
+}
+
 export function planProblems(text: string, mode: PlanMode): PlanProblem[] {
   const out: PlanProblem[] = []
   const lines = text.split(/\r?\n/)
@@ -70,8 +84,9 @@ export function planProblems(text: string, mode: PlanMode): PlanProblem[] {
     const argv = words(t)
     if (!argv?.length) return
     const { command, args, scoped } = stepShape(argv)
-    if (command && REF_ACTIONS.has(command) && REF_RE.test(args[0] ?? "") && (mode === "macro" || fromMarker)) {
-      out.push({ line, kind: "ref", message: `line ${line} (${command} ${args[0]}) acts on a recorded element ref, which can match a different element on replay; record it again on a page where the element has an accessible name, or replace it with a role:name target` })
+    const target = command && REF_ACTIONS.has(command) ? targetOf(command, args) : ""
+    if (target && REF_RE.test(target) && (mode === "macro" || fromMarker)) {
+      out.push({ line, kind: "ref", message: `line ${line} (${command} ${target}) acts on a recorded element ref, which can match a different element on replay; record it again on a page where the element has an accessible name, or replace it with a role:name target` })
     }
     const recordedTab = mode === "macro" ? scoped.length > 0 : scoped.includes("--tab")
     const tabCommand = command === "tab" && ["switch", "close", "keepalive", "duplicate"].includes(args[0] ?? "") && /^\d+$/.test(args[1] ?? "")

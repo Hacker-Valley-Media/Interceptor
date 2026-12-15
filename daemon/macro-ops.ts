@@ -41,7 +41,8 @@ export async function handleMacroOp(op: string, args: Args, deps: MacroDeps, all
         if (err) throw new Error(err)
         if (!Number.isSafeInteger(total) || (total as number) < 0) throw new Error("total must be a non-negative integer")
         const group = typeof args.group === "string" && args.group.length <= 64 ? args.group : undefined
-        return { success: true, data: deps.runs.register({ macro: macro!, total: total as number, group }) }
+        const tab = Number.isSafeInteger(args.tab) && (args.tab as number) >= 0 ? (args.tab as number) : undefined
+        return { success: true, data: deps.runs.register({ macro: macro!, total: total as number, group, tab }) }
       }
       case "progress": {
         const step = args.step
