@@ -42,7 +42,7 @@ export async function handleMacroOp(op: string, args: Args, deps: MacroDeps, all
         if (!Number.isSafeInteger(total) || (total as number) < 0) throw new Error("total must be a non-negative integer")
         const group = typeof args.group === "string" && args.group.length <= 64 ? args.group : undefined
         const tab = Number.isSafeInteger(args.tab) && (args.tab as number) >= 0 ? (args.tab as number) : undefined
-        return { success: true, data: deps.runs.register({ macro: macro!, total: total as number, group, tab, context: typeof args.context === "string" && args.context.length <= 64 ? args.context : undefined }) }
+        return { success: true, data: deps.runs.register({ macro: macro!, total: total as number, group, tab, context: typeof args.context === "string" && args.context ? args.context : undefined }) }
       }
       case "progress": {
         const step = args.step
