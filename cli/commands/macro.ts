@@ -13,7 +13,7 @@ import {
   assertMacroName, countSteps, deleteMacro, formatMacro, listMacros, macrosDir, readMacro, recordedPageLoads, recordedPageWarning, macroPlanError, renameMacro, writeMacro,
 } from "../../shared/macros"
 import { planProblems } from "../../shared/plan-safety"
-import { parseTabFlag, resolveGroupScope } from "../parse"
+import { parseTabFlag, resolveContextId, resolveGroupScope } from "../parse"
 import { sendCommand } from "../transport"
 import { buildPlan, listSessions } from "./monitor"
 import { commandWord, executeSteps, globalFlags, parseScript, type Step } from "./run"
@@ -172,7 +172,8 @@ async function runMacro(filtered: string[], rawArgs: string[], jsonMode: boolean
   // A pinned run still moves its group's auto-target with `tab new`, so it reserves the group as well as its tab.
   const tab = parseTabFlag(rawArgs)
   const group = resolveGroupScope(rawArgs).label ?? ""
-  const run = await must("register", { macro: name, total: steps.length, group, ...(tab === undefined ? {} : { tab }) }) as Row
+  const context = resolveContextId(rawArgs)
+  const run = await must("register", { macro: name, total: steps.length, group, ...(tab === undefined ? {} : { tab }), ...(context ? { context } : {}) }) as Row
   const runId = run.runId
   if (!jsonMode) console.error(`macro run ${runId}: '${name}', ${steps.length} steps`)
 

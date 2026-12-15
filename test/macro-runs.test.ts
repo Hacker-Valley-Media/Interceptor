@@ -98,6 +98,15 @@ describe("MacroRuns", () => {
     expect(runs.register({ macro: "d", total: 2, group: "h", tab: 13 }).macro).toBe("d")
   })
 
+  test("the same group label or tab id in another browser context is not a clash and revokes nothing", () => {
+    const { runs, advance } = registry()
+    runs.register({ macro: "a", total: 2, group: "g", tab: 12, context: "c1" })
+    advance(MACRO_RUN_STALE_MS + 1)
+    expect(runs.register({ macro: "b", total: 2, group: "g", tab: 12, context: "c2" }).macro).toBe("b")
+    expect(runs.poll("run1").wanted).toBe("run")
+    expect(() => runs.register({ macro: "c", total: 2, group: "g", context: "c2" })).toThrow("already running")
+  })
+
   test("a silent run in another group is not revoked by a new run", () => {
     const { runs, advance } = registry()
     runs.register({ macro: "a", total: 3, group: "g" })

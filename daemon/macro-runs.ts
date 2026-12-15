@@ -21,6 +21,8 @@ export type MacroRun = {
   group?: string
   /** The tab id a run pinned with --tab; two runs never pin one tab. */
   tab?: number
+  /** The browser context the run acts in. Group labels and tab ids are only unique within one context. */
+  context?: string
   /** Line of the macro's file the run stopped at, when a step failed. */
   failedLine?: number
   error?: string
@@ -43,9 +45,10 @@ export class MacroRuns {
    * steps would act in that tab. So a second active run in a group is refused until the first ends. A run
    * pinned to a tab reserves its group too, and a tab pinned by one run cannot be pinned by another.
    */
-  register(input: { macro: string; total: number; group?: string; tab?: number }): MacroRun {
+  register(input: { macro: string; total: number; group?: string; tab?: number; context?: string }): MacroRun {
     const clash = (r: MacroRun): boolean =>
-      (input.group !== undefined && r.group === input.group) || (input.tab !== undefined && r.tab === input.tab)
+      (r.context ?? "") === (input.context ?? "") &&
+      ((input.group !== undefined && r.group === input.group) || (input.tab !== undefined && r.tab === input.tab))
     const busy = [...this.runs.values()].find(r => clash(r) && isActiveRunState(r.state) && !this.silent(r))
     if (busy) {
       throw new Error(`macro run ${busy.runId} ('${busy.macro}') is already running in this tab group, and two runs would share one target tab. Wait for it, stop it (interceptor macro stop ${busy.runId}), or give this run its own --group <label>.`)
@@ -57,7 +60,7 @@ export class MacroRuns {
     const runId = this.newId()
     if (this.runs.has(runId)) throw new Error(`run ${runId} is already registered`)
     const t = this.now()
-    const run: MacroRun = { runId, macro: input.macro, step: 0, total: input.total, state: "running", startedAt: t, updatedAt: t, ...(input.group === undefined ? {} : { group: input.group }), ...(input.tab === undefined ? {} : { tab: input.tab }) }
+    const run: MacroRun = { runId, macro: input.macro, step: 0, total: input.total, state: "running", startedAt: t, updatedAt: t, ...(input.group === undefined ? {} : { group: input.group }), ...(input.tab === undefined ? {} : { tab: input.tab }), ...(input.context ? { context: input.context } : {}) }
     this.runs.set(runId, run)
     this.trim()
     return { ...run }
