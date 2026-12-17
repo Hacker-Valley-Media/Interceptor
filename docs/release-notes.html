@@ -56,7 +56,7 @@
     <ul>
       <li><code>macos screenshot --out &lt;path&gt;</code> writes the image to that file, also together with <code>--save</code>. <code>--region x,y,width,height</code> crops (plain numbers; <code>--region=…</code> works too). Window screenshots are faster, keep the requested app or window with either flag spelling, and stop on an invalid or conflicting target. A path after <code>--save</code> prints a warning.</li>
       <li>A target flag placed before the name, ref or text is read as a flag: <code>macos open --app Messages</code> used to look for an app called <code>--app</code>. Fixed for <code>open</code>, <code>click</code>, <code>type</code>, <code>keys</code>, <code>find</code>, <code>drag</code> and <code>scroll</code>. <code>macos help</code> works.</li>
-      <li>A click on a ref never becomes a click at a screen point. Only an unsupported accessibility press can trigger a fallback click, and a press that cannot be delivered says nothing was clicked and what to do next.</li>
+      <li>A plain click on a ref presses the element through accessibility. Only an element that does not support the press falls back to a click addressed to its window, and a press that cannot be delivered says nothing was clicked and what to do next.</li>
       <li>During a background launch, <code>macos open</code>, <code>read</code> and <code>inspect</code> keep the requested app's identity while macOS updates its running apps.</li>
       <li><code>interceptor desktop screenshot</code> warns that <code>--out</code> writes no file there and points to <code>--save</code>.</li>
     </ul>
