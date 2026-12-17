@@ -1,7 +1,8 @@
 /// <reference lib="dom" />
 
-import { afterEach, beforeAll, describe, expect, mock, test } from "bun:test"
+import { afterEach, beforeAll, describe, expect, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
+import { makeRoot } from "../../../test/helpers/layout"
 
 try { GlobalRegistrator.register() } catch { /* already registered by another test file */ }
 
@@ -10,30 +11,6 @@ beforeAll(() => {
     runtime: { onMessage: { addListener() {} } },
   }
 })
-
-// happy-dom does not compute layout, so isVisible() returns false for everything.
-// Stub it with a connected-and-not-explicitly-hidden check so the test focuses
-// on matcher logic rather than layout simulation.
-mock.module("./element-discovery", () => ({
-  isVisible: (el: Element) => {
-    if (!el.isConnected) return false
-    let cur: Element | null = el
-    while (cur) {
-      const style = (cur as HTMLElement).style
-      if (style?.display === "none" || style?.visibility === "hidden") return false
-      cur = cur.parentElement
-    }
-    return true
-  },
-  isInteractive: () => true,
-  INTERACTIVE_TAGS: new Set(["A", "BUTTON", "INPUT", "SELECT", "TEXTAREA", "DETAILS", "SUMMARY"]),
-  INTERACTIVE_ROLES: new Set(["button", "link"]),
-  getShadowRoot: () => null,
-  walkWithShadow: () => {},
-  selectorMap: new Map(),
-  nextIndex: 0,
-  getInteractiveElements: () => [],
-}))
 
 afterEach(() => {
   document.body.innerHTML = ""
@@ -54,32 +31,25 @@ describe("findBestMatch", () => {
     // The text: pseudo-role bypasses the role filter and scores against
     // textContent so plain elements (e.g. clickable framework cards) match.
     const { reg, sm } = await freshSetup()
-    const card = document.createElement("div")
-    card.textContent = "Target"
-    card.tabIndex = 0
-    document.body.appendChild(card)
+    const card = makeRoot('<div tabindex="0">Target</div>').firstElementChild!
     reg.getOrAssignRef(card)
 
     const match = sm.findBestMatch("Target", "text")
     expect(match).not.toBeNull()
-    expect(match?.element).toBe(card)
+    expect(match && "element" in match && match.element).toBe(card)
   })
 
   test("still honors the role filter for non-text roles", async () => {
     const { reg, sm } = await freshSetup()
-    const btn = document.createElement("button")
-    btn.textContent = "Submit"
-    document.body.appendChild(btn)
+    const root = makeRoot('<button>Submit</button><a href="#">Submit</a>')
+    const btn = root.firstElementChild!
     reg.getOrAssignRef(btn)
-    const link = document.createElement("a")
-    link.setAttribute("href", "#")
-    link.textContent = "Submit"
-    document.body.appendChild(link)
+    const link = root.lastElementChild!
     reg.getOrAssignRef(link)
 
     const buttonMatch = sm.findBestMatch("Submit", "button")
-    expect(buttonMatch?.element.tagName).toBe("BUTTON")
+    expect(buttonMatch && "element" in buttonMatch && buttonMatch.element.tagName).toBe("BUTTON")
     const linkMatch = sm.findBestMatch("Submit", "link")
-    expect(linkMatch?.element.tagName).toBe("A")
+    expect(linkMatch && "element" in linkMatch && linkMatch.element.tagName).toBe("A")
   })
 })

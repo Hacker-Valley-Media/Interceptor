@@ -1,6 +1,31 @@
 # macOS Command Catalog
 
-Full surface for `interceptor macos *`. Reference doc — load when you need flag-level detail. For task procedures, see `workflows/`. For the background-first contract that governs all input verbs, see `background-first.md`.
+Use `interceptor desktop --help` for the host provider and `interceptor macos --help` for Mac commands. See [Background first](background-first.md) for focus and input rules.
+
+## Desktop commands on Mac
+
+Check `interceptor desktop capabilities` for the provider, permissions and limits. On Mac, `compound` covers `open`, `read` and `act`. Check each result, since an available provider does not guarantee access to a particular app.
+
+```bash
+interceptor desktop apps
+interceptor desktop open com.apple.MobileSMS           # Messages by bundle ID
+interceptor desktop windows --app com.apple.MobileSMS  # Window refs and numeric window IDs
+interceptor desktop read --app com.apple.MobileSMS     # Targeted tree, app name and PID
+interceptor desktop inspect --app com.apple.MobileSMS  # Compare target and frontmost
+interceptor desktop find "Search" --app com.apple.MobileSMS
+interceptor desktop act <ref> --app com.apple.MobileSMS  # Press a fresh ref and return the tree
+```
+
+For `target_ambiguous`, use a bundle ID or a current PID from `apps`. Both `interceptor desktop open --pid <pid>` and `interceptor desktop read --pid <pid>` select a running process. Never reuse a PID after relaunch. For a text field, use `interceptor desktop act <ref> "hello" --app "TextEdit"` with a fresh ref from TextEdit.
+
+For MCP, select `interceptor_desktop` or `interceptor_macos` and pass each argument as a separate string. Keep permissions scoped to the selected tool. Start with a shallow tree so a long result doesn't hide the app name or PID. Increase `--depth` or use `find` to reach deeper controls.
+
+| Tool | Open | Read |
+|---|---|---|
+| `interceptor_desktop` | `{"verb":"open","args":["com.apple.MobileSMS","--depth","1"]}` | `{"verb":"read","args":["--app","com.apple.MobileSMS","--depth","3"]}` |
+| `interceptor_macos` | `{"verb":"open","args":["Messages","--depth","1"]}` | `{"verb":"read","args":["--app","Messages","--depth","3"]}` |
+
+Both forms also accept `open --app <name>`. `--out <path>` and `--region` on `screenshot` exist only with the `macos` prefix. `desktop screenshot` writes no file for `--out` (it warns, and the image comes back in the output; use `--save`), and refuses `--region` and points to a window or display capture.
 
 ## Compound
 
@@ -10,7 +35,8 @@ Run `interceptor help macos` for the full list of first-level commands, includin
 interceptor macos open "Finder"                # Tree + windows (background-first)
 interceptor macos open "Finder" --activate     # Explicit foregrounding
 interceptor macos read --app "Mail"            # AX tree; another app stays focused
-interceptor macos act <ref>                    # Click + wait + updated tree (AX press)
+interceptor macos act <ref>                    # Press and report changes since the last read
+interceptor macos act <ref> --tree             # Include the full tree
 interceptor macos act <ref> "hello"            # AX value-set (no focus change)
 interceptor macos inspect                      # Tree + apps + target (the inspected app) + frontmost (the app the user is in)
 ```
@@ -31,11 +57,9 @@ interceptor macos inspect                      # Tree + apps + target (the inspe
 interceptor macos apps
 interceptor macos windows --app "Brave Browser"
 interceptor macos app activate "Brave Browser"  # FOCUS CHANGE — only when user asks
-interceptor macos app hide / unhide / quit "X"
-interceptor macos app move "Brave Browser" 0 0
-interceptor macos app resize "Brave Browser" 1440 900
+interceptor macos app hide "X"                 # Also accepts unhide or quit
 interceptor macos frontmost
-interceptor macos move <ref> --width N --height M
+interceptor macos move <ref> --x 0 --y 25
 interceptor macos resize <ref> --width N --height M
 ```
 
@@ -46,7 +70,7 @@ interceptor macos resize <ref> --width N --height M
 ```bash
 interceptor macos tree --app "X"                # Auto-wakes Electron via AXManualAccessibility
 interceptor macos tree --app "X" --filter interactive --depth 6
-interceptor macos tree --app "X" --filter all|labels
+interceptor macos tree --app "X" --filter all
 interceptor macos find "Save" --app "X"
 interceptor macos find "Send" --app "X" --role button
 interceptor macos focused --app "X"
@@ -112,8 +136,11 @@ Rules: `--secret` and literal text are mutually exclusive. Never ask the user to
 ## Capture + Screenshot
 
 ```bash
-interceptor macos screenshot --app "X" --save --target-max-long-edge 1568
+interceptor macos screenshot --app "X" --save --target-max-long-edge 1568   # --save takes no path: one auto-named file in the current folder
+interceptor macos screenshot --app "X" --out /tmp/x.png   # Write to that new file (.png/.jpg/.jpeg/.webp picks the format; never overwrites)
 interceptor macos screenshot --window <windowId>   # numeric windowId from `macos windows`, not its ref; a ref fails
+interceptor macos screenshot --window <windowId> --region 0,0,400,300   # one part of it: x,y,width,height in points from the capture's top-left, cropped before resize
+interceptor macos screenshot --window <windowId> --region=0,0,80,40 --out /tmp/crop.png   # one region only
 interceptor macos capture start | status | frame | stop
 interceptor macos camera list | start [--device <id|name>] [--fps N] [--prompt] | frame [--out <path>] [--max-long-edge N] | status | stop
 interceptor macos stream start | list | frame | stop

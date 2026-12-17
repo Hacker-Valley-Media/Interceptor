@@ -42,6 +42,35 @@ function pageCommPatterns(filtered: string[]): string[] {
   )
 }
 
+/**
+ * A header rule for every site (the default, as always), or with
+ * `--domain <host>` for that host and its subdomains only. The scoped rule is
+ * a separate action type so that an older extension refuses it.
+ */
+function headerRule(filtered: string[], operation: "set" | "remove"): { type: string; [key: string]: unknown } {
+  const i = filtered.indexOf("--domain")
+  // No --domain: exactly what was always sent, whatever the words are.
+  if (i === -1) return { type: "headers_modify", rules: [operation === "set" ? { operation, header: filtered[2], value: filtered[3] } : { operation, header: filtered[2] }] }
+  const domain = (filtered[i + 1] ?? "").trim().toLowerCase()
+  if (!/^(?=.{1,253}$)[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/.test(domain)) throw new Error("headers --domain takes a host name such as api.example.com (no scheme, port or path)")
+  // A scoped rule is strict about its words: a half-read command must not set or strip the wrong header.
+  const words = filtered.filter((_, at) => at !== i && at !== i + 1).slice(2)
+  const usage = operation === "set" ? "headers add <name> <value> --domain <host>" : "headers remove <name> --domain <host>"
+  // A word that starts with -- is a flag, never a header name or value: `add X-Test --reload` must not set "--reload".
+  if (words.length !== (operation === "set" ? 2 : 1) || words.some(w => !w || w.startsWith("--"))) throw new Error(`usage: interceptor ${usage}`)
+  const rule = operation === "set" ? { operation, header: words[0], value: words[1] } : { operation, header: words[0] }
+  return { type: "headers_modify_scoped", domain, rules: [rule] }
+}
+
+/** Said on stderr when a header rule is set for every site. */
+export const GLOBAL_HEADER_RULE_WARNING =
+  "this rule changes requests to every site in this browser profile and stays after a restart, until 'interceptor headers clear'. Pass --domain <host> to limit it to one site."
+
+/** The stderr line for a header action, or nothing: only a rule for every site is warned about. */
+export function headerRuleWarning(action: { type: string; rules?: unknown }): string | undefined {
+  return action.type === "headers_modify" && Array.isArray(action.rules) && action.rules.length > 0 ? `warning: ${GLOBAL_HEADER_RULE_WARNING}` : undefined
+}
+
 export function parseNetworkCommand(filtered: string[]): Action {
   const cmd = filtered[0]
 
@@ -143,10 +172,12 @@ export function parseNetworkCommand(filtered: string[]): Action {
     case "headers":
       switch (filtered[1]) {
         case "add":
-          return { type: "headers_modify", rules: [{ operation: "set", header: filtered[2], value: filtered[3] }] }
+          return headerRule(filtered, "set")
         case "remove":
-          return { type: "headers_modify", rules: [{ operation: "remove", header: filtered[2] }] }
+          return headerRule(filtered, "remove")
         case "clear":
+          // It removes every header rule. Taking a host here would read as "only that host" and still clear them all.
+          if (filtered.includes("--domain")) throw new Error("headers clear removes every header rule and takes no --domain")
           return { type: "headers_modify", rules: [] }
         default:
           console.error("error: unknown headers subcommand. Use: add, remove, clear")

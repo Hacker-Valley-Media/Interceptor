@@ -131,6 +131,52 @@ enum FocusPlan: Equatable {
     }
 }
 
+/// After AX refuses an action, only the element's own window may receive the click.
+struct RefClickFallback: Sendable {
+    /// Coded, with the delivery count: an uncoded reply reached `desktop click` as
+    /// "outcome unknown" although nothing had been clicked, and named no next step.
+    static func nothingClicked(_ error: AXError) -> [String: Any] {
+        WireFormat.failure("unsupported_target",
+                           "accessibility action failed (code \(error.rawValue)); nothing was clicked. Read the app again before another attempt: the element has no usable frame, its window is not on screen, or the background click could not be posted.",
+                           details: ["dispatched": false, "delivered": 0])
+    }
+
+    var windowID: @Sendable (AXUIElement, any AXTransport) -> CGWindowID? = BackgroundInput.windowID
+    var windows: @Sendable () -> [WindowInfo] = BackgroundInput.onScreenWindows
+    var click: @Sendable (WindowInfo, CGPoint) -> Bool = { window, point in
+        cgsWindowInputAvailable && BackgroundInputSession(window: window).click(at: point, right: false, count: 1)
+    }
+
+    func perform(after error: AXError, action: String = kAXPressAction as String, on element: AXUIElement, transport: any AXTransport,
+                 expectedPID: pid_t?, expectedWindow: CGWindowID? = nil, completion: @escaping @Sendable ([String: Any]) -> Void) {
+        // AX may have performed the action before the reply failed.
+        guard error == .actionUnsupported, action == kAXPressAction as String else {
+            completion(AXTypedError.errorDict("Accessibility action failed (code \(error.rawValue)). No fallback click sent. Please verify the target before retrying.",
+                                               code: AXTypedError.productCode(error) ?? "timeout_unknown_outcome", axError: error, dispatched: true))
+            return
+        }
+        guard let frame = axElementFrame(element, transport: transport), frame.size.width > 0, frame.size.height > 0,
+              let x = Int(exactly: frame.midX.rounded(.towardZero)), let y = Int(exactly: frame.midY.rounded(.towardZero)),
+              case (.success, let pid?) = transport.pid(element), pid > 0, expectedPID == nil || expectedPID == pid,
+              let id = windowID(element, transport), expectedWindow == nil || expectedWindow == id else {
+            completion(Self.nothingClicked(error))
+            return
+        }
+        let point = CGPoint(x: frame.midX, y: frame.midY)
+        guard case .found(let window) = BackgroundInput.pick(from: windows(), pid: pid, request: WindowRequest(windowID: id), point: point) else {
+            completion(Self.nothingClicked(error))
+            return
+        }
+        DispatchQueue.global().async {
+            guard click(window, point) else {
+                completion(Self.nothingClicked(error))
+                return
+            }
+            completion(WireFormat.success("ok (clicked in the background at \(x),\(y) after the accessibility action failed)"))
+        }
+    }
+}
+
 /// One gesture against one window. Create, post, discard.
 final class BackgroundInputSession: @unchecked Sendable {
     let window: WindowInfo

@@ -1,7 +1,7 @@
 import { getOrAssignRef, refMetadata, pruneStaleRefs } from "./ref-registry"
 import { getEffectiveRole, getAccessibleName } from "./a11y-tree"
 import { getRelevantAttrs, buildSelector, hasOwnPointerCursor } from "./element-tree"
-import { safeValue } from "./sensitive"
+import { isReadOnlyTextBox, safeValue, textBoxVisible } from "./sensitive"
 
 export interface IndexedElement {
   index: number
@@ -43,6 +43,7 @@ export function walkWithShadow(root: Node, callback: (el: Element) => void) {
 
 export function isVisible(el: Element, style: CSSStyleDeclaration = getComputedStyle(el)): boolean {
   if (style.visibility === "hidden" || style.display === "none") return false
+  if (isReadOnlyTextBox(el) && !textBoxVisible(el)) return false
   const pos = style.position
   if (pos !== "fixed" && pos !== "sticky") {
     if (!(el as HTMLElement).offsetParent && el.tagName !== "BODY") return false
@@ -91,6 +92,23 @@ export function isInteractive(
     if (hasOwnPointerCursor(style.cursor, parentCursor)) return true
   }
   return false
+}
+
+/**
+ * Give every visible interactive element a ref, as a read would, without
+ * renumbering the index map a `state` read handed out. `find` and the
+ * name-addressed actions search refs, so they call this first.
+ */
+export function assignInteractiveRefs(): void {
+  if (!document.body) return
+  walkWithShadow(document.body, (el) => {
+    const style = getComputedStyle(el)
+    if (!isInteractive(el, INTERACTIVE_TAGS, INTERACTIVE_ROLES, style) || !isVisible(el, style)) return
+    const refId = getOrAssignRef(el)
+    if (!refMetadata.has(refId)) {
+      refMetadata.set(refId, { role: getEffectiveRole(el, style), name: getAccessibleName(el), tag: el.tagName.toLowerCase(), value: safeValue(el).slice(0, 40) })
+    }
+  })
 }
 
 export function getInteractiveElements(): IndexedElement[] {

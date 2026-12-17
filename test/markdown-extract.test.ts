@@ -1,28 +1,10 @@
 /// <reference lib="dom" />
-import { describe, expect, test, mock } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
-
-try { GlobalRegistrator.register() } catch { /* already registered */ }
-
-mock.module("../extension/src/content/element-discovery", () => ({
-  isVisible: (el: Element) => {
-    if (!el.isConnected) return false
-    let cur: Element | null = el
-    while (cur) {
-      const style = (cur as HTMLElement).style
-      if (style?.display === "none" || style?.visibility === "hidden") return false
-      cur = cur.parentElement
-    }
-    return true
-  },
-}))
-
+import { makeRoot as root } from "./helpers/layout"
 import { renderMarkdown } from "../extension/src/content/data/markdown-extract"
 
-function root(html: string): Element {
-  document.body.innerHTML = html
-  return document.body
-}
+try { GlobalRegistrator.register() } catch { /* already registered */ }
 
 describe("renderMarkdown", () => {
   test("S1 fixture pattern — bold + plain prose are visually distinct", () => {

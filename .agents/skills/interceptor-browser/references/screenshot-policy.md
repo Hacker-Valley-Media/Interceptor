@@ -8,7 +8,7 @@ VLM-aware screenshot budgeting. Reference doc — load when you need to justify 
 interceptor screenshot --save --format webp --target-max-long-edge 1568 --quality 85
 ```
 
-Produces a small WebP on disk (~50–100 KB for a typical full page) and a path-only response. Every flag is load-bearing.
+Produces a WebP on disk and reports its path. Use `--no-fallback` to prevent a pixel retry from borrowing focus.
 
 ## Auto-fallback and `--no-fallback`
 
@@ -45,15 +45,9 @@ Pick the lowest ceiling your consumer supports. The default of `1568` covers Son
 - Default WebP quality is 85. PNG/JPEG default to 92.
 - Choose PNG only for archival use cases (lossless evidence, regression baselines).
 
-## Why `--save`
+## Where the image goes
 
-Without it, the screenshot bytes ride in the response inline as a base64 `dataUrl`. Even at WebP-q85 sizes, that inflates context. With `--save`:
-- Bytes are written to disk in the CLI's CWD.
-- The `dataUrl` field is **stripped** from the structured result.
-- Stdout returns `{ filePath, format, size, width, height, mode }`.
-- The path can be re-read on demand; the context window never bloats.
-
-Use `--save` whenever you don't need to re-attach the image immediately.
+Plain text mode writes under `$TMPDIR/interceptor/screenshots` and prints `filePath`. Use `--out <path>` for a named file or `--save` for an automatic name in the current directory. With no file option, `--data-url` or `--json` includes the image inline.
 
 ## Full flag reference
 

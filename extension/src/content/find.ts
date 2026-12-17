@@ -1,13 +1,14 @@
 import { findBestMatch } from "./semantic-match"
 import { refRegistry } from "./ref-registry"
-import { isVisible } from "./element-discovery"
+import { assignInteractiveRefs, isVisible } from "./element-discovery"
 import { getEffectiveRole, getAccessibleName } from "./a11y-tree"
 import { scrollIntoViewIfNeeded, dispatchClickSequence } from "./input-simulation"
 import { handleInputText, handleCheck } from "./actions/type"
-import { isSensitive, safeText } from "./sensitive"
+import { isSensitive } from "./sensitive"
+import { readableText } from "./data/page-text"
 
 type Action = { type: string; [key: string]: unknown }
-type ActionResult = { success: boolean; error?: string; warning?: string; data?: unknown }
+type ActionResult = { success: boolean; error?: string; warning?: string; data?: unknown; delivered?: boolean }
 
 export type TextFindMatch = {
   start: number
@@ -40,6 +41,28 @@ export type ElementFindResult = {
 }
 
 /**
+ * The comparison form of text for `find`: the whole string in lower case (so
+ * "ΟΣ" still matches "ος"), with a non-breaking space read as a space
+ * (Wikipedia writes "Designed\u00a0by", and a search for "Designed by" found
+ * nothing). `span` turns a match in the folded text back into offsets in the
+ * original: a letter whose lower case is longer ("İ") used to shift every
+ * later match by one character.
+ */
+export function foldForFind(text: string): { folded: string; span: (start: number, length: number) => [number, number] } {
+  const folded = text.toLowerCase().replaceAll("\u00a0", " ")
+  if (folded.length === text.length) return { folded, span: (start, length) => [start, start + length] }
+  const starts: number[] = [], ends: number[] = []
+  let at = 0
+  for (const ch of text) {
+    for (let k = ch.toLowerCase().length; k > 0; k--) { starts.push(at); ends.push(at + ch.length) }
+    at += ch.length
+  }
+  // Lower case is worked out for the whole string; if that ever disagrees with letter by letter, stay inside the text.
+  const clamp = (i: number) => Math.max(0, Math.min(text.length, i))
+  return { folded, span: (start, length) => [clamp(starts[start] ?? start), clamp(ends[start + length - 1] ?? start + length)] }
+}
+
+/**
  * Literal, case-insensitive rendered-text matcher. It intentionally scans the
  * complete supplied snapshot; `limit` only caps emitted matches, never the
  * examined page text. Keeping this helper DOM-free makes the contract directly
@@ -57,13 +80,13 @@ export function findRenderedText(
   let total = 0
 
   if (query.length > 0) {
-    const haystack = renderedText.toLowerCase()
-    const needle = query.toLowerCase()
+    const { folded: haystack, span } = foldForFind(renderedText)
+    const needle = foldForFind(query).folded
     let from = 0
     while (from <= haystack.length - needle.length) {
-      const start = haystack.indexOf(needle, from)
-      if (start === -1) break
-      const end = start + query.length
+      const hit = haystack.indexOf(needle, from)
+      if (hit === -1) break
+      const [start, end] = span(hit, needle.length)
       total++
       if (matches.length < boundedLimit) {
         const snippetStart = Math.max(0, start - contextChars)
@@ -79,7 +102,7 @@ export function findRenderedText(
       }
       // Browser find advances past the current literal occurrence. This also
       // guarantees progress for all non-empty queries.
-      from = end
+      from = hit + needle.length
     }
   }
 
@@ -144,39 +167,61 @@ export async function handleFindElement(action: Action): Promise<ActionResult> {
   const data: Record<string, unknown> = { query, mode }
 
   if (mode !== "elements") {
-    data.text = findRenderedText(document.body ? safeText(document.body, true) : "", query, limit)
+    data.text = findRenderedText(document.body ? readableText(document.body, true) : "", query, limit)
   }
   if (mode !== "text") {
+    // Refs exist only for elements a read has listed. Without this a find on a
+    // page that was never read matched no control at all.
+    assignInteractiveRefs()
     data.elements = findAccessibleElements(query, role, limit)
   }
 
   return { success: true, data }
 }
 
+/**
+ * A `role:name` that matched no control. It used to read "no matching element found (score < 30)",
+ * an internal number, and the CLI added "Delivery is unverified" though the page was never touched.
+ * Fixed wording, with `delivered: false` so no caller adds that: a name must be the control's full
+ * name, and the page read shows the names and refs.
+ */
+const NO_EXACT_MATCH: ActionResult = Object.freeze({
+  success: false, delivered: false,
+  error: "no control has exactly that role and name; nothing was sent. Use the control's full name as the page read shows it, or its ref.",
+})
+
 export async function handleSemanticResolve(action: Action): Promise<ActionResult> {
+  assignInteractiveRefs()
   const match = findBestMatch(action.name as string, action.role as string)
   if (!match) return { success: false, error: `no element matching ${action.role}:${action.name}` }
+  if ("error" in match) return match
   return { success: true, data: { ref: match.refId, role: match.role, name: match.name, score: match.score } }
 }
 
 export async function handleFindAndClick(action: Action): Promise<ActionResult> {
+  assignInteractiveRefs()
   const match = findBestMatch(action.name as string | undefined, action.role as string | undefined, action.text as string | undefined)
-  if (!match) return { success: false, error: "no matching element found (score < 30)" }
+  if (!match) return NO_EXACT_MATCH
+  if ("error" in match) return match
   scrollIntoViewIfNeeded(match.element)
   dispatchClickSequence(match.element, action.x as number | undefined, action.y as number | undefined)
   return { success: true, data: { matched: { ref: match.refId, role: match.role, name: match.name, score: match.score }, actionResult: `clicked [${match.refId}]` } }
 }
 
 export async function handleFindAndType(action: Action): Promise<ActionResult> {
+  assignInteractiveRefs()
   const match = findBestMatch(action.name as string | undefined, action.role as string | undefined, action.text as string | undefined)
-  if (!match) return { success: false, error: "no matching element found (score < 30)" }
+  if (!match) return NO_EXACT_MATCH
+  if ("error" in match) return match
   const typeResult = await handleInputText({ type: "input_text", ref: match.refId, text: action.inputText as string, clear: action.clear, sensitive: action.sensitive })
   return { ...typeResult, data: { matched: { ref: match.refId, role: match.role, name: match.name, score: match.score }, actionResult: typeResult } }
 }
 
 export async function handleFindAndCheck(action: Action): Promise<ActionResult> {
+  assignInteractiveRefs()
   const match = findBestMatch(action.name as string | undefined, action.role as string | undefined, action.text as string | undefined)
-  if (!match) return { success: false, error: "no matching element found (score < 30)" }
+  if (!match) return NO_EXACT_MATCH
+  if ("error" in match) return match
   const checkResult = await handleCheck({ type: "check", ref: match.refId, checked: action.checked })
   return { success: true, data: { matched: { ref: match.refId, role: match.role, name: match.name, score: match.score }, actionResult: checkResult } }
 }

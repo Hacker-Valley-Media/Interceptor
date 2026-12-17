@@ -16,6 +16,10 @@ describe("window action tab routing", () => {
     }
   })
 
+  test("capabilities answers without a tab, so an empty group can ask", () => {
+    expect(needsTab("capabilities")).toBe(false)
+  })
+
   test("page actions still require a tab", () => {
     expect(needsTab("click")).toBe(true)
     expect(needsTab("evaluate")).toBe(true)

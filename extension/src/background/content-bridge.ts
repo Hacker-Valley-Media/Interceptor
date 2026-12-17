@@ -125,8 +125,12 @@ export async function sendToContentScript(
   action: { type: string; [key: string]: unknown },
   frameId?: number
 ): Promise<unknown> {
+  // The content script answered and refused before touching the page (`delivered: false`): that is
+  // final on every attempt, whatever its message says. Retrying one could click a control that
+  // appeared in the meantime, after the caller was already told nothing was sent.
+  const refused = (result: { success: boolean }) => !result.success && (result as { delivered?: unknown }).delivered === false
   const first = await sendToContentScriptOnce(tabId, action, frameId)
-  if (first.success || !shouldRetryContentScript(first.error)) return first
+  if (first.success || refused(first) || !shouldRetryContentScript(first.error)) return first
 
   // A dead reply channel on a DELIVERED input action must not trigger a blind
   // re-execution — the action may have landed (a click that navigates tears
@@ -149,7 +153,7 @@ export async function sendToContentScript(
   // missing-script states.
   await new Promise(resolve => setTimeout(resolve, 250))
   const retryWithoutInject = await sendToContentScriptOnce(tabId, action, frameId)
-  if (retryWithoutInject.success) return retryWithoutInject
+  if (retryWithoutInject.success || refused(retryWithoutInject)) return retryWithoutInject
   const secondGuard = await inputReplayGuard(tabId, action, retryWithoutInject)
   if (secondGuard) return secondGuard
   // Reinjection follows only a recoverable delivery failure.
@@ -170,7 +174,7 @@ export async function sendToContentScript(
   }
 
   const retried = await sendToContentScriptOnce(tabId, action, frameId)
-  if (retried.success) return retried
+  if (retried.success || refused(retried)) return retried
   const thirdGuard = await inputReplayGuard(tabId, action, retried)
   if (thirdGuard) return thirdGuard
 
@@ -410,6 +414,11 @@ export function describeCondition(a: WaitConditionAction): string {
  * loads is retried until the deadline. A timeout of 0 checks once (verify).
  */
 const SINGLE_CHECK_MS = 5_000
+// The last poll of a wait gets only what is left of the budget, often a
+// millisecond. A poll given less than this that goes unanswered says nothing
+// about the page: 68 of 166 wait timeouts in a month of real sessions ended
+// "page not readable yet" on pages that had answered every earlier poll.
+const STARVED_POLL_MS = 50
 
 export async function waitCondition(
   tabId: number,
@@ -423,6 +432,7 @@ export async function waitCondition(
   // Whether the last look actually read the page. A wait that ends without
   // one reports met: null, so verify says unverifiable rather than failed.
   let readable = false
+  let polls = 0
   for (;;) {
     let met = false
     if (action.kind === "url") {
@@ -438,10 +448,11 @@ export async function waitCondition(
       // wait past its deadline; a reply after that is ignored. A single check
       // (timeout 0, as verify sends) gets a few seconds.
       let timer: ReturnType<typeof setTimeout> | undefined
+      let deadlineWon = false
       const bound = timeout === 0 ? SINGLE_CHECK_MS : Math.max(1, timeout - (Date.now() - start))
       const reply = await Promise.race([
         check,
-        new Promise<ContentScriptResult>(r => { timer = setTimeout(() => r({ success: false, error: "the page did not answer" }), bound) }),
+        new Promise<ContentScriptResult>(r => { timer = setTimeout(() => { deadlineWon = true; r({ success: false, error: "the page did not answer" }) }, bound) }),
       ])
       if (timer !== undefined) clearTimeout(timer)
       if (reply.success) {
@@ -451,10 +462,15 @@ export async function waitCondition(
         observed = d?.observed ?? observed
       } else if (/unknown wait condition|invalid selector/.test(reply.error ?? "")) {
         return { success: false, error: reply.error }
+      } else if (deadlineWon && timeout > 0 && bound < STARVED_POLL_MS && polls > 0) {
+        // Out of budget before the page could answer: what the previous poll
+        // saw (readable or not) still stands. A page that answered with an
+        // error in that window (a disconnect) is not readable, as before.
       } else {
         readable = false
         observed = `page not readable yet (${reply.error ?? "no reply"})`
       }
+      polls++
     }
     const elapsed = Date.now() - start
     if (met) return { success: true, data: { met: true, elapsed, observed } }

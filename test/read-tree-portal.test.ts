@@ -1,47 +1,11 @@
 /// <reference lib="dom" />
 
-import { describe, expect, test, mock } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
-
-try { GlobalRegistrator.register() } catch { /* already registered */ }
-
-// happy-dom has no layout engine, so the real isVisible() (which inspects
-// getBoundingClientRect / offsetParent) can't run here. This stub reproduces
-// the exact production failure mode we are fixing: a portal / popper wrapper
-// that is laid out at `position:fixed` but reports a zero-area box for a frame
-// before Floating UI positions it. We mark such a wrapper with
-// `data-zero-area` and have isVisible() return false for it — just as the real
-// rect-based isVisible() would during that frame.
-mock.module("../extension/src/content/element-discovery", () => ({
-  isVisible: (el: Element) => {
-    if (!el.isConnected) return false
-    let cur: Element | null = el
-    while (cur) {
-      const style = (cur as HTMLElement).style
-      if (style?.display === "none" || style?.visibility === "hidden") return false
-      cur = cur.parentElement
-    }
-    // Simulate a zero-area box (real isVisible would reject rect 0x0).
-    if (el.getAttribute("data-zero-area") === "true") return false
-    return true
-  },
-  isInteractive: (el: Element) => {
-    const tag = el.tagName
-    if (tag === "BUTTON" || tag === "A" || tag === "INPUT") return true
-    const role = el.getAttribute("role")
-    return role === "menuitem" || role === "button"
-  },
-  INTERACTIVE_TAGS: new Set(["BUTTON", "A", "INPUT", "TEXTAREA", "SELECT"]),
-  INTERACTIVE_ROLES: new Set(["button", "link", "menuitem"]),
-  getShadowRoot: () => null,
-}))
-
+import { makeRoot } from "./helpers/layout"
 import { buildA11yTree } from "../extension/src/content/a11y-tree"
 
-function makeRoot(html: string): Element {
-  document.body.innerHTML = html
-  return document.body
-}
+try { GlobalRegistrator.register() } catch { /* already registered */ }
 
 describe("buildA11yTree — portal / out-of-flow visibility", () => {
   test("descends into a zero-area FIXED portal wrapper and emits its menuitems", () => {

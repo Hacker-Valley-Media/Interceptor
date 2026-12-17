@@ -33,3 +33,55 @@ test("verify is read tier; run is exec tier so it cannot bypass step gating", ()
   expect(classify("local", "run", ["-"]).tier).toBe("exec")
   expect(classify("browser", "run", ["-"]).tier).toBe("exec")
 })
+
+// The native tools batch the same way the browser tool does.
+test("macOS, desktop and iOS steps run as that surface's sub-commands, in order", async () => {
+  for (const surface of ["macos", "desktop", "ios"] as const) {
+    const seen: string[][] = []
+    const fake = async (s: string, _verb: string, _args: string[], _session: unknown, _flags: unknown, cliArgs: string[]) => {
+      seen.push([s, ...cliArgs])
+      return { content: [{ type: "text" as const, text: "ok" }] }
+    }
+    const r = await runSteps([{ verb: "tree", args: ["--app", "Finder"] }, { verb: "screenshot" }], session, {}, fake as never, surface)
+    expect(r.isError).toBeUndefined()
+    expect(seen).toEqual([[surface, surface, "tree", "--app", "Finder"], [surface, surface, "screenshot"]])
+    const text = r.content.map(c => (c as { text?: string }).text).join("\n")
+    expect(text).toContain("[1/2] tree --app Finder")
+    expect(text).toContain("2/2 steps ok")
+  }
+})
+
+test("a native step the gate refuses stops the list before anything runs", async () => {
+  // `script` is exec tier on macOS: refused without operator allowance, so no process is spawned.
+  const r = await runSteps([{ verb: "script", args: ["--jsc", "1+1"] }, { verb: "windows" }], session, {}, undefined, "macos")
+  expect(r.isError).toBe(true)
+  const text = r.content.map(c => (c as { text?: string }).text).join("\n")
+  expect(text).toContain("[1/2] script --jsc 1+1  (failed)")
+  expect(text).toContain("stopped at step 1 of 2")
+  expect(text).not.toContain("[2/2]")
+})
+
+test("the native tools publish steps, and verb is no longer required", async () => {
+  const { buildServer } = await import("../cli/mcp/server")
+  const { Client } = await import("@modelcontextprotocol/sdk/client/index.js")
+  const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js")
+  const server = buildServer("darwin")
+  const client = new Client({ name: "steps-fixture", version: "1" })
+  const [a, b] = InMemoryTransport.createLinkedPair()
+  try {
+    await server.connect(a)
+    await client.connect(b)
+    const { tools } = await client.listTools()
+    for (const name of ["interceptor_macos", "interceptor_desktop", "interceptor_ios"]) {
+      const schema = tools.find(t => t.name === name)!.inputSchema as { properties: Record<string, any>; required?: string[] }
+      expect(schema.properties.steps.items.properties.verb.enum).toEqual(schema.properties.verb.enum)
+      expect(schema.required ?? []).not.toContain("verb")
+    }
+    const none = await client.callTool({ name: "interceptor_macos", arguments: {} })
+    expect(none.isError).toBe(true)
+    expect(JSON.stringify(none.content)).toContain("needs a verb, or steps")
+  } finally {
+    await client.close()
+    await server.close()
+  }
+})

@@ -1,3 +1,4 @@
+import { documentFacts } from "./content/data/page-facts"
 import "./content/canvas-bridge"
 import "./content/dom-observer"
 import "./content/monitor"
@@ -52,7 +53,11 @@ if (!__interceptorContentAlreadyLoaded) watchCredentialReveals(document)
 if (!__interceptorContentAlreadyLoaded) chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.type === "execute_action") {
     handleAction(msg.action)
-      .then(sendResponse)
+      // `open --title`: the title is taken with the read itself, so both are one document.
+      // `withPage`: so are the document's own HTTP status and address (data/page-facts.ts).
+      .then(result => sendResponse(result?.success && (msg.action?.withTitle === true || msg.action?.withPage === true)
+        ? { ...result, ...(msg.action.withTitle === true ? { title: document.title } : {}), ...(msg.action.withPage === true ? documentFacts() : {}) }
+        : result))
       .catch((err: Error) => sendResponse({ success: false, error: err.message }))
     return true
   }
@@ -171,7 +176,8 @@ async function executeAction(action: Action): Promise<ActionResult> {
         // Ref lines new since the previous whole-page read with the same
         // settings, so `act` can report a revealed control without printing
         // the whole tree. Null when there is no comparable read.
-        const treeAdded = wantsTarget ? null : newTreeLines(`${filter}|${treeFormat}|${action.viewport === true}`, treeOutput)
+        const treeAdded = wantsTarget ? null : newTreeLines(`${filter}|${action.viewport === true}`, treeFormat, treeOutput,
+          (format) => buildA11yTree(document.body, 0, maxDepth, filter, includeStyle, format === "compact" ? "compact" : "verbose", { viewport: action.viewport === true }))
         return { success: true, data: truncated, ...(treeAdded ? { treeAdded } : {}) }
       }
       case "diff": {

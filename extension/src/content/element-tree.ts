@@ -118,6 +118,16 @@ export function getRelevantAttrs(el: Element): string {
   const selected = el.getAttribute("aria-selected")
   if (selected === "true") attrs.push("selected")
 
+  // A native input already printed its own `checked` above.
+  const ariaChecked = tag === "input" ? null : el.getAttribute("aria-checked")
+  if (ariaChecked) attrs.push(`checked=${ariaChecked.slice(0, 20)}`)
+
+  const current = el.getAttribute("aria-current")
+  if (current && current !== "false") attrs.push(`current=${current.slice(0, 20)}`)
+
+  const valuenow = el.getAttribute("aria-valuenow")
+  if (valuenow) attrs.push(`valuenow=${valuenow.slice(0, 20)}`)
+
   const ariaHidden = el.getAttribute("aria-hidden")
   if (ariaHidden === "true") attrs.push("aria-hidden")
 

@@ -34,6 +34,10 @@ const FENCE_VERBS = new Set([
 
 const IMG_RE = /^data:(image\/[\w.+-]+);base64,([A-Za-z0-9+/=\s]+)$/
 const SAVED_RE = /saved:\s*(\S+)/i
+// The two sentences `open` and `read` print for a hidden tab that read empty
+// (hiddenThinHint, cli/commands/compound.ts). Matched whole, so no other stderr
+// line leaves the fence by beginning the same way.
+export const HIDDEN_HINT = /^hint: this tab is hidden and (?:returned only \d+ characters of text; if the page renders lazily, run 'interceptor tab keepalive (?:\d+|<id>)' and read again|its page has controls but no text after a \d+\.\d s wait; if more is expected, wait for it \('interceptor wait --text "<text>"' or 'interceptor wait --selector "<css>"'\) or run 'interceptor tab keepalive (?:\d+|<id>)' and read again)$/
 const IMG_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|tiff?)$/i
 
 function tryJson(s: string): Record<string, unknown> | undefined {
@@ -94,8 +98,12 @@ export async function toResult(o: ToResultOpts): Promise<McpResult> {
   }
 
   // Success warnings moved to stderr; keep them visible to MCP clients, outside
-  // the fence: they are Interceptor's own words.
-  const warnings = stderr.split("\n").filter(line => line.startsWith("warning: ")).join("\n")
+  // the fence: they are Interceptor's own words. One hint goes with them: a
+  // hidden tab that read empty said so on stderr only, and the client saw a
+  // blank page with nothing to explain it.
+  const hint = o.surface === "browser" && (o.verb === "open" || o.verb === "read")
+    ? stderr.split("\n").find(line => HIDDEN_HINT.test(line)) : undefined
+  const warnings = [...stderr.split("\n").filter(line => line.startsWith("warning: ")), ...(hint ? [hint] : [])].join("\n")
   const warningContent = warnings ? [{ type: "text" as const, text: warnings }] : []
 
   // Image payload — dataUrl in JSON, or a saved image file.
@@ -131,9 +139,12 @@ export async function toResult(o: ToResultOpts): Promise<McpResult> {
   // Text (default). Fence content-bearing reads.
   let text = stdout.trim()
   const fromStdout = !!text
-  if (!text) text = stderr.trim() || "ok"
-  if (o.fenceEnabled && FENCE_VERBS.has(o.verb)) text = fence(o.verb, text)
+  // With nothing on stdout the reply is stderr. The hidden-tab hint is lifted
+  // out of it first, so it is not fenced as if the page had written it.
+  if (!text) text = (hint ? stderr.split("\n").filter(line => line !== hint).join("\n") : stderr).trim() || (hint ? "" : "ok")
+  if (text && o.fenceEnabled && FENCE_VERBS.has(o.verb)) text = fence(o.verb, text)
   if (fromStdout && warnings) text = `${text}\n${warnings}`
+  else if (hint) text = text ? `${text}\n${hint}` : hint
 
   const result: McpResult = { content: [{ type: "text", text }] }
   if (json) result.structuredContent = Array.isArray(json) ? { items: json } : json

@@ -98,10 +98,10 @@ const POWER = ["--interval", "--since"]
 
 const VALUE_FLAGS_BY_CMD: Record<string, string[]> = {
   // compound
-  open: COMPOUND, read: COMPOUND, act: [...COMPOUND, "--until"], inspect: COMPOUND,
+  open: COMPOUND, read: COMPOUND, act: [...COMPOUND, "--until", "--dialog", "--dialog-text"], inspect: COMPOUND,
   websearch: COMPOUND, search: COMPOUND,
   // state
-  state: STATE, tree: STATE, diff: STATE, find: STATE, text: STATE, html: STATE,
+  state: STATE, tree: [...STATE, "--tree-format"], diff: STATE, find: STATE, text: STATE, html: STATE,
   // actions
   click: CLICK, type: ACTIONS, select: ACTIONS, focus: ACTIONS, blur: ACTIONS,
   hover: ACTIONS, drag: ACTIONS, dblclick: ACTIONS, rightclick: ACTIONS,
@@ -111,7 +111,7 @@ const VALUE_FLAGS_BY_CMD: Record<string, string[]> = {
   // tabs (window carries the resize value flags; the rest are boolean-only)
   tabs: [], tab: [], window: WINDOW, frames: [], session: [],
   // network
-  network: NET, net: [...NET, "--domain", "--mime", "--max-bytes", "--timeout"], headers: NET,
+  network: NET, net: [...NET, "--domain", "--mime", "--max-bytes", "--timeout"], headers: [...NET, "--domain"],
   // screenshot
   screenshot: [...SCREENSHOT, "--out"], canvas: SCREENSHOT, capture: SCREENSHOT, ocr: SCREENSHOT,
   // data
@@ -159,7 +159,7 @@ const RESEARCH_BOOL = ["--capture", "--full", "--stdin", "--no-research-hint"]
 const SKILLS_BOOL = ["--all", "--force", "--no-skills-hint"]
 
 const BOOLEAN_FLAGS_BY_CMD: Record<string, string[]> = {
-  open: COMPOUND_BOOL, read: COMPOUND_BOOL, act: [...COMPOUND_BOOL, "--submit", "--tree"], inspect: COMPOUND_BOOL,
+  open: [...COMPOUND_BOOL, "--title"], read: COMPOUND_BOOL, act: [...COMPOUND_BOOL, "--submit", "--tree"], inspect: COMPOUND_BOOL,
   websearch: COMPOUND_BOOL, search: COMPOUND_BOOL,
   state: STATE_BOOL, tree: STATE_BOOL, diff: STATE_BOOL, find: STATE_BOOL, text: STATE_BOOL, html: STATE_BOOL,
   click: ACTIONS_BOOL, type: ACTIONS_BOOL, select: ACTIONS_BOOL, focus: ACTIONS_BOOL, blur: ACTIONS_BOOL,

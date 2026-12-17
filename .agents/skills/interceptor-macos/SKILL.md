@@ -1,18 +1,13 @@
 ---
 name: interceptor-macos
-description: "Drive native macOS apps via interceptor macos *: AX trees, background click/type/keys/drag/scroll, occluded or minimized window capture, browser chrome, URL bars, OS dialogs, Apple Events, trusted OS input, monitor/replay, overlays, vision, speech, NLP, JSC host utilities, Electron app web-content control via interceptor macos cdp, and in-process app runtime control via interceptor macos runtime. Background-first by contract; only app activate and open --activate move focus. Use for native apps, named browser app routing, window control, cross-app work, and system UI. Not for content inside browser pages."
+description: "Use interceptor macos and interceptor desktop on Mac to open, read and control native apps in the background. Covers AX trees, click/type/keys/drag/scroll, occluded or minimized window capture, browser chrome, URL bars, OS dialogs, Apple Events, trusted OS input, monitor/replay, overlays, vision, speech, NLP, JSC host utilities, Electron app web content via interceptor macos cdp, and in-process app control via interceptor macos runtime. Use for native apps, named browser app routing, window control, cross-app work, and system UI. Use interceptor-browser for content inside browser pages."
 metadata:
   short-description: Drive native macOS apps via the interceptor CLI; background-first
 ---
 
-<!--
-Reserved namespace: `.agents/skills/interceptor-windows/` is reserved for a future
-Windows surface (UIA, Win32 input, ETW). It does not exist yet — do not stub it.
--->
-
 # Interceptor macOS
 
-Agent-operator skill for the macOS surface of Interceptor. Use the `interceptor macos *` CLI to drive native macOS applications: AX trees, OS-level trusted input, capture / vision / speech / NLP / Apple Events, monitor-and-replay, overlays. Use `interceptor macos cdp` / `interceptor macos cdp app` for Electron app web contents, and `interceptor macos runtime` for in-process native app runtime control. For content inside a browser tab load `interceptor-browser` instead.
+Use this skill for both `interceptor desktop` and `interceptor macos` on a Mac. Keep the requested prefix. Both reach the Swift bridge, but argument parsing and output differ. Use `interceptor macos cdp` for Electron app web contents, `interceptor macos runtime` for in-process native control, and `interceptor-browser` for browser pages.
 
 The macOS bridge is a Swift daemon launched as a LaunchAgent / `.app` bundle. It uses Apple frameworks including Accessibility, ScreenCaptureKit, AVFoundation, Speech and Vision. Some existing capture and runtime paths also use private CGS symbols or injected runtime access. Check the surface reference and actual capability result; public framework support does not guarantee every private path works on every OS release.
 
@@ -23,21 +18,37 @@ This installed skill is self-contained. Source checkouts also have `AGENTS.md`, 
 ## Fast Path
 
 ```bash
-interceptor status                       # 1. Confirm daemon + bridge are alive
-interceptor macos trust                  # 2. Confirm TCC permissions granted
-interceptor macos open "Finder"          # 3. Tree + windows (background — does NOT raise Finder)
-interceptor macos read                   # 4. AX tree + frontmost info
-interceptor macos act e5                 # 5. AX press of ref e5 — no focus change
-interceptor macos act e3 "hello"         # 6. AX value-set of ref e3 — no focus change
+interceptor status                       # Confirm Full mode and a running bridge
+interceptor macos trust --no-prompt      # Check permissions without asking for them
+interceptor desktop capabilities         # Check the host provider and its limits
+interceptor desktop apps                 # Running names, bundle IDs and PIDs
+interceptor desktop open "Finder"        # Open only when asked. Returns app, PID, windows and tree
+interceptor desktop read --app "Finder"  # Read this app even if another app is in front
 ```
 
-Treat `eN` refs as short-lived. AX state can change between calls; re-read before acting.
+For an already running app, start with a targeted read. A bare `read` targets the frontmost app. Use the name, bundle ID or PID from `apps`. If `desktop` reports `target_ambiguous`, use the bundle ID or `--pid <pid>` even if the list shows only one matching name. Confirm the returned app and PID before acting.
+
+For “iMessage” or “iMessages”, the Mac app is **Messages**. Its bundle ID is `com.apple.MobileSMS`. The desktop examples use it because `desktop open "Messages"` can match multiple processes.
+
+| Task | Desktop on Mac | macOS |
+|---|---|---|
+| Open in the background | `interceptor desktop open com.apple.MobileSMS --depth 1` | `interceptor macos open "Messages" --depth 1` |
+| Check windows | `interceptor desktop windows --app com.apple.MobileSMS` | `interceptor macos windows --app "Messages"` |
+| Read controls | `interceptor desktop read --app com.apple.MobileSMS` | `interceptor macos read --app "Messages"` |
+| Find a control | `interceptor desktop find "Search" --app com.apple.MobileSMS` | `interceptor macos find "Search" --app "Messages"` |
+| Press a control | `interceptor desktop act <ref> --app com.apple.MobileSMS` | `interceptor macos act <ref> --app "Messages"` |
+
+Put the name directly after `open`. `open --app <name>` and `open --pid <pid>` also work with either prefix. If `open` answers `no target app found`, check the spelling against `apps` before retrying.
+
+Use `--depth 1` for a quick identity check. If a large tree gets cut off, narrow the read or use `find` for the control. Use the latest ref from the target app. To fill a field, put the quoted text immediately after the ref. `desktop act` returns the action, ref and fresh tree. Omit `--tree` on this path. If the outcome is unknown, read the target again before any further input.
 
 `macos act` waits until the app stops sending accessibility notifications (100 ms quiet, 1 s cap) and prints what changed since your last read (`added`, `removed`, `changed` lines with refs), not the whole tree; `--tree` adds it. The first act on an app prints the tree as the baseline. `macos type "<text>" --app <name>` sends up to 20 characters per key event; add `--per-char` for an app that drops chunked text. Check a native result with `interceptor verify --app <name> --ax-text "<text>"` or `--window-title "<text>"`.
 
 ## The One Rule
 
-**Only two commands move focus:** `interceptor macos app activate <app>` and `interceptor macos open <app> --activate`. Everything else is background-first by contract — `open` (without `--activate`), all input verbs, all reads, capture, AX, menu, intent dispatch, scroll, drag, vision, overlays. If you call any other command and the user's frontmost app changes, that is a bug — file it. One opt-in asks for a permission and gives focus back: `camera start --prompt` shows the macOS camera prompt, then returns to the app that was in front.
+**Only two commands move focus:** `app activate <app>` and `open <app> --activate`, with either prefix. Everything else stays in the background by contract: `open` without `--activate`, every input verb, reads, capture, menus, scroll, drag, vision and overlays. If any other command changes the user's frontmost app, that is a bug: report it.
+
+**Opening and showing an app are separate requests.** Plain `open` leaves a running app where it is. If the user explicitly asks to bring it forward, use `app activate <app>` or `open <app> --activate` with the same prefix, then check `frontmost`. For Messages, use `interceptor desktop open com.apple.MobileSMS --activate` followed by `interceptor desktop frontmost`. The opt-in `camera start --prompt` shows a permission prompt and returns focus.
 
 **The user is on this Mac too.** Assume the person is working while you work. Never run either focus command to make your own work easier or to test something. Use one only when the user asks for the app to come forward, or when the action truly cannot be done in the background, and then say so first, keep it to one fast batch, and put back the frontmost app and the cursor.
 
@@ -69,7 +80,7 @@ Each workflow is a complete self-contained "you are doing X" procedure. Open the
 | [`references/advanced-domains.md`](references/advanced-domains.md) | Apple Events, container runtime, OS log, fs, URL fetch, file watch |
 | [`references/jsc-host.md`](references/jsc-host.md) | Plain JavaScriptCore host capabilities, flags, scope rules, and pitfalls |
 | [`references/monitor-and-replay.md`](references/monitor-and-replay.md) | Native monitor sessions, replay plans, event sources |
-| [`references/command-catalog.md`](references/command-catalog.md) | Full macOS command surface with flags and examples |
+| [`references/command-catalog.md`](references/command-catalog.md) | Desktop commands on Mac, MCP arguments, macOS flags and examples |
 | [`references/permissions.md`](references/permissions.md) | TCC permissions, microphone re-poll, Dock-icon notes |
 | [`references/cdp-app.md`](references/cdp-app.md) | Electron/Chromium desktop apps via `interceptor macos cdp` / `interceptor macos cdp app` |
 | [`references/native-agent.md`](references/native-agent.md) | In-process native app runtime control via `interceptor macos runtime` |

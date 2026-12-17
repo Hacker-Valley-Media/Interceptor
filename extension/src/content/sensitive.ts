@@ -53,8 +53,30 @@ export function watchCredentialReveals(root: Node): MutationObserver {
 
 export const SECURE_MASK = "***SECURE***"
 
+// GitHub's file viewer uses aria-readonly without the native attribute.
+export function isReadOnlyTextBox(el: Element): el is HTMLTextAreaElement {
+  return el.tagName === "TEXTAREA" && ((el as HTMLTextAreaElement).readOnly || el.getAttribute("aria-readonly") === "true")
+}
+
+export function textBoxVisible(box: Element): boolean {
+  // Unslotted content can have visible styles and no layout box.
+  const rect = box.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) return false
+  // A closed shadow root hides assignedSlot. The browser can still see its ancestors.
+  if (box.checkVisibility?.({ opacityProperty: true, checkOpacity: true, visibilityProperty: true }) === false) return false
+  for (let el: Element | null = box; el; el = el.assignedSlot ?? el.parentElement ?? (el.getRootNode() as ShadowRoot).host) {
+    // A textarea under closed details can retain its layout box.
+    if (el.tagName === "DETAILS" && !el.hasAttribute("open") && !el.querySelector(":scope > summary")?.contains(box)) return false
+    const style = getComputedStyle(el)
+    if (el.hasAttribute("hidden") || style.display === "none" || style.visibility === "hidden" ||
+        style.visibility === "collapse" || style.getPropertyValue("content-visibility") === "hidden" || style.opacity === "0") return false
+  }
+  return true
+}
+
 /** Mask before truncation, including snapshots that may outlive the value. */
 export function safeValue(el: Element): string {
+  if (isReadOnlyTextBox(el) && !textBoxVisible(el)) return ""
   const value = (el as HTMLInputElement).value || ""
   const sensitive = isSensitive(el)
   return value && sensitive ? SECURE_MASK : value

@@ -33,7 +33,7 @@ export const COMMAND_SPECS: CommandSpec[] = [
   // ── compound (agent-optimized) ──────────────────────────────────────────────
   {
     name: "open", surface: "browser",
-    usage: "interceptor open <url> [--tree-only|--text-only] [--markdown] [--full] [--reuse|--no-reuse] [--activate] [--no-wait] [--timeout <ms>]",
+    usage: "interceptor open <url> [--tree-only|--text-only] [--title] [--markdown] [--full] [--reuse|--no-reuse] [--activate] [--no-wait] [--timeout <ms>]",
     summary: "Open URL in a background tab, wait for stability, return a11y tree + page text",
     returns: "tree: a11y tree (interactive elements + e<n> refs). text: document.body.innerText (visible rendered text), capped at 8,000 chars unless --full (200K). --markdown swaps text for a structure-preserving markdown render.",
     flags: [
@@ -67,7 +67,7 @@ export const COMMAND_SPECS: CommandSpec[] = [
   },
   {
     name: "act", surface: "browser",
-    usage: "interceptor act <ref> [value…] [--submit] [--keys <combo>] [--until <text>] [--tree] [--trusted] [--append] [--no-read] [--timeout <ms>]",
+    usage: "interceptor act <ref> [value…] [--submit] [--keys <combo>] [--until <text>] [--dialog accept|dismiss [--dialog-text <text>]] [--tree] [--tree-format compact|verbose] [--trusted] [--append] [--no-read] [--timeout <ms>]",
     summary: "Click (no value) or type (with value) on a ref, wait, return what changed",
     returns: "Same page: a '--- changes ---' block of plain lines (text added/removed, elements changed, new refs on the page) and no tree; refs from your last read still work. After a navigation, or with --tree: the a11y tree first, and the new page's text after a navigation. --json keeps {tree, diff, text}.",
     flags: [
@@ -83,7 +83,7 @@ export const COMMAND_SPECS: CommandSpec[] = [
   },
   {
     name: "inspect", surface: "browser",
-    usage: "interceptor inspect [--net-only] [--limit <n>] [--filter <pattern>]",
+    usage: "interceptor inspect [--net-only] [--limit <n>] [--filter <pattern>] [--tree-format compact|verbose]",
     summary: "Tree + text + network log + request headers in one call",
     returns: "a11y tree, 2,000-char text summary, recent network entries, request headers.",
     example: "interceptor inspect --net-only --filter api",
@@ -103,7 +103,7 @@ export const COMMAND_SPECS: CommandSpec[] = [
   },
   {
     name: "tree", surface: "browser",
-    usage: "interceptor tree [--filter interactive|all] [--depth <n>] [--max-chars <n>] [--native]",
+    usage: "interceptor tree [--filter interactive|all] [--depth <n>] [--max-chars <n>] [--tree-format compact|verbose] [--native]",
     summary: "Accessibility tree with e<n> refs",
     returns: "Indented a11y tree; refs are the input to act/click/type. filter=all includes headings and static text — use it to see document structure.",
   },
@@ -160,7 +160,7 @@ export const COMMAND_SPECS: CommandSpec[] = [
   { name: "type", surface: "browser", usage: "interceptor type e<ref> <text…>", summary: "Type into a field", returns: "ok / error." },
   { name: "select", surface: "browser", usage: "interceptor select e<ref> <value>", summary: "Select an option", returns: "ok / error." },
   { name: "keys", surface: "browser", usage: "interceptor keys <combo>", summary: "Send a keyboard shortcut", returns: "ok / error." },
-  { name: "scroll", surface: "browser", usage: "interceptor scroll up|down|top|bottom [--amount <px>]", summary: "Scroll the page", returns: "ok." },
+  { name: "scroll", surface: "browser", usage: "interceptor scroll up|down|top|bottom [--amount <px>] | interceptor scroll <ref>", summary: "Scroll the page, or bring one element into view", returns: "ok for a direction. For a ref: 'scrolled into view', or an error (exit 1) when the element cannot be shown. Any other word is an error (exit 1), which stops a run batch." },
   { name: "hover", surface: "browser", usage: "interceptor hover e<ref>", summary: "Hover an element", returns: "ok." },
   { name: "drag", surface: "browser", usage: "interceptor drag e<ref> [--from x,y --to x,y --steps <n>]", summary: "Drag an element or coordinates", returns: "ok." },
   { name: "upload", surface: "browser", usage: "interceptor upload e<ref> <path> [--dropzone] [--picker]", summary: "Attach a local file to an <input type=file>, drag-and-drop dropzone, or File System Access picker (--picker). Up to 100 MB — large files auto-chunk, bigger ones are refused up front. No CDP.", returns: "ok with {method, fileName, size, verified}. method: input | dropzone-trusted | dropzone-isolated | picker-staged." },
@@ -200,7 +200,7 @@ export const COMMAND_SPECS: CommandSpec[] = [
     example: "interceptor update",
   },
   { name: "network", surface: "browser", usage: "interceptor net [log] [--filter <pattern>] [--limit <n>] [--format har|json|pcapng --out <path>]", summary: "Passive network log (bare 'net' is 'net log')", returns: "Recent requests (method, url, status, type); exportable to HAR/pcapng." },
-  { name: "headers", surface: "browser", usage: "interceptor headers [--filter <pattern>]", summary: "Request headers seen", returns: "Header sets per request." },
+  { name: "headers", surface: "browser", usage: "interceptor headers add <name> <value> [--domain <host>] | remove <name> [--domain <host>] | clear", summary: "Set, strip or clear request-header rules (to read the headers a page sent: net headers)", returns: "ok for a rule on every site (with a warning on stderr); 'header rule set for <host> and its subdomains' with --domain; 'all header rules cleared' for clear." },
   { name: "screenshot", surface: "browser", usage: "interceptor screenshot [--element <ref>] [--out <path> | --save] [--format png|jpeg|webp] [--quality <n>]", summary: "Screenshot page/element", returns: "Image file. Without --out or --save the image is written under $TMPDIR/interceptor/screenshots; --out <path> writes that file (the extension picks the format; the folder must exist); --save writes one auto-named file in the current directory. Each prints 'saved: <path>' on stderr and filePath in the result. --data-url (or --json) carries the image inline as dataUrl instead." },
   { name: "eval", surface: "browser", usage: "interceptor eval <expr> [--main] [--frame <id>] [--no-reload]", summary: "Evaluate JS in the requested frame and world (isolated by default)", returns: "Expression result. Isolated eval needs userScripts support when extension CSP blocks eval. MAIN CSP recovery can reload the tab and returns {value,cspBypassApplied,originalError}; never switches world or frame. --no-reload refuses that reload and returns the CSP error instead. Use it on a stateful page a reload would destroy." },
   { name: "save", surface: "browser", usage: "interceptor save --out <abs-path> <expr>", summary: "Stream page-produced bytes (Blob/File/ArrayBuffer) to disk", returns: "{path, bytes, sha256} — integrity-checked." },
