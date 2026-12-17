@@ -10,7 +10,7 @@ import { ActionValidationError, sendCommand, sendCommandWs, type DaemonResponse 
 import { humanizeError, isChromeMessagingError } from "../format"
 import { parseElementTarget } from "../parse"
 import { hasTrustedFlag } from "./flags"
-import { normalizeArgsSplit } from "../normalize"
+import { FLAG_INVENTORY, normalizeArgsSplit } from "../normalize"
 import { maybeEmitResearchHint } from "./research"
 
 type Action = { type: string; [key: string]: unknown }
@@ -19,7 +19,7 @@ type Action = { type: string; [key: string]: unknown }
 // equivalent for validation failures. Neither gets the "delivery is unverified"
 // caveat: nothing happened, and saying otherwise sent agents re-reading a page
 // that never changed.
-type Result = { success: boolean; error?: string; data?: unknown; tabId?: number; deliveryAttempted?: boolean; delivered?: boolean }
+type Result = { success: boolean; error?: string; data?: unknown; tabId?: number; deliveryAttempted?: boolean; delivered?: boolean; treeAdded?: unknown }
 type ReadAggregate = {
   success: boolean
   tree?: string
@@ -69,12 +69,64 @@ export function textCap(full: boolean): { maxChars?: number } {
 // tree has refs rendered; without a tree read, only near-empty text counts.
 export const THIN_TEXT_CHARS = 200
 export const EMPTY_TEXT_CHARS = 40
-export function hiddenThinHint(textResult: Result | undefined, tabId: number | undefined, tree?: string): string | undefined {
+export function hiddenThinHint(textResult: Result | undefined, tabId: number | undefined, tree?: string, waitedMs = 0): string | undefined {
   if (!textResult?.success || (textResult as { hidden?: unknown }).hidden !== true) return undefined
   const text = typeof textResult.data === "string" ? textResult.data.trim() : ""
-  if (tree !== undefined && /\[e\d/.test(tree)) return undefined
+  if (tree !== undefined && /\[e\d/.test(tree)) {
+    // Controls and still no text at all after the wait below: a shell whose content has not arrived.
+    if (!waitedMs || text.length > 0) return undefined
+    return `this tab is hidden and its page has controls but no text after a ${(waitedMs / 1000).toFixed(1)} s wait; if more is expected, wait for it ('interceptor wait --text "<text>"' or 'interceptor wait --selector "<css>"') or run 'interceptor tab keepalive ${tabId ?? "<id>"}' and read again`
+  }
   if (text.length >= (tree === undefined ? EMPTY_TEXT_CHARS : THIN_TEXT_CHARS)) return undefined
   return `this tab is hidden and returned only ${text.length} characters of text; if the page renders lazily, run 'interceptor tab keepalive ${tabId ?? "<id>"}' and read again`
+}
+
+// A hidden tab's timers tick about once a second, so `open`'s 200 ms of DOM
+// quiet can arrive before the page has anything on it (YouTube 2026-12-15: four
+// navigation controls, then 38 controls and the video links 1.5 s later), and a
+// page that waits to be visible draws nothing (0 characters, 0 refs).
+// Wait on the same tab for text to arrive, then the caller reads again and
+// prints that. It only waits: keep-alive stays the caller's own command, named
+// in the hint. A page with controls waits only while it has no text at all, so
+// a finished page that is just small (a bare sign-in form) is not delayed.
+export const HIDDEN_SHELL_WAIT_MS = 3000 // controls, no text yet
+export const HIDDEN_EMPTY_WAIT_MS = 1500 // no controls and almost no text: usually a page that needs keep-alive
+const HIDDEN_POLL_MS = 300
+
+/** Milliseconds spent waiting; 0 when nothing was polled, so the first read stands as it is. */
+export async function waitForHiddenText(o: {
+  textResult: Result | undefined
+  tree: string | undefined // undefined: no tree was read, so whether the page has controls is unknown
+  deadline: number
+  readText: () => Promise<Result>
+  send: (action: Action) => Promise<Result>
+}): Promise<number> {
+  const drewNothing = o.tree !== undefined && !/\[e\d/.test(o.tree)
+  const empty = (result: Result | undefined): boolean => {
+    if (!result?.success || (result as { hidden?: unknown }).hidden !== true) return false
+    // A JSON or plain-text reply runs no page script and has nothing left to draw.
+    if ((result as { plainDocument?: unknown }).plainDocument === true) return false
+    const length = (typeof result.data === "string" ? result.data.trim() : "").length
+    return drewNothing ? length < EMPTY_TEXT_CHARS : length === 0
+  }
+  if (!empty(o.textResult)) return 0
+  const started = Date.now()
+  const end = Math.min(o.deadline, started + (drewNothing ? HIDDEN_EMPTY_WAIT_MS : HIDDEN_SHELL_WAIT_MS))
+  // No poll starts at or after `end`. One already sent is awaited like any read:
+  // the process would stay up for its reply anyway, so dropping it would save nothing.
+  let polled = false
+  while (Date.now() + HIDDEN_POLL_MS < end) {
+    await Bun.sleep(HIDDEN_POLL_MS)
+    if (Date.now() >= end) break
+    const result = await o.readText().catch(() => undefined)
+    polled = true
+    // A poll that failed is not text; only a successful read that is no longer empty ends the wait.
+    if (!result?.success || empty(result)) continue
+    const left = end - Date.now()
+    if (left >= 250) await o.send({ type: "wait_stable", ms: 200, timeout: left }).catch(() => undefined)
+    break
+  }
+  return polled ? Math.max(1, Date.now() - started) : 0
 }
 
 function truncateText(text: string, maxChars: number): string {
@@ -116,6 +168,159 @@ async function send(action: Action, tabId?: number, useWs = false, contextId?: s
   } catch (err) {
     return { success: false, error: (err as Error).message, deliveryAttempted: !(err instanceof ActionValidationError) }
   }
+}
+
+export type DialogRecord = { kind: "confirm" | "prompt" | "alert"; message: string; answer: boolean | string | null }
+
+/** What `act --dialog` prints: each dialog the action triggered and the answer it got. */
+export function formatDialogs(dialogs: DialogRecord[]): string {
+  if (!dialogs.length) return "--- dialogs ---\nnone appeared"
+  const lines = dialogs.map((d) => {
+    const asked = `${d.kind} ${JSON.stringify(d.message)}`
+    if (d.kind === "alert") return `${asked} closed`
+    if (d.kind === "confirm") return `${asked} answered ${d.answer === true ? "OK" : "Cancel"}`
+    return `${asked} answered ${typeof d.answer === "string" ? JSON.stringify(d.answer) : "Cancel"}`
+  })
+  return ["--- dialogs ---", ...lines].join("\n")
+}
+
+export type NavInfo = { inFlight?: boolean; timedOut?: boolean; navigated?: boolean; url?: string; status?: number; netError?: string; errorPage?: boolean; /** The waited check did not come back as an answer; why. The CLI sets this, never a reply. */ unchecked?: string }
+
+// How long `act` waits for a navigation it started and whose server has not answered.
+const NAV_WAIT_MS = 10_000
+// The daemon and the extension both give a request 180 s. A longer --timeout cannot make a wait longer than this.
+export const NAV_WAIT_MAX_MS = 170_000
+// How long a queued navigation gets to reach the browser before `act` looks again.
+const NAV_START_GRACE_MS = 150
+
+/** An answer to the navigation check: both of its booleans, and every other fact in its own type. */
+function isNavAnswer(data: unknown): data is NavInfo {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return false
+  const a = data as Record<string, unknown>
+  const is = (key: string, type: string) => a[key] === undefined || typeof a[key] === type
+  return typeof a.inFlight === "boolean" && typeof a.navigated === "boolean"
+    && is("timedOut", "boolean") && is("errorPage", "boolean") && is("status", "number") && is("url", "string") && is("netError", "string")
+}
+
+/**
+ * One `nav_status` request, read strictly: an answer, the reply of an extension too old to know the
+ * question, or neither (with why). The answer returned holds the extension's facts and nothing else
+ * the reply may carry.
+ */
+async function askNav(tabId: number | undefined, useWs: boolean, contextId: string | undefined, wait?: number): Promise<{ answer?: NavInfo; tooOld?: true; failure: string }> {
+  try {
+    const result = await send({ type: "nav_status", ...(wait ? { wait } : {}) }, tabId, useWs, contextId) as { success?: unknown; error?: unknown; data?: unknown }
+    // An answer says success with the boolean true, whether a navigation is under way and whether one
+    // happened (both versions of the extension always send both). Anything less is not one.
+    if (result.success === true && isNavAnswer(result.data)) {
+      const d = result.data
+      return { failure: "", answer: {
+        inFlight: d.inFlight, navigated: d.navigated,
+        // A wait that ran out is a fact of a waited check only; a check made without a wait has none to report.
+        ...(wait && d.timedOut !== undefined ? { timedOut: d.timedOut } : {}), ...(d.url !== undefined ? { url: d.url } : {}), ...(d.status !== undefined ? { status: d.status } : {}),
+        ...(d.netError !== undefined ? { netError: d.netError } : {}), ...(d.errorPage !== undefined ? { errorPage: d.errorPage } : {}),
+      } }
+    }
+    // An extension too old to know the question refuses it with exactly this reply and nothing else.
+    // Only that is read as "nothing known", as before. A transport failure is not a reply, whatever its
+    // text says (send() marks those with deliveryAttempted).
+    const replied = !("deliveryAttempted" in result)
+    if (replied && result.success === false && result.data === undefined && result.error === "unknown action type: nav_status") return { tooOld: true, failure: "" }
+    return { failure: result.success === true ? "the answer said nothing about the tab"
+      : result.success === false && typeof result.error === "string" && result.error ? result.error : "the answer was malformed" }
+  } catch (err) {
+    return { failure: (err as Error)?.message || "no answer" }
+  }
+}
+
+/**
+ * The tab's last main-document load. Without webRequest the extension can
+ * still detect a pending tab, but has no HTTP status to report.
+ * With `wait`, a load still waiting on its server is waited for first.
+ *
+ * A waited check that does not come back as an answer (refused, timed out, dropped, malformed: no matter
+ * which, and no matter by whom) says so, with why. `act` then reads the page as 2.1.30 did after any
+ * failed check, and says in one line that the check got no answer and that the page read may still be
+ * the one from before the action. No reply is sorted by its text, a tab id or a routing code.
+ * Callers have long worked from the read that follows a failed check (the extension can refuse the
+ * check while reads of the same tab succeed), so the read is kept and the failure is said.
+ */
+async function navStatus(tabId: number | undefined, useWs: boolean, contextId?: string, wait?: number): Promise<NavInfo> {
+  const reply = await askNav(tabId, useWs, contextId, wait)
+  if (reply.answer) return reply.answer
+  if (reply.tooOld || !wait) return {}
+  return { unchecked: reply.failure }
+}
+
+/** Why the tab shows the browser's own error page, or undefined when a page loaded. */
+export function loadFailure(nav: NavInfo, requested: string): string | undefined {
+  const at = nav.url || requested
+  const where = at ? ` (${at})` : ""
+  if (nav.errorPage && typeof nav.status === "number" && nav.status >= 400) {
+    return `the page answered HTTP ${nav.status} with nothing to show, so the browser displays its own error page${where}`
+  }
+  // No status came with it (a browser with no request events): the browser's own error text says
+  // what is known, an HTTP error, with no number.
+  if (nav.netError === "net::ERR_HTTP_RESPONSE_CODE_FAILURE") {
+    return `the page answered with an HTTP error status and nothing to show, so the browser displays its own error page: ${nav.netError}${where}`
+  }
+  if (nav.errorPage || nav.netError) return `the page did not load: ${nav.netError || "the browser displays its own error page"}${where}`
+  return undefined
+}
+
+/** A page that loaded and answered with an error status still prints; this is the note that goes with it. */
+export function httpStatusNote(nav: NavInfo): string | undefined {
+  return typeof nav.status === "number" && nav.status >= 400 ? `the page answered HTTP ${nav.status}` : undefined
+}
+
+/**
+ * What a read says about the document it read: the page's own HTTP status and address, and an id
+ * that differs for every document (an extension that knows `withPage`). The status of a page that
+ * loaded comes from here and not from the worker's record of requests, so it is the status of the
+ * page that was read.
+ */
+export type PageFacts = { status?: number; url?: string; id?: number }
+export function pageOfRead(read: Result | undefined): PageFacts {
+  if (!read?.success) return {}
+  const facts = read as { httpStatus?: unknown; pageUrl?: unknown; pageId?: unknown }
+  return {
+    ...(typeof facts.httpStatus === "number" ? { status: facts.httpStatus } : {}),
+    ...(typeof facts.pageUrl === "string" ? { url: facts.pageUrl } : {}),
+    ...(typeof facts.pageId === "number" ? { id: facts.pageId } : {}),
+  }
+}
+
+/**
+ * The facts of the page a command read. A tree and a text are two reads; if the page changed between
+ * them they are two documents, and then there is no one status or address to give: `split` says so.
+ * The facts are one read's own, never a mix: the text's when it carries any, else the tree's.
+ */
+export function pageRead(tree: Result | undefined, text: Result | undefined): { page: PageFacts; split: boolean; named: boolean } {
+  const a = pageOfRead(tree), b = pageOfRead(text)
+  const known = (p: PageFacts) => p.id !== undefined || p.url !== undefined
+  // `named`: some read said which document it read. An extension from before `withPage` never does.
+  const named = known(a) || known(b)
+  // A document keeps its id while its address changes (a fragment, a history entry): the id decides.
+  // Only where an id is missing is the address all there is to go by.
+  const two = a.id !== undefined && b.id !== undefined ? a.id !== b.id : a.url !== b.url
+  if (known(a) && known(b) && two) return { page: {}, split: true, named }
+  // Two reads of which only one says what it read: nothing shows they are one document, so no status is given.
+  if (tree?.success && text?.success && known(a) !== known(b)) return { page: {}, split: false, named }
+  return { page: known(b) ? b : a, split: false, named }
+}
+export const SPLIT_READ_NOTE = "the page changed while it was being read: the tree and the text are from two documents. Read it again."
+
+/** Where a redirect landed, when that is not the address that was asked for. */
+/** The title a read carried back (`withTitle`), from the same document as its text or tree. */
+export function titleOfRead(read: Result | undefined): string | undefined {
+  const title = (read as { title?: unknown } | undefined)?.title
+  return read?.success && typeof title === "string" ? title : undefined
+}
+
+export function redirectedTo(requested: string, landed?: string): string | undefined {
+  if (!landed) return undefined
+  const plain = (u: string) => { try { const x = new URL(u); x.hash = ""; return x.href } catch { return u } }
+  return plain(landed) === plain(requested) ? undefined : landed
 }
 
 export function aggregateReadResults(opts: {
@@ -245,6 +450,7 @@ export async function runOpen(
   const markdown = filtered.includes("--markdown")
   const full = filtered.includes("--full")
   const noWait = filtered.includes("--no-wait")
+  const wantTitle = filtered.includes("--title")
   const timeoutIdx = filtered.indexOf("--timeout")
   const timeout = timeoutIdx !== -1 ? parseInt(filtered[timeoutIdx + 1]) : 5000
   // `read` honored --tree-format; `open` (the skill's fast path) silently
@@ -274,35 +480,57 @@ export async function runOpen(
   const waitDeadline = Date.now() + timeout
   let waitOk = false
   let retryDelay = 50
+  let nav: NavInfo | undefined
   while (Date.now() < waitDeadline) {
     try {
       const waitResult = await send({ type: "wait_stable", ms: 200, timeout: Math.min(3000, waitDeadline - Date.now()) }, tabId, useWs, contextId)
       if (waitResult.success) { waitOk = true; break }
     } catch {}
+    // The browser's own error page never runs a content script, so the rest
+    // of the timeout would be spent waiting for nothing.
+    nav = await navStatus(tabId, useWs, contextId)
+    if (!nav.inFlight && loadFailure(nav, url)) break
     await Bun.sleep(retryDelay)
     retryDelay = Math.min(retryDelay * 2, 500)
   }
-  if (!waitOk) {
-    // Proceed anyway with whatever tree/text is available
+  if (waitOk || !nav) nav = await navStatus(tabId, useWs, contextId)
+  const failure = waitOk ? undefined : loadFailure(nav, url)
+  if (failure) {
+    output(jsonMode, {
+      success: false, error: failure,
+      data: { tabId, url, ...(nav.status !== undefined ? { status: nav.status } : {}), ...(nav.netError ? { netError: nav.netError } : {}) },
+    } as Result)
+    return
   }
 
-  // Step 3 & 4: Get tree and/or text
+  // Step 3 & 4: Get tree and/or text. With --title each read also carries the title of the document it read.
+  // withPage: each read also carries its document's own HTTP status, address and id.
+  const withTitle = wantTitle ? { withPage: true, withTitle: true } : { withPage: true }
   const parts: string[] = []
   let treeData = ""
   let textContent = ""
   let treeResult: Result | undefined
   let textResult: Result | undefined
 
-  if (!textOnly) {
-    treeResult = await send(
-      { type: "get_a11y_tree", depth: 15, filter: "interactive", maxChars: TREE_MAX_CHARS, ...(openTreeFormat === "compact" ? { treeFormat: "compact" } : {}), ...(filtered.includes("--viewport") ? { viewport: true } : {}) },
-      tabId, useWs, contextId
-    )
-  }
+  const readTree = () => send(
+    { type: "get_a11y_tree", depth: 15, filter: "interactive", maxChars: TREE_MAX_CHARS, ...(openTreeFormat === "compact" ? { treeFormat: "compact" } : {}), ...(filtered.includes("--viewport") ? { viewport: true } : {}), ...withTitle },
+    tabId, useWs, contextId
+  )
+  const readText = () => send({ type: markdown ? "extract_markdown" : "extract_text", ...textCap(full), ...withTitle }, tabId, useWs, contextId)
+  if (!textOnly) treeResult = await readTree()
+  if (!treeOnly) textResult = await readText()
 
-  if (!treeOnly) {
-    const textActionType: "extract_text" | "extract_markdown" = markdown ? "extract_markdown" : "extract_text"
-    textResult = await send({ type: textActionType, ...textCap(full) }, tabId, useWs, contextId)
+  const waitedMs = await waitForHiddenText({
+    textResult, tree: treeResult?.success ? textData(treeResult) : undefined, deadline: waitDeadline,
+    readText, send: action => send(action, tabId, useWs, contextId),
+  })
+  // Past the command's own deadline nothing more is asked of the tab: the first read stands, as before.
+  if (waitedMs && Date.now() < waitDeadline) {
+    // A read that worked is never traded for one that failed.
+    const tree = textOnly ? undefined : await readTree()
+    if (tree?.success) treeResult = tree
+    const text = Date.now() < waitDeadline ? await readText() : undefined
+    if (text?.success) textResult = text
   }
 
   const aggregate = aggregateReadResults({
@@ -320,20 +548,45 @@ export async function runOpen(
   treeData = aggregate.tree || ""
   textContent = aggregate.text || ""
 
+  // The page title, only with --title: a plain open sends and prints what it
+  // always did. It comes from the last read, so text and title are one
+  // document. An extension from before this leaves it out.
+  const title = wantTitle ? titleOfRead(textResult?.success ? textResult : treeResult) : undefined
+  // The page that was read says what it answered with and where it is.
+  // A status and a landed address are given only when the navigation check answered that nothing is on
+  // its way. While the page asked for is still coming, or when the check got no answer, the tab may hold
+  // the page before it, and that page's status and address are not the answer to this open (2.1.30 gave
+  // none there either). Two reads of two documents are reported as such whatever the check said.
+  const read = pageRead(treeResult, textResult)
+  const split = read.split
+  // An extension from before `withPage` names no document in its reads; its navigation record is then
+  // all there is, and it is used as 2.1.30 used it.
+  const facts: PageFacts = read.named ? read.page : { ...(typeof nav.status === "number" ? { status: nav.status } : {}), ...(nav.url ? { url: nav.url } : {}) }
+  const page: PageFacts = nav.inFlight === false ? facts : {}
+  const statusNote = split ? SPLIT_READ_NOTE : httpStatusNote({ status: page.status })
+  const finalUrl = redirectedTo(url, page.url)
+
   if (jsonMode) {
     const result: { success: boolean; data?: unknown; warning?: string } = {
       success: true,
-      data: { tabId, url, reused, tree: treeData || undefined, text: textContent || undefined }
+      data: {
+        tabId, url, reused, ...(title !== undefined ? { title } : {}), tree: treeData || undefined, text: textContent || undefined,
+        ...(page.status !== undefined ? { status: page.status } : {}),
+        ...(finalUrl ? { finalUrl } : {}),
+      }
     }
-    if (aggregate.warnings?.length) result.warning = aggregate.warnings.join("; ")
+    const jsonWarnings = [...(aggregate.warnings ?? []), ...(statusNote ? [statusNote] : [])]
+    if (jsonWarnings.length) result.warning = jsonWarnings.join("; ")
     output(jsonMode, result)
     return
   }
 
-  if (aggregate.warnings?.length) console.error(`warning: ${aggregate.warnings.join("; ")}`)
+  const openWarnings = [...(aggregate.warnings ?? []), ...(statusNote ? [statusNote] : [])]
+  if (openWarnings.length) console.error(`warning: ${openWarnings.join("; ")}`)
 
   // Pretty output
   parts.push(`Tab: ${tabId} | ${url}${reused ? " (reused)" : ""}`)
+  if (wantTitle && title !== undefined) parts.push(`Title: ${title || "(the page has no title)"}`)
   if (treeData) {
     parts.push("")
     parts.push(treeData)
@@ -346,7 +599,7 @@ export async function runOpen(
     parts.push(textContent)
   }
   console.log(parts.join("\n"))
-  const thin = hiddenThinHint(textResult, tabId, textOnly ? undefined : treeData)
+  const thin = hiddenThinHint(textResult, tabId, textOnly ? undefined : treeData, waitedMs)
   if (thin) console.error(`hint: ${thin}`)
 
   // Layer C: one rate-limited, opt-out hint to stderr when an agent opens a
@@ -591,6 +844,8 @@ export async function runRead(
   let textContent = ""
   let treeResult: Result | undefined
   let textResult: Result | undefined
+  const readTree = (tab = globalTabId) => send(buildReadTreeAction({ target, filterMode, includeStyle, includeFrames, treeFormat, viewport }), tab, useWs, contextId)
+  const readText = (tab = globalTabId) => send({ type: markdown ? "extract_markdown" : "extract_text", ...target, ...textCap(full) }, tab, useWs, contextId)
 
   if (!textOnly) {
     if (includeFrames) {
@@ -619,16 +874,25 @@ export async function runRead(
         treeResult = framesResp
       }
     } else {
-      treeResult = await send(
-        buildReadTreeAction({ target, filterMode, includeStyle, includeFrames, treeFormat, viewport }),
-        globalTabId, useWs, contextId
-      )
+      treeResult = await readTree()
     }
   }
 
-  if (!treeOnly) {
-    const textAction: Action = { type: markdown ? "extract_markdown" : "extract_text", ...target, ...textCap(full) }
-    textResult = await send(textAction, globalTabId, useWs, contextId)
+  // The text, the wait and any second read stay on the tab the tree answered
+  // from, even if the group's current tab changes meanwhile.
+  if (!treeOnly) textResult = await readText(treeResult?.tabId ?? globalTabId)
+  const pinned = treeResult?.tabId ?? textResult?.tabId ?? globalTabId
+  // Whole-page reads only: one element's own text can rightly be this short.
+  const waitedMs = refArg || includeFrames ? 0 : await waitForHiddenText({
+    textResult, tree: treeResult?.success ? textData(treeResult) : undefined, deadline: Infinity,
+    readText: () => readText(pinned), send: action => send(action, pinned, useWs, contextId),
+  })
+  if (waitedMs) {
+    // A read that worked is never traded for one that failed.
+    const tree = textOnly ? undefined : await readTree(pinned)
+    if (tree?.success) treeResult = tree
+    const text = await readText(pinned)
+    if (text.success) textResult = text
   }
 
   const aggregate = aggregateReadResults({
@@ -665,7 +929,7 @@ export async function runRead(
   }
   if (textContent) parts.push(textContent)
   console.log(parts.join("\n"))
-  const thin = hiddenThinHint(textResult, treeResult?.tabId ?? textResult?.tabId ?? globalTabId, textOnly ? undefined : treeData)
+  const thin = hiddenThinHint(textResult, treeResult?.tabId ?? textResult?.tabId ?? globalTabId, textOnly ? undefined : treeData, waitedMs)
   if (thin) console.error(`hint: ${thin}`)
 }
 
@@ -709,8 +973,46 @@ export async function runAct(
     output(jsonMode, { success: false, error: "act --keys requires a key chord, e.g. interceptor act e5 --keys Enter" })
     return
   }
-  const timeoutIdx = flags.indexOf("--timeout")
-  const timeout = timeoutIdx !== -1 ? parseInt(flags[timeoutIdx + 1]) : 2000
+  // Every value given to --timeout. Another flag's value is that flag's, whatever it looks like
+  // (--dialog-text=--timeout is a dialog text).
+  const takesValue = new Set<string>([...(FLAG_INVENTORY.value.act ?? []), ...FLAG_INVENTORY.globalValue])
+  const timeouts: string[] = []
+  for (let i = 0; i < flags.length; i++) {
+    if (!takesValue.has(flags[i])) continue
+    if (flags[i] === "--timeout") timeouts.push(flags[i + 1] ?? "")
+    i++
+  }
+  // Checked before anything is sent: every wait after the action is derived from it. Every one given
+  // is checked, so a malformed one cannot ride in behind a good first one. Any whole number of
+  // milliseconds is one, however large: every wait below has its own cap.
+  if (timeouts.some(value => !/^\d+$/.test(value))) {
+    output(jsonMode, { success: false, error: "act --timeout takes a whole number of milliseconds; nothing was sent" })
+    return
+  }
+  const timeout = timeouts.length ? Number(timeouts[0]) : 2000
+  // The page going quiet is waited for no longer than any other wait here.
+  const quietTimeout = Math.min(timeout, NAV_WAIT_MAX_MS)
+  // --tree-format was accepted here and ignored: the tree always came back verbose.
+  const actTreeFormatIdx = flags.indexOf("--tree-format")
+  const actTreeFormat = actTreeFormatIdx !== -1 ? flags[actTreeFormatIdx + 1] : undefined
+  if (actTreeFormatIdx !== -1 && actTreeFormat !== "compact" && actTreeFormat !== "verbose") {
+    output(jsonMode, { success: false, error: "act --tree-format takes compact or verbose" })
+    return
+  }
+  // --dialog accept|dismiss answers a confirm/prompt/alert this action triggers.
+  // A background tab gets Cancel from the browser with no trace otherwise.
+  const dialogIdx = flags.indexOf("--dialog")
+  const dialog = dialogIdx !== -1 ? flags[dialogIdx + 1] : undefined
+  if (dialogIdx !== -1 && dialog !== "accept" && dialog !== "dismiss") {
+    output(jsonMode, { success: false, error: "act --dialog takes accept or dismiss, e.g. interceptor act e5 --dialog accept" })
+    return
+  }
+  const dialogTextIdx = flags.indexOf("--dialog-text")
+  const dialogText = dialogTextIdx !== -1 ? flags[dialogTextIdx + 1] : undefined
+  if (dialogTextIdx !== -1 && (dialog !== "accept" || dialogText === undefined)) {
+    output(jsonMode, { success: false, error: "act --dialog-text <text> answers a prompt and goes with --dialog accept" })
+    return
+  }
   const valueArgs = filtered.slice(2, positionalEnd)
   const value = valueArgs.length > 0 ? valueArgs.join(" ") : undefined
 
@@ -722,6 +1024,19 @@ export async function runAct(
   if (submit && target.semantic) {
     output(jsonMode, { success: false, error: "act --submit needs an element ref (e.g. e5); run 'interceptor find \"<label>\"' to get one" })
     return
+  }
+
+  if (dialog) {
+    const armed = await send({ type: "dialog_arm", policy: dialog, frameId: target.frameId, ...(dialogText !== undefined ? { text: dialogText } : {}) }, globalTabId, useWs, contextId)
+    if (!armed.success) {
+      output(jsonMode, { success: false, error: `could not set the dialog answer, so nothing was clicked or typed: ${humanizeError(armed.error) ?? "unknown error"}` })
+      return
+    }
+    globalTabId = armed.tabId ?? globalTabId
+    if (globalTabId === undefined) {
+      output(jsonMode, { success: false, error: "dialog setup did not identify its tab. No action sent. Cleanup unverified." })
+      return
+    }
   }
 
   // Step 1: Perform the action (may throw if click navigates the page)
@@ -770,21 +1085,28 @@ export async function runAct(
     }
   }
 
-  } catch (err) {
-    if (err instanceof ActionValidationError) {
-      output(jsonMode, { success: false, error: err.message })
-      return
-    }
-    actionResult = { success: false, error: (err as Error).message }
-  }
-
-  // `act <ref> "text" --submit`: the text is in; submit its form.
+  // A group may choose another tab between steps. Submit and inspect only the one that answered.
+  globalTabId ??= actionResult.tabId
   if (submit && value !== undefined && actionResult!.success) {
     actionResult = await send({ type: "submit_form", ...target }, globalTabId, useWs, contextId)
   }
+  } catch (err) {
+    actionResult = { success: false, error: (err as Error).message, deliveryAttempted: !(err instanceof ActionValidationError) }
+  }
+
+  // Restore page dialogs before waiting for navigation, even if delivery failed.
+  let dialogs: DialogRecord[] | undefined
+  let dialogWarning: string | undefined
+  if (dialog) {
+    const collected = await send({ type: "dialog_collect", frameId: target.frameId }, globalTabId, useWs, contextId)
+    const list = (collected.data as { dialogs?: unknown } | undefined)?.dialogs
+    if (collected.success && Array.isArray(list)) dialogs = list as DialogRecord[]
+    else dialogWarning = `Dialog results and cleanup unverified: ${collected.error ?? "missing report"}. Check the page before retrying.`
+  }
+  const dialogData = dialogs ? { dialogs } : dialogWarning ? { dialogWarning } : {}
 
   if (!actionResult!.success) {
-    const errMsg = humanizeError(actionResult!.error) || "action failed"
+    const errMsg = [humanizeError(actionResult!.error) || "action failed", dialogWarning].filter(Boolean).join(". ")
     const nothingHappened = actionResult!.deliveryAttempted === false || actionResult!.delivered === false
     output(jsonMode, {
       success: false,
@@ -800,7 +1122,8 @@ export async function runAct(
   let untilNote: string | undefined
   if (until !== undefined) {
     try {
-      const waited = await send({ type: "wait_condition", kind: "text", text: until, timeout: timeoutIdx !== -1 ? timeout : 10_000 }, globalTabId, useWs, contextId)
+      // No longer than a request is kept alive: a longer wait would end as a transport error, not as "did not appear".
+      const waited = await send({ type: "wait_condition", kind: "text", text: until, timeout: Math.min(timeouts.length ? timeout : 10_000, NAV_WAIT_MAX_MS) }, globalTabId, useWs, contextId)
       untilNote = waited.success ? `"${until}" appeared` : `"${until}" did not appear: ${humanizeError(waited.error) ?? "timed out"}`
     } catch (err) {
       untilNote = `"${until}" could not be checked: ${(err as Error).message}`
@@ -808,7 +1131,9 @@ export async function runAct(
   }
 
   if (noRead) {
-    const data = !untilNote ? "ok" : jsonMode ? { action: "ok", until: untilNote } : `ok\n--- until: ${untilNote} ---`
+    const data = jsonMode
+      ? (!untilNote && !dialog ? "ok" : { action: "ok", ...(untilNote ? { until: untilNote } : {}), ...dialogData })
+      : ["ok", ...(untilNote ? [`--- until: ${untilNote} ---`] : []), ...(dialogs ? [formatDialogs(dialogs)] : []), ...(dialogWarning ? [dialogWarning] : [])].join("\n")
     output(jsonMode, { success: true, data })
     return
   }
@@ -822,8 +1147,30 @@ export async function runAct(
   // Step 2: Wait for DOM stability (may fail if page navigated)
   let treeResult: Result = { success: false }
   let diffResult: Result = { success: false }
+  let nav: NavInfo = {}
+  // A navigation check that got no answer: the page is read all the same, as 2.1.30 read it, and this is
+  // said once, at the moment it happens, so that no later outcome can drop it.
+  let uncheckedNoted = false
+  const noteUnchecked = (n: NavInfo) => {
+    if (n.unchecked === undefined || uncheckedNoted) return
+    uncheckedNoted = true
+    console.error(`note: the navigation check got no answer (${humanizeError(n.unchecked) ?? n.unchecked}); this may still be the page from before the action`)
+  }
+  const navWait = Math.min(Math.max(timeout, NAV_WAIT_MS), NAV_WAIT_MAX_MS)
+  const pendingNavigation = () => output(jsonMode, { success: true, data: {
+    action: "delivered", verified: false, ...dialogData,
+    note: "The navigation has not settled. Read the target before retrying.",
+  } })
   try {
-    await send({ type: "wait_stable", ms: 200, timeout }, globalTabId, useWs, contextId)
+    await send({ type: "wait_stable", ms: 200, timeout: quietTimeout }, globalTabId, useWs, contextId)
+
+    // The action may have started a navigation whose server has not answered
+    // yet (a form submit, a slow link). The old page is quiet meanwhile, and a
+    // read of it reported "same page" after a submit that navigated.
+    nav = await navStatus(globalTabId, useWs, contextId, navWait)
+    noteUnchecked(nav)
+    if (nav.inFlight || nav.timedOut) return pendingNavigation()
+    if (nav.navigated) await send({ type: "wait_stable", ms: 200, timeout: quietTimeout }, globalTabId, useWs, contextId)
 
     // Step 3: diff BEFORE the tree read. The tree read caches a fresh
     // snapshot, so a diff after it compared the page with itself and was
@@ -831,7 +1178,7 @@ export async function runAct(
     // read of this page.
     diffResult = await send({ type: "diff" }, globalTabId, useWs, contextId)
     const readTree = () => send(
-      { type: "get_a11y_tree", depth: 15, filter: "interactive", maxChars: TREE_MAX_CHARS },
+      { type: "get_a11y_tree", depth: 15, filter: "interactive", maxChars: TREE_MAX_CHARS, withPage: true, ...(actTreeFormat === "compact" ? { treeFormat: "compact" } : {}) },
       globalTabId, useWs, contextId
     )
     treeResult = await readTree()
@@ -840,15 +1187,43 @@ export async function runAct(
       // answered for the last time and Chrome closed the channel. Wait for
       // the new document to settle and read it once more instead of handing
       // the agent Chrome's "message port closed" text (276 results, 2026-09-10).
-      await send({ type: "wait_stable", ms: 200, timeout }, globalTabId, useWs, contextId)
+      await send({ type: "wait_stable", ms: 200, timeout: quietTimeout }, globalTabId, useWs, contextId)
       treeResult = await readTree()
+    }
+
+    // A click that changed nothing may still have started a navigation: a
+    // form's submit is queued, and on a page that was already quiet the check
+    // above ran before the browser had the request. Look once more, a moment
+    // later, before calling it the same page. Only this no-change case pays for it.
+    const newRefs = Array.isArray(treeResult.treeAdded) && treeResult.treeAdded.length > 0
+    if (treeResult.success && !newRefs && !nav.navigated && !opensNewPage(diffResult) && formatActChanges(diffResult)[0] === "no visible changes") {
+      await Bun.sleep(NAV_START_GRACE_MS)
+      const late = await navStatus(globalTabId, useWs, contextId, navWait)
+      noteUnchecked(late)
+      if (late.inFlight || late.timedOut) return pendingNavigation()
+      if (late.navigated) {
+        nav = late
+        await send({ type: "wait_stable", ms: 200, timeout: quietTimeout }, globalTabId, useWs, contextId)
+      }
+      // Read again either way: a fast server may have finished the whole load inside that moment.
+      diffResult = await send({ type: "diff" }, globalTabId, useWs, contextId)
+      const reread = await readTree()
+      if (reread.success || !isChromeMessagingError(reread.error)) treeResult = reread
+      else {
+        await send({ type: "wait_stable", ms: 200, timeout: quietTimeout }, globalTabId, useWs, contextId)
+        treeResult = await readTree()
+      }
     }
   } catch (err) {
     treeResult = { success: false, error: (err as Error).message }
   }
   if (!treeResult.success) {
+    const failedLoad = nav.navigated ? loadFailure(nav, "") : undefined
     const reason = (humanizeError(treeResult.error) ?? "unknown error").replace(/[.\s]+$/, "")
-    output(jsonMode, { success: true, data: { action: "delivered", verified: false, note: `Post-action read unavailable: ${reason}. Read the target to verify its state.` } })
+    const note = failedLoad
+      ? `The action was delivered and the page it led to did not load: ${failedLoad}.`
+      : `Post-action read unavailable: ${reason}. Read the target to verify its state.`
+    output(jsonMode, { success: true, data: { action: "delivered", verified: false, note, ...dialogData } })
     return
   }
 
@@ -856,14 +1231,21 @@ export async function runAct(
   const diffData = textData(diffResult)
 
   // A new page has no diff to show, so `act` reads it the way `open` does.
-  const textContent = opensNewPage(diffResult)
-    ? truncateText(textData(await send({ type: "extract_text", ...textCap(false) }, globalTabId, useWs, contextId)), TEXT_MAX_CHARS)
-    : ""
+  const textRead = opensNewPage(diffResult)
+    ? await send({ type: "extract_text", withPage: true, ...textCap(false) }, globalTabId, useWs, contextId)
+    : undefined
+  const textContent = textRead ? truncateText(textData(textRead), TEXT_MAX_CHARS) : ""
+  // The page the action was waited onto says what it answered with: the note is that read's own.
+  // If the tree and the text turn out to be two documents, there is no one status to report.
+  const { page, split, named } = pageRead(treeResult, textRead)
+  // (An extension from before `withPage` names no document; its navigation record's status is used, as in 2.1.30.)
+  const actStatusNote = split ? SPLIT_READ_NOTE : nav.navigated ? httpStatusNote({ status: named ? page.status : nav.status }) : undefined
+  if (actStatusNote) console.error(`warning: ${actStatusNote}`)
 
   if (jsonMode) {
     output(jsonMode, {
       success: true,
-      data: { tree: treeData || undefined, diff: diffData || NO_DIFF, text: textContent || undefined, ...(untilNote ? { until: untilNote } : {}) },
+      data: { tree: treeData || undefined, diff: diffData || NO_DIFF, text: textContent || undefined, ...(untilNote ? { until: untilNote } : {}), ...dialogData },
       ...(hint ? { hint } : {}),
     } as Result)
     return
@@ -871,9 +1253,11 @@ export async function runAct(
 
   console.log(formatActOutput({
     treeData, diffResult, textContent, submit, wantTree,
-    treeAdded: (treeResult as { treeAdded?: unknown }).treeAdded,
+    treeAdded: treeResult.treeAdded,
     untilNote,
   }))
+  if (dialogs) console.log(`\n${formatDialogs(dialogs)}`)
+  if (dialogWarning) console.error(`warning: ${dialogWarning}`)
   if (hint) console.error(`hint: ${hint}`)
 }
 
@@ -899,12 +1283,15 @@ export function formatActOutput(o: {
   if (showTree && o.treeData) parts.push(o.treeData, "")
   if (o.untilNote) parts.push(`--- until: ${o.untilNote} ---`)
   const changes = formatActChanges(o.diffResult)
+  if (showTree && added?.length && changes[0] === "no visible changes") changes[0] = "accessibility tree changed"
   // submit_form returns before the server answers, so the old page can still be here.
   if (o.submit && changes[0] === "no visible changes") changes[0] = "no visible changes yet; the form may still be submitting, so read the page before submitting again"
   if (!showTree && added && added.length) {
     if (changes[0] === "no visible changes") changes.length = 0
     const changedRefs = new Set(changes.map(l => l.match(/^\s*~ (e\d+(?:_\d+)?)/)?.[1]).filter(Boolean))
-    const fresh = added.filter(l => !changedRefs.has(l.match(/^\[(e\d+(?:_\d+)?)/)?.[1] ?? ""))
+    // A compact line starts with its depth markers (">>[e5|button|Save]").
+    // A changed ref is listed above already, unless its line now says where to upload: that is what to do next.
+    const fresh = added.filter(l => !changedRefs.has(l.match(/^>*\[(e\d+(?:_\d+)?)/)?.[1] ?? "") || / upload="|\|upload\]$/.test(l))
     if (fresh.length) {
       changes.push("new on the page:")
       for (const line of fresh.slice(0, ACT_CHANGE_LINES)) changes.push(`  ${line}`)
@@ -980,9 +1367,17 @@ export async function runInspect(
   let treeData = ""
   let textContent = ""
 
+  // --tree-format was accepted here and ignored.
+  const inspectTreeFormatIdx = filtered.indexOf("--tree-format")
+  const inspectTreeFormat = inspectTreeFormatIdx !== -1 ? filtered[inspectTreeFormatIdx + 1] : undefined
+  if (inspectTreeFormatIdx !== -1 && inspectTreeFormat !== "compact" && inspectTreeFormat !== "verbose") {
+    output(jsonMode, { success: false, error: "inspect --tree-format takes compact or verbose" })
+    return
+  }
+
   if (!netOnly) {
     const treeResult = await send(
-      { type: "get_a11y_tree", depth: 15, filter: "interactive", maxChars: TREE_MAX_CHARS },
+      { type: "get_a11y_tree", depth: 15, filter: "interactive", maxChars: TREE_MAX_CHARS, ...(inspectTreeFormat === "compact" ? { treeFormat: "compact" } : {}) },
       globalTabId, useWs, contextId
     )
     treeData = textData(treeResult)

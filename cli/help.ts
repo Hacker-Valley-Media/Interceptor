@@ -87,7 +87,7 @@ export function helpForCommand(cmd: string, sub?: string): string | null {
     ].join("\n")
     const native = helpForCommand("macos", sub)
     if (sub && !native) return null
-    const page = ["interceptor desktop status|capabilities|providers", "Available operations depend on the installed native provider and target. Inspect capabilities before acting.", native?.replaceAll("interceptor macos", "interceptor desktop") ?? ""].join("\n")
+    const page = ["interceptor desktop status|capabilities|providers", "Available operations depend on the installed native provider and target. Inspect capabilities before acting.", native?.split("\n").filter(l => !/macos screenshot .*--(out|region)\b/.test(l)).join("\n").replaceAll("interceptor macos", "interceptor desktop") ?? ""].join("\n") // --out is the Mac CLI's; desktop providers save with --save
     // Windows and Linux leave out the commands their provider does not have (shared/desktop-support.json).
     const os = hostDesktopOs()
     return os ? filterDesktopHelp(page, os) : page
@@ -261,6 +261,7 @@ Compound (agent-optimized):
   interceptor open <url> --activate          Foreground the new tab (explicit opt-in; background-first contract)
   interceptor open <url> --tree-only         Skip text, return only tree
   interceptor open <url> --text-only         Skip tree, return only text
+  interceptor open <url> --title             Add a "Title:" line with the page title (with --json, a title field); left out when the extension is older than this CLI
   interceptor open <url> --full              Full text (200K cap) instead of the 8000-char summary
   interceptor open <url> --tree-format compact   Compact tree; INTERCEPTOR_TREE_MAX_CHARS / INTERCEPTOR_TEXT_MAX_CHARS cap open/read output
   interceptor open <url> --timeout <ms>      Override wait-stable timeout (default 5000)
@@ -285,7 +286,9 @@ Compound (agent-optimized):
   interceptor act <ref>                      Click + wait + what changed (text, element states, new refs); same page: no tree, your refs still work
   interceptor act <ref> "value"              Type into field + wait + what changed
   interceptor act <ref> --tree               Also print the whole tree (always printed after a navigation)
+  interceptor act <ref> --tree-format compact   Read and print the tree in the compact form (as open and read take it)
   interceptor act <ref> --until "<text>"     After the action, wait (default 10 s) for that text to appear
+  interceptor act <ref> --dialog accept      Answer the confirm/prompt/alert this action triggers (or: dismiss; --dialog-text "<t>" fills a prompt) and list each one; a background tab otherwise gets Cancel from the browser with no trace
   interceptor act <ref> "value" --submit     Type, then submit the field's form (what Enter would do); 'act <ref> --submit' submits only
   interceptor act '[e5]'                     A ref copied with its brackets works too (quote it: zsh treats [..] as a pattern)
   interceptor act <ref> --trusted            Native OS input; inspect capabilities.data.osInput for click/key/type/move support. ${process.platform === "darwin" ? "Full reaches covered and hidden Chromium tabs without moving focus. Safari requires a showing tab in a non-minimized window. Browser-only keeps permission-qualified foreground input." : process.platform === "win32" ? "Requires Full and an active tab in a visible foreground window. Clicks also check the input point; key and type do not check occlusion. Hidden and minimized targets refuse before delivery." : "Browser OS input is unavailable in 2.1.12 because native browser window identity was not qualified. Use synthetic input; trusted requests refuse before delivery."}
@@ -294,6 +297,7 @@ Compound (agent-optimized):
   interceptor act <ref> --no-read            Skip post-action tree read
   interceptor inspect                        Tree + text + network log + headers
   interceptor inspect --net-only             Skip tree/text, return only network data
+  interceptor inspect --tree-format compact  The tree in the compact form
 
 Research (deep-research mode — local, no daemon, no browser):
   interceptor research                       Print the one-screen deep-research playbook + rubric
@@ -312,6 +316,7 @@ State:
   interceptor tree --filter all              Include landmarks + headings
   interceptor tree --depth N --max-chars N   Limit depth and output size
   interceptor tree --viewport                Only refs on screen now, plus a count of refs above and below
+  interceptor tree --tree-format compact     The compact form ([e5|button|Save]), as open and read take it
   interceptor diff                           Changes since last state/tree read
   interceptor find "query"                   Find current-page text + accessible elements
   interceptor find "query" --text-only       Return bounded rendered-text snippets only
@@ -382,7 +387,9 @@ Actions:
   interceptor rightclick <index> --at X,Y   Right-click at coordinates
   interceptor type <index|ref> <text>        Type into element (clears first)
   interceptor type <index|ref> <text> --append  Type without clearing
-  interceptor type "role:name" <text>        Type using semantic selector (e.g. "button:Submit")
+  interceptor type "role:name" <text>        Use the full accessible name, ignoring case (e.g. "textbox:Notes"). A placeholder works for an unnamed field.
+  interceptor act "button:Save"              If several buttons match, use read and act on the intended ref.
+                                             A name that matches no control exactly sends nothing: use the full name, or the ref.
   interceptor type <index|ref> --secret <name>   Type a vault secret by name (resolved in daemon; tree/forms reads mask it)
   interceptor type <index|ref> --browser-login <host> [--user] [--browser <key>]   Fill a saved login from any installed Chromium browser (password, or username with --user)
   interceptor browser creds list [--host <host>] [--browser <key>]   List saved logins across installed Chromium browsers (host + username + browser; no passwords)
@@ -401,7 +408,8 @@ Navigation:
   interceptor navigate <url>                 Go to URL
   interceptor back                           History back
   interceptor forward                        History forward
-  interceptor scroll <up|down|top|bottom>    Scroll page
+  interceptor scroll <up|down|top|bottom>    Scroll page (--amount <px> for up/down)
+  interceptor scroll <ref>                   Bring that element into view, also inside a scrolling panel (refs for unlisted elements: query "<css>")
   interceptor wait <ms>                      Wait milliseconds
   interceptor wait --text "<t>"              Wait until the page text contains it (case-insensitive; --timeout <ms>, default 10000)
   interceptor wait --gone "<t>"              Wait until that text is gone
@@ -519,9 +527,10 @@ SSE Stream Capture:
   interceptor sse tail [--filter <pattern>] [--timeout ms] Wait for a stream, print it to its last chunk
 
 Headers:
-  interceptor headers add <name> <value>     Add request header
-  interceptor headers remove <name>          Remove header rule
-  interceptor headers clear                  Clear all rules
+  interceptor headers add <name> <value>     Set that request header on EVERY site, until 'headers clear' (it survives a browser restart)
+  interceptor headers add <name> <value> --domain <host>   The same for one host and its subdomains only
+  interceptor headers remove <name> [--domain <host>]      Strip that request header (a rule of its own; it does not undo 'headers add')
+  interceptor headers clear                  Clear all header rules
 
 Canvas:
   interceptor canvas list                    Discover <canvas> elements
@@ -562,12 +571,12 @@ Scene Graph (Rich Editors):
   interceptor scene click <id> [--trusted]     Click a scene object by its scene id (--trusted posts OS-level input)
   interceptor scene dblclick <id>              Double-click a scene object
   interceptor scene select <id>                Click + verify selection change
-  interceptor scene hit <x> <y>                Identify the scene object at viewport coordinates
+  interceptor scene hit <x>,<y>                Identify the scene object at viewport coordinates
   interceptor scene selected                   Read current selection (host-aware)
   interceptor scene text                       Read text from the active editor surface when supported
   interceptor scene text --with-html           Include inline HTML when supported
   interceptor scene insert "<text>"            Insert text into the focused editor-owned writable surface
-  interceptor scene cursor-to <x> <y>          Move cursor to viewport coordinates
+  interceptor scene cursor <x>,<y>             Move cursor to viewport coordinates (no argument reads it)
   interceptor scene slide list                 List all slides in a Google Slides deck
   interceptor scene slide current              Show the currently-displayed slide
   interceptor scene slide goto <index>         Navigate to slide N (0-indexed)
@@ -739,10 +748,12 @@ macOS Bridge (full install only):
 
   Capture (works on occluded / minimized / cross-Space windows):
   interceptor macos screenshot [--app <name>] [--display N] [--save] [--format jpeg|png|webp]
-  interceptor macos screenshot --window <windowId>        One window: the numeric windowId from 'macos windows', not its ref
+  interceptor macos screenshot --window <windowId>        Use the numeric windowId from 'interceptor macos windows'. --window=<windowId> and --app=<name> also work.
   interceptor macos screenshot --target-max-long-edge 1568   Resize at capture
+  interceptor macos screenshot --window <windowId> --region 0,0,400,300   One part of the capture: x,y,width,height in points from its top-left
   interceptor macos screenshot --mode display              Full-screen
-  interceptor macos screenshot --save                      Result payload key is "filePath" (not "path")
+  interceptor macos screenshot --out <path>                Write the image to that new file (.png/.jpg/.jpeg/.webp picks the format; the folder must exist; never overwrites)
+  interceptor macos screenshot --save                      One auto-named file in the current folder; takes no path. Result payload key is "filePath" (not "path")
   interceptor macos capture start [--app <name>]
   interceptor macos capture frame [--timeout-ms 3000]      Block briefly for first frame; default 3000ms
   interceptor macos capture stop

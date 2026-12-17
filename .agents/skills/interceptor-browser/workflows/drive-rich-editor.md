@@ -2,29 +2,34 @@
 
 You are driving a rich editor: Canva, Google Docs, Google Slides, Sheets, Figma, a design tool, or any canvas-rendered surface where DOM refs are not enough. Standard `act`/`click`/`type` won't reach the content because the editor renders its own canvas and intercepts events.
 
+## Is this a rich editor at all?
+
+If `open` already printed the text you need, or a ref for the control, this is an ordinary page: use `act`, `text <ref>` and `read`, and skip every `scene` verb. A plain page answers `scene profile` with the `generic` profile, which has no speaker notes.
+
 ## Command Budget
 
 This workflow should complete in **4 commands base + 1 per text write**:
 1. `interceptor open <url>` → 1 command
-2. `interceptor scene profile` → 1 command (always first; do not guess)
-3. `interceptor scene act <ref>` (or the named primitive for the task — see below) → 1 command
-4. Verify with `interceptor scene text <ref>` or `interceptor scene render` → 1 command
+2. `interceptor scene profile --verbose` → 1 command (it names the profile and what that profile can do; do not guess)
+3. The primitive the profile supports for the task (see the table) → 1 command
+4. Verify with `interceptor scene text` or `interceptor scene render <scene-ref>` → 1 command
 
-Every additional text write (`scene insert "..."`) adds 1 command. If you're at the budget without the answer, **re-read once with `scene text <ref>` and commit** — do not keep cycling primitives.
+Every additional text write (`scene insert "..."`) adds 1 command. Steps you already know go in one `interceptor run -` call. If you are at the budget without the answer, read once more and commit: do not keep cycling primitives.
 
 ### Right-primitive-per-task (read this before any scene action)
 
-| Task | The primitive to use | Anti-pattern (do NOT do this) |
+| Task | The primitive to use | What to avoid |
 |---|---|---|
-| Read scene speaker notes | `interceptor scene notes` | Cycling `scene list` → `scene select s2` → `scene selected` → `text e3`. The bench S7 failure was exactly this — 9 commands of scene primitive cycling before landing on the answer. The correct primitive (`scene notes`) was never tried. |
-| Read scene-resident text content | `interceptor scene text <ref>` | A full `interceptor read` — the tree is irrelevant when you already have the scene ref. |
-| Confirm a write landed | `interceptor scene text <ref>` or `scene render` | Reopening the page. The scene already changed; just re-read it. |
-| Discover scene structure | `interceptor scene profile` (once, at the start) | Running `scene profile`, then `scene profile --verbose`, then `scene list`. Profile once is enough — verbose is only when profile returned partial info. |
+| Read Google Slides speaker notes | `interceptor scene notes [--slide N]` | Calling it on any other profile: `generic` answers "does not support notes()". |
+| Read text on a plain page (profile `generic`) | `interceptor text <ref>` with the ref from `open`, or the text `open` printed | `scene notes`, `scene selected` (it returns the element's label, not its body) |
+| Read the text of the editor you are typing in | `interceptor scene text` (the focused writable surface; it takes no ref) | Passing a ref: it is ignored, and with no focused editor the answer is "no data". |
+| Confirm a write landed | `interceptor scene text` or `scene render <scene-ref>` | Reopening the page. The scene already changed; just read it again. |
+| Discover scene structure | `interceptor scene profile --verbose` once, then `scene list` | Running `scene profile` again after each step. |
 
 ## First step — always
 
 ```bash
-interceptor scene profile
+interceptor scene profile --verbose
 ```
 
 This tells you which scene model the page exposes. **Do not guess** how to interact before running this. If the profile is empty or unsupported, the page doesn't have scene support — fall back to DOM reads or `eval --main` recipes.
@@ -34,8 +39,8 @@ This tells you which scene model the page exposes. **Do not guess** how to inter
 ### Google Docs
 - **Strongest structured target.** Scene exposes paragraphs, lines, tables.
 - Insert text: `interceptor scene insert "..."`
-- Navigate selection: `interceptor scene cursor-to <scene-ref>`
-- Read current content: `interceptor scene text <scene-ref>`
+- Move the caret: `interceptor scene cursor <x>,<y>` (viewport coordinates; `scene hit <x>,<y>` names what is there)
+- Read current content: `interceptor scene text` (the focused surface)
 - **Table cells:** see "Canvas-rendered editor input" below — `scene insert` doesn't handle table cell positioning; you need dispatched events.
 
 ### Google Slides
@@ -43,7 +48,7 @@ This tells you which scene model the page exposes. **Do not guess** how to inter
 - `interceptor scene slide list` / `slide current` / `slide goto 3`
 - Text insertion and table growth often require `eval --main` with dispatched events.
 - Read notes: `interceptor scene notes`
-- Render thumbnail: `interceptor scene render`
+- Render thumbnail: `interceptor scene render <scene-ref>`
 
 ### Canva
 - Partial scene support — confirm with `scene profile --verbose`.
@@ -88,8 +93,8 @@ End-to-end recipe (frame enumeration, per-frame export, blob extraction loop): [
 After driving an editor, verify the change landed by reading the actual rendered text — not the editor's own UI state.
 
 ```bash
-interceptor scene text <scene-ref>          # Re-read what's in the surface
-interceptor scene render                    # Thumbnail for visual confirm
+interceptor scene text                      # Re-read what's in the focused surface
+interceptor scene render <scene-ref>        # Thumbnail for visual confirm
 ```
 
 Re-read after every dispatched-event sequence. The selection/caret state can shift in ways the dispatch sequence didn't predict.

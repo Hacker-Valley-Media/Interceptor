@@ -40,6 +40,17 @@ describe("runGroupAcrossContexts", () => {
     ])
   })
 
+  test("partial cleanup names the failure and retains the successful close", async () => {
+    const r = await runGroupAcrossContexts({ type: "group_close", label: "q" }, ["a", "b"], fakeSend({
+      a: { success: true, data: { label: "q", closedTabs: 1 } },
+      b: { success: false, error: "profile disconnected" },
+    }))
+    expect(r.success).toBe(false)
+    expect(r.error).toContain("b: profile disconnected")
+    expect(r.error).toContain("a")
+    expect(r.data).toMatchObject({ context: "a", closedTabs: 1 })
+  })
+
   test("group_close not found anywhere is one honest error naming the contexts", async () => {
     const r = await runGroupAcrossContexts({ type: "group_close", label: "q" }, ["a", "b"], fakeSend({
       a: { success: false, error: "group 'q' not found" },

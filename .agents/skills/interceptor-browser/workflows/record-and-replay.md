@@ -13,7 +13,7 @@ This workflow should complete in **4 commands**. The user's real-time demo is NO
 2. (User demonstrates the flow in real time. **You do nothing.** Do not issue `act` / `click` / `type` / `read` calls during recording — synthetic events injected during recording pollute the trace and you'll capture your own actions instead of the user's.)
 3. `interceptor monitor stop` → 1 command
 4. `interceptor monitor export <sid> --plan` → 1 command
-5. (Optional) 1 command to kick off a replay action (e.g. `interceptor batch '[...]'` or the first `interceptor act` of the replay) → 1 command
+5. (Optional) 1 command to replay: the plan's steps as lines of one `interceptor run -` call → 1 command
 
 If you're tempted to run `monitor status` or `monitor tail` mid-recording, don't — they consume command budget for no new information. Tail is for debugging an orphaned session, not for normal flows.
 
@@ -61,11 +61,25 @@ interceptor monitor export <sid> --json            # Raw JSONL (for piping into 
 For now, replay is human-readable rather than fully automated. Read the `--plan` output as a checklist:
 1. Identify each step's selector and action.
 2. Map to `interceptor` commands (`open`, `act`, `type`, `keys`, `navigate`, `wait`, `wait-stable`).
-3. Re-execute as a sequence. Use `interceptor batch '[{"type":"click",...}, ...]'` to send multi-action sequences in a single round-trip.
+3. Re-execute as a sequence: one command per line in a single `interceptor run -` call, with an `expect --text "..."` line after the step that should change the page.
 
 Plan replay across multiple agents:
 - Save the plan to a `.md` file and hand it to another agent.
 - For regression testing, compare current behavior against the captured plan's selectors and values.
+
+## Recording your own steps
+
+When you are asked to record a flow that you drive yourself, the steps you already know go in one call, and the export needs `--include-synthetic` because your clicks are synthetic events:
+
+```bash
+interceptor run - <<'EOF'
+monitor start
+act e1
+act e2
+monitor stop
+EOF
+interceptor monitor export <session id printed by monitor stop> --plan --include-synthetic
+```
 
 ## When NOT to record
 

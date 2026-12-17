@@ -22,7 +22,7 @@ import { parseActionsCommand } from "./commands/actions"
 import { parsePowerCommand, runDelegateCommand } from "./commands/power"
 import { parseNavigationCommand } from "./commands/navigation"
 import { parseTabsCommand } from "./commands/tabs"
-import { parseNetworkCommand } from "./commands/network"
+import { parseNetworkCommand, headerRuleWarning } from "./commands/network"
 import { parseCaptureArgs, runCapture } from "./net-capture"
 import type { CaptureReply } from "../shared/net-capture"
 import { parseScreenshotCommand, writeTempScreenshot } from "./commands/screenshot"
@@ -175,6 +175,8 @@ async function main() {
   // progressive disclosure. Bare invocation and `help` print the
   // concise tier-0 card; `help <cmd>` prints one command's contract; `help
   // --all` prints the exhaustive reference filtered to installed surfaces.
+  // `macos help [sub]` reads like `ios help` and failed as an unknown subcommand.
+  if (filtered[0] === "macos" && filtered[1] === "help") filtered = ["help", "macos", ...filtered.slice(2)]
   if (filtered.length === 0 || filtered[0] === "help") {
     const helpArg = filtered[1]
     if (helpArg && !helpArg.startsWith("-")) {
@@ -577,7 +579,12 @@ async function main() {
     // `window new --tab <id>`: give that tab a window instead of opening a new page.
     if (action?.type === "window_create" && globalTabId !== undefined && !action.url) action.moveTabId = globalTabId
   }
-  else if (NET_CMDS.has(cmd))    action = parseNetworkCommand(filtered)
+  else if (NET_CMDS.has(cmd)) {
+    action = parseNetworkCommand(filtered)
+    // A rule for every site broke sign-ins on unrelated sites more than once; say what it reaches.
+    const warning = headerRuleWarning(action)
+    if (warning) console.error(warning)
+  }
   else if (SS_CMDS.has(cmd))     action = parseScreenshotCommand(filtered, normalized.positionalCount)
   else if (DATA_CMDS.has(cmd))   action = parseDataCommand(filtered)
   else if (META_CMDS.has(cmd))   action = await parseMetaCommand(filtered, jsonMode, globalContextId)

@@ -53,7 +53,7 @@ describe("daemon outbound transport routing", () => {
     })).toEqual({
       ok: false,
       code: "target_ambiguous",
-      error: "multiple extensions connected, use --context <id> (connected: chrome-main, brave-work); set a default once: interceptor contexts default <name>",
+      error: "multiple extensions connected, use --context <id> or set INTERCEPTOR_CONTEXT=<id> (connected: chrome-main, brave-work); the person can save a default once: interceptor contexts default <name>",
     })
   })
 

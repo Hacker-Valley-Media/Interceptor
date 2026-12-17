@@ -23,6 +23,15 @@ function rejectIfBogusRef(cmdName: string, raw: string, target: ReturnType<typeo
   }
 }
 
+/** `tree --tree-format compact|verbose`, as `open` and `read` take it. */
+function treeFormat(filtered: string[]): "compact" | "verbose" | undefined {
+  const i = filtered.indexOf("--tree-format")
+  if (i === -1) return undefined
+  const value = filtered[i + 1]
+  if (value !== "compact" && value !== "verbose") throw new Error("tree --tree-format takes compact or verbose")
+  return value
+}
+
 export function parseStateCommand(filtered: string[]): Action {
   const cmd = filtered[0]
 
@@ -43,6 +52,7 @@ export function parseStateCommand(filtered: string[]): Action {
         depth: depthIdx !== -1 ? parseInt(filtered[depthIdx + 1]) : 15,
         filter: filterIdx !== -1 ? filtered[filterIdx + 1] : "interactive",
         maxChars: maxCharsIdx !== -1 ? parseInt(filtered[maxCharsIdx + 1]) : 50000,
+        ...(treeFormat(filtered) === "compact" ? { treeFormat: "compact" } : {}),
         ...(filtered.includes("--viewport") ? { viewport: true } : {})
       }
     }

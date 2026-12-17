@@ -12,6 +12,7 @@
   ],
   "exclude": [
     "test/read-tree-format.test.ts",
-    "test/markdown-extract.test.ts"
+    "test/markdown-extract.test.ts",
+    "test/page-text.test.ts"
   ]
 }

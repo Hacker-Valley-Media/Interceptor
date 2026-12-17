@@ -17,6 +17,7 @@
     section { padding: 0 0 16px; border-bottom: 1px solid color-mix(in srgb, CanvasText 18%, transparent); }
     section + section { padding-top: 16px; }
     h2 { margin: 0 0 4px; font-size: 18px; }
+    h3 { margin: 14px 0 0; font-size: 14px; }
     time { color: color-mix(in srgb, CanvasText 65%, transparent); font-size: 12px; }
     ul { margin: 9px 0 0; padding-left: 20px; }
     p { margin: 9px 0 0; }
@@ -26,6 +27,45 @@
 </head>
 <body>
 <main>
+  <section data-sparkle-version="2.1.31">
+    <h2>Interceptor 2.1.31</h2>
+    <time datetime="2026-12-17">December 17, 2026</time>
+    <h3>Opening and reading pages</h3>
+    <ul>
+      <li><code>open</code> says how the page loaded: a warning with the HTTP status when a page answers 400 or higher, and a clear error when the browser shows its own error page. <code>--json</code> adds <code>status</code>, and <code>finalUrl</code> when the page landed somewhere else. The status is the one the page itself reports, so a page supplied by a service worker, a page reached again with Back, and a page that stayed while a download came and went each report their own.</li>
+      <li><code>open</code> and <code>read</code> on a hidden tab wait up to 3 seconds for a page that has drawn its controls but no text yet, then read again. A page that already has text is not delayed, and a JSON or plain-text reply is not waited for.</li>
+      <li><code>open --title</code> adds the page title, as a <code>Title:</code> line or a <code>title</code> field with <code>--json</code>.</li>
+      <li>Text reads include read-only code boxes and leave out line-number gutters. They preserve lists of numbers and skip hidden read-only values, read-only fields with no visible area, and read-only text hidden behind a transparent slot in a closed shadow root. Searches and verification follow the same rules.</li>
+      <li><code>find</code> works on a page that has not been read yet and matches text across non-breaking spaces. Tree lines show checked, current and slider values, and newly revealed controls appear even when the page text stays the same.</li>
+      <li><code>wait</code> reports what it last saw when it times out, instead of "page not readable yet" on a page that was readable.</li>
+      <li><code>scroll &lt;ref&gt;</code> brings an element into view, also inside a scrolling panel, and says when it could not. A misspelt direction is an error (exit 1) instead of a silent no-op.</li>
+    </ul>
+    <h3>Acting on pages</h3>
+    <ul>
+      <li><code>act</code> waits for a navigation it starts, so a form submit prints the page it led to. It keeps typing, submission and the result on the same tab. An unfinished navigation tells you to check the result, and a wait that ends without a new page is not reported as one.</li>
+      <li><code>act</code> answers in its usual time on a tab that is still loading pictures or other resources, in Chrome, Brave and other Chromium browsers. Safari still waits for such a tab. If the navigation check gets no answer, <code>act</code> still reads the page and says so.</li>
+      <li><code>act</code> prints only what changed after an <code>open --tree-format compact</code>. <code>act</code>, <code>inspect</code> and <code>tree</code> take <code>--tree-format compact</code>.</li>
+      <li><code>act --dialog accept|dismiss</code> answers a confirm, prompt or alert that a background tab would otherwise cancel, and lists it. Dialog answers stay in the target document.</li>
+      <li>A <code>role:name</code> action needs the control's full name; upper and lower case do not matter. The name is checked before clicking, typing or checking a box, including on the first action after opening a page. This is stricter than before: <code>button:Sign in</code> no longer acts on a button named "Sign in with Google". When nothing matches, the error says so and that nothing was sent. <code>text:</code> still matches part of a name, and if several buttons share a name, use the exact reference from <code>read</code>.</li>
+      <li>Button names ignore hidden label text and use the button's words before its tooltip. Stacked labels keep the space between words, so a button that shows "Print" above "preview" responds to <code>button:Print preview</code>.</li>
+      <li><code>act --timeout</code> takes a whole number of milliseconds, and anything else sends nothing. The <code>--until</code> text is waited for that long. A page the action opened is waited for that long too, and never less than 10 seconds. Both stop at 170 seconds.</li>
+      <li><code>headers add --domain &lt;host&gt;</code> limits a header rule to one site. A rule for every site prints a warning.</li>
+      <li><code>group close</code> reports which profiles still need checking if cleanup succeeds only in some profiles. With several browsers connected, the error names <code>--context</code>, <code>INTERCEPTOR_CONTEXT</code> and how to save a default.</li>
+    </ul>
+    <h3>macOS</h3>
+    <ul>
+      <li><code>macos screenshot --out &lt;path&gt;</code> writes the image to that file, also together with <code>--save</code>. <code>--region x,y,width,height</code> crops (plain numbers; <code>--region=…</code> works too). Window screenshots are faster, keep the requested app or window with either flag spelling, and stop on an invalid or conflicting target. A path after <code>--save</code> prints a warning.</li>
+      <li>A target flag placed before the name, ref or text is read as a flag: <code>macos open --app Messages</code> used to look for an app called <code>--app</code>. Fixed for <code>open</code>, <code>click</code>, <code>type</code>, <code>keys</code>, <code>find</code>, <code>drag</code> and <code>scroll</code>. <code>macos help</code> works.</li>
+      <li>A click on a ref never becomes a click at a screen point. Only an unsupported accessibility press can trigger a fallback click, and a press that cannot be delivered says nothing was clicked and what to do next.</li>
+      <li>During a background launch, <code>macos open</code>, <code>read</code> and <code>inspect</code> keep the requested app's identity while macOS updates its running apps.</li>
+      <li><code>interceptor desktop screenshot</code> warns that <code>--out</code> writes no file there and points to <code>--save</code>.</li>
+    </ul>
+    <h3>MCP and skills</h3>
+    <ul>
+      <li>MCP: the macOS, desktop and iOS tools take <code>steps</code>, several commands in one call. Header rules count as changes, and clients see the hint that a hidden tab read empty and may need <code>tab keepalive</code>.</li>
+      <li>The browser skill is shorter and starts with <code>run -</code> for several steps in one call. It ends a finished batch with <code>group close</code> only when no result could need the page again, leaves a page open when the person asked to see it, clicks with <code>act --trusted</code>, and lists the less common commands in one line each.</li>
+    </ul>
+  </section>
   <section data-sparkle-version="2.1.22">
     <h2>Interceptor 2.1.22</h2>
     <time datetime="2026-12-13">December 13, 2026</time>

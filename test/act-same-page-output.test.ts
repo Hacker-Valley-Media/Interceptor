@@ -23,6 +23,14 @@ describe("act output", () => {
     expect(out).toContain("+ Menu")
   })
 
+  test("--tree reports an accessibility change even when page text is unchanged", () => {
+    const quiet = { success: true, data: { changes: 0, added: [], removed: [], changed: [], textAdded: [], textRemoved: [] } }
+    const out = formatActOutput({ treeData: tree, diffResult: quiet, textContent: "", submit: false, wantTree: true, treeAdded: ['[e2] button "Go"'] })
+    expect(out).not.toContain("no visible changes")
+    expect(out).toContain("accessibility tree changed")
+    expect(out.split("[e2]")).toHaveLength(2)
+  })
+
   test("--tree restores the tree", () => {
     const out = formatActOutput({ treeData: tree, diffResult: samePage, textContent: "", submit: false, wantTree: true, treeAdded: [] })
     expect(out.startsWith("[e1] searchbox")).toBe(true)

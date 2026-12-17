@@ -10,6 +10,8 @@ For the commands available on this install, use `interceptor --help`. Use `inter
 interceptor open <url>                             # Open + wait + tree + text
 interceptor open <url> --full | --tree-only | --text-only
 interceptor open <url> --timeout 15000
+interceptor open <url> --json                      # Includes status (HTTP status) and finalUrl (URL after redirects)
+interceptor open <url> --title                     # Adds a "Title:" line with the page title (a title field with --json)
 interceptor open <url> --reuse                     # Navigate latest managed tab instead of creating
 interceptor open <url> --no-reuse                  # Force a new tab (overrides the named-group reuse default)
 
@@ -30,11 +32,19 @@ interceptor websearch "<query>" --activate          # Explicitly foreground the 
 interceptor websearch "<query>" --no-wait           # Return after provider dispatch
 ```
 
+`open` prints `warning: the page answered HTTP <status>` when the page answered 400 or higher, and fails with the status when Chrome shows its own error page. That is the answer; do not retry or open `net` to find it.
+
+Tree lines may carry `checked=`, `current=` and `valuenow=` for controls that report those states.
+
 In a **named group**, including an automatic session group, `open` reuses that group's most-recent tab **by default** (address-bar semantics; policy set in the extension popup) — pass `--no-reuse` to keep the current page and open another. Shared-default `open` and `tab new` create by default; `--reuse` opts in per call. Reading strategy: start with `read`/`open`, not a screenshot. Re-read after every mutating action.
 
 **`--markdown` is a SWAP for `--text-only`, not an extra command.** It renders the same content with structure preserved (`<strong>` → `**bold**`, `<h1-6>` → `#`/`##`/..., lists, tables). Use it *instead of* plain `--text-only` when the task asks for the "exact text" / "exact summary" of a section, or the page has visually emphasized text near plain descriptive copy — markdown lets you tell the real answer from decoy or instructional prose. **Never run both modes** — pick one and commit. Skip markdown for raw fact lookups (single date, name, number) where flat text is enough.
 
 ## Find + Act
+
+`find` works before a read, so you can get a control's ref directly.
+
+On `act`, use `--dialog accept` or `--dialog dismiss` for an authorized background dialog. Add `--dialog-text <text>` to supply a prompt response. Answers are scoped to the target tab and main document or a verified same-origin frame. If collection fails, verify the outcome before retrying.
 
 ```bash
 interceptor find "Submit"
@@ -46,12 +56,14 @@ interceptor find "privacy" --include-frames        # Frame IDs + framed refs suc
 
 interceptor act e7                                 # Click + what changed (text, element states, new refs); same page: no tree
 interceptor act e7 --tree                          # Also the whole tree (always printed after a navigation)
+interceptor act e7 --tree-format compact           # Print refs in the compact form, as open and read take it
 interceptor act e7 --until "Saved"                 # After the click, wait for that text (default 10 s)
+interceptor act e7 --dialog accept|dismiss [--dialog-text <text>]
 interceptor act e9 "example user"                  # Type into field
 interceptor act e9 "turing award" --submit         # Type, then submit the field's form (a synthetic Enter never submits)
 interceptor act e11 --keys "Escape"                # Focus e11, then send the key
 interceptor act '[e7]'                             # A ref copied with its brackets works (quote it in zsh)
-interceptor act e15 --trusted                      # HID-sourced click; page sees isTrusted: true. ESCALATION ONLY. <!-- os:darwin -->
+interceptor act e15 --trusted                      # HID-sourced click; page sees isTrusted: true; prints what changed. ESCALATION ONLY. <!-- os:darwin -->
 interceptor act e15 --trusted --no-read --json --ws # Full native foreground input; inspect capabilities.data.osInput first <!-- os:win32 -->
 interceptor capabilities # Browser OS input is unavailable in 2.1.12; trusted operations refuse before delivery. Use synthetic input. <!-- os:linux -->
 interceptor capabilities # Windows trusted click/key/type require an active tab in a visible foreground window; clicks check the input point, key/type do not check occlusion <!-- os:win32 -->
@@ -199,16 +211,18 @@ For Canva, Google Docs/Slides/Sheets. Run `scene profile` first.
 ```bash
 interceptor scene profile [--verbose]
 interceptor scene list [--type text]
-interceptor scene hit 400 300
+interceptor scene hit 400,300                      # What is at that viewport point
 interceptor scene click <scene-ref> [--trusted]   # --trusted posts OS-level input for isTrusted-gated canvases <!-- os:darwin -->
 interceptor scene click <scene-ref> <!-- os:win32,linux -->
-interceptor scene dblclick | select | cursor-to <scene-ref>
+interceptor scene dblclick | select <scene-ref>
+interceptor scene cursor 400,300                   # Move the editor cursor to viewport coordinates; no argument reads it
 interceptor scene selected
-interceptor scene text <scene-ref> [--with-html]
+interceptor scene text [--with-html]               # Text of the focused editor surface; it takes no ref
 interceptor scene insert "New text"
 
 interceptor scene slide list | current | goto 3
-interceptor scene notes | render | zoom 100
+interceptor scene notes [--slide N]                # Google Slides speaker notes only; a plain page answers that its profile has no notes
+interceptor scene render <scene-ref> | zoom
 ```
 
 For canvas-rendered editor input and camera apps, see `rich-editors.md`.
@@ -219,7 +233,8 @@ For canvas-rendered editor input and camera apps, see `rich-editors.md`.
 interceptor navigate <url>
 interceptor back
 interceptor forward
-interceptor scroll down
+interceptor scroll down                            # up | down | top | bottom move the window (--amount <px> for up/down)
+interceptor scroll e42                             # Bring that element into view, also inside a scrolling panel; a misspelt direction is an error
 interceptor wait 1000
 interceptor wait-stable
 interceptor wait --text "Order placed"             # Page text contains it (case-insensitive); --timeout <ms>, default 10000
@@ -265,7 +280,7 @@ interceptor window resize --state maximized               # Don't combine maximi
 
 Use `--tab <id>` for a specific tab; `--any-tab` only when explicitly authorized.
 
-Solo agent work needs no label: `INTERCEPTOR_SESSION_ID` is the neutral session contract, and verified Maestro, Claude Code, and Codex variables are detected automatically. Interceptor hashes the full id into `s-<hash16>` and sends only that opaque label. The scope is SOFT: it supplies tab reuse and idle cleanup, but an empty session group can fall back to the active managed tab. Concurrent lanes often share one host session id, so each lane needs its own `--group lane-<n>` or `INTERCEPTOR_SESSION_ID`. An explicit `--group <label>` or non-empty `INTERCEPTOR_GROUP` provides HARD isolation by default: resolution stays in the named group and cross-group targets are rejected unless `--any-tab` is explicitly authorized. `--shared-group` or empty `INTERCEPTOR_GROUP=` suppresses session scope but still uses the shared default Interceptor group. Labels match `[A-Za-z0-9_-]{1,32}`. Pick a color with `--group-color <grey|blue|red|yellow|green|pink|purple|cyan|orange>` on first open. Close your group when the job is done, then use `group list` as proof. The extension auto-closes groups after 10 minutes without tab activity by default; metadata polls do not keep them alive. The popup's *Delete the whole group when idle* toggle (off by default) upgrades that sweep to a full delete: every tab in the idle group goes, unsaved-form tabs and a window's last tab included, and it only waits while the user is looking at one of the group's tabs or one is playing sound. The user may have it on, so do not assume a group you left behind is still there.
+Solo agent work needs no label: `INTERCEPTOR_SESSION_ID` is the neutral session contract, and verified Maestro, Claude Code, and Codex variables are detected automatically. Interceptor hashes the full id into `s-<hash16>` and sends only that opaque label. The scope is SOFT: it supplies tab reuse and idle cleanup, but an empty session group can fall back to the active managed tab. Concurrent lanes often share one host session id, so each lane needs its own `--group lane-<n>` or `INTERCEPTOR_SESSION_ID`. An explicit `--group <label>` or non-empty `INTERCEPTOR_GROUP` provides HARD isolation by default: resolution stays in the named group and cross-group targets are rejected unless `--any-tab` is explicitly authorized. `--shared-group` or empty `INTERCEPTOR_GROUP=` suppresses session scope but still uses the shared default Interceptor group. Labels match `[A-Za-z0-9_-]{1,32}`. Pick a color with `--group-color <grey|blue|red|yellow|green|pink|purple|cyan|orange>` on first open. Close your group when the job is done, unless asked to leave it open. For partial, uncertain or multi-profile cleanup, check `group list` in each affected profile. The extension auto-closes groups after 10 minutes without tab activity by default; metadata polls do not keep them alive. The popup's *Delete the whole group when idle* toggle (off by default) upgrades that sweep to a full delete: every tab in the idle group goes, unsaved-form tabs and a window's last tab included, and it only waits while the user is looking at one of the group's tabs or one is playing sound. The user may have it on, so do not assume a group you left behind is still there.
 
 ## Cookies / Storage / History / Bookmarks
 
@@ -286,11 +301,12 @@ interceptor bookmarks tree
 
 ## Headers
 
-Tab-scoped request-header rewrites:
+Request-header rules. Without `--domain` a rule reaches every site in the browser profile and stays after a restart until `headers clear`, so set one only when asked; each such `add` or `remove` replaces the one before it. With `--domain`, a rule replaces only the rule for the same host and header, and rules for other hosts stay (up to 50).
 
 ```bash
-interceptor headers add x-debug 1
-interceptor headers remove x-debug
+interceptor headers add x-debug 1 --domain api.example.com   # That host and its subdomains only
+interceptor headers add x-debug 1                            # Every site; prints a warning
+interceptor headers remove x-debug [--domain <host>]         # Strip the header from requests
 interceptor headers clear
 ```
 

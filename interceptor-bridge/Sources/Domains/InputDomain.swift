@@ -13,11 +13,14 @@ final class InputDomain: DomainHandler, @unchecked Sendable {
     private let selector: InputTargetSelector
     // AX press / value-set / role-probe / center-point reads
     // route through the transport + codec (removes `posValue as! AXValue`).
-    private let transport: any AXTransport = LiveAXTransport()
+    private let transport: any AXTransport
+    private let refClick: RefClickFallback
 
-    init(refRegistry: RefRegistry = .shared) {
+    init(refRegistry: RefRegistry = .shared, transport: any AXTransport = LiveAXTransport(), refClick: RefClickFallback = RefClickFallback()) {
         self.refRegistry = refRegistry
         self.selector = InputTargetSelector.live(refRegistry: refRegistry)
+        self.transport = transport
+        self.refClick = refClick
     }
 
     func handle(_ command: String, action: [String: Any], completion: @escaping @Sendable ([String: Any]) -> Void) {
@@ -264,8 +267,10 @@ final class InputDomain: DomainHandler, @unchecked Sendable {
                 completion(WireFormat.success("ax-pressed ref"))
                 return
             }
-            // Fall through: AX rejected the action; synthesize the click
-            // and route it via PID so it still doesn't change focus.
+            refClick.perform(after: err, on: element, transport: transport,
+                             expectedPID: targetPid(action), expectedWindow: windowRequest(action).windowID,
+                             completion: completion)
+            return
         }
 
         // For AX-resolved targets, find the owning PID up front so we
@@ -276,8 +281,11 @@ final class InputDomain: DomainHandler, @unchecked Sendable {
         let resolvedPostTarget: InputTarget
         switch target {
         case .axPress:
-            if let pid = targetPid(action) { resolvedPostTarget = .postToPid(pid) }
-            else { resolvedPostTarget = .cghidEventTap }
+            guard let pid = targetPid(action) else {
+                completion(WireFormat.error("could not resolve the element's process; nothing was clicked"))
+                return
+            }
+            resolvedPostTarget = .postToPid(pid)
         default:
             resolvedPostTarget = target
         }
@@ -885,13 +893,6 @@ final class InputDomain: DomainHandler, @unchecked Sendable {
     }
 
     private func centerPoint(of element: AXUIElement) -> CGPoint? {
-        let (posResult, posValue) = transport.copyAttributeValue(element, kAXPositionAttribute as String)
-        let (sizeResult, sizeValue) = transport.copyAttributeValue(element, kAXSizeAttribute as String)
-        guard posResult == .success, sizeResult == .success,
-              let position = AXValueCodec.point(from: posValue),
-              let size = AXValueCodec.size(from: sizeValue) else {
-            return nil
-        }
-        return CGPoint(x: position.x + size.width / 2, y: position.y + size.height / 2)
+        axElementFrame(element, transport: transport).map { CGPoint(x: $0.midX, y: $0.midY) }
     }
 }

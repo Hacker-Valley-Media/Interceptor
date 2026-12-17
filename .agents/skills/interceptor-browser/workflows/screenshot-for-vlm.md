@@ -53,7 +53,7 @@ Try these first:
 - `interceptor read --text-only` — prose only, cheapest read.
 - `interceptor read --tree-only` — actionable refs.
 - `interceptor inspect` — tree + text + passive network.
-- `interceptor scene text <ref>` — text inside a rich editor.
+- `interceptor scene text`: text of the focused surface inside a rich editor (it takes no ref).
 - `interceptor canvas log <n>` — observer log of canvas draw calls.
 - `interceptor macos tree --app "X"` — when the target is outside the page. <!-- os:darwin -->
 - `interceptor desktop tree --app "X"` — when the target is outside the page. <!-- os:win32,linux -->

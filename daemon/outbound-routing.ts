@@ -105,7 +105,7 @@ export function validateContextRouting(input: {
   return {
     ok: false,
     code: "target_ambiguous",
-    error: `multiple extensions connected, use --context <id> (connected: ${[...connectedContexts, ...auxContexts].join(", ")}); set a default once: interceptor contexts default <name>`,
+    error: `multiple extensions connected, use --context <id> or set INTERCEPTOR_CONTEXT=<id> (connected: ${[...connectedContexts, ...auxContexts].join(", ")}); the person can save a default once: interceptor contexts default <name>`,
   }
 }
 

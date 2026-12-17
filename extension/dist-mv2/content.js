@@ -11,10 +11,12 @@ var __esm = (fn, res, err) => () => {
 };
 
 // extension/src/page-channel.ts
-var prefix = "ubunvqwodl", CH;
+var prefix = "wvsbggishk", CH;
 var init_page_channel = __esm(() => {
   CH = {
     net: `${prefix}.n`,
+    captureRequest: `${prefix}.br`,
+    captureReply: `${prefix}.ba`,
     headers: `${prefix}.h`,
     pageComm: `${prefix}.p`,
     sse: `${prefix}.s`,
@@ -28,6 +30,7 @@ var init_page_channel = __esm(() => {
     fileDrop: `${prefix}.d`,
     fileDropAck: `${prefix}.da`,
     stageFile: `${prefix}.f`,
+    stageFileAck: `${prefix}.fa`,
     canvasLog: `${prefix}.cl`,
     canvasObject: `${prefix}.co`,
     netHello: `${prefix}.nh`,
@@ -37,7 +40,9 @@ var init_page_channel = __esm(() => {
     act: `${prefix}.a`,
     keepalive: `${prefix}.k`,
     canvasObserver: `${prefix}.ob`,
-    ttPolicy: `${prefix}.t`
+    ttPolicy: `${prefix}.t`,
+    dialog: `${prefix}.dg`,
+    dialogOff: `${prefix}.dx`
   };
 });
 
@@ -77,7 +82,27 @@ function watchCredentialReveals(root) {
   observer.observe(root, { subtree: true, attributes: true, attributeFilter: ["type", "autocomplete"], attributeOldValue: true });
   return observer;
 }
+function isReadOnlyTextBox(el) {
+  return el.tagName === "TEXTAREA" && (el.readOnly || el.getAttribute("aria-readonly") === "true");
+}
+function textBoxVisible(box) {
+  const rect = box.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0)
+    return false;
+  if (box.checkVisibility?.({ opacityProperty: true, checkOpacity: true, visibilityProperty: true }) === false)
+    return false;
+  for (let el = box;el; el = el.assignedSlot ?? el.parentElement ?? el.getRootNode().host) {
+    if (el.tagName === "DETAILS" && !el.hasAttribute("open") && !el.querySelector(":scope > summary")?.contains(box))
+      return false;
+    const style = getComputedStyle(el);
+    if (el.hasAttribute("hidden") || style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse" || style.getPropertyValue("content-visibility") === "hidden" || style.opacity === "0")
+      return false;
+  }
+  return true;
+}
 function safeValue(el) {
+  if (isReadOnlyTextBox(el) && !textBoxVisible(el))
+    return "";
   const value = el.value || "";
   const sensitive = isSensitive(el);
   return value && sensitive ? SECURE_MASK : value;
@@ -300,6 +325,15 @@ function getRelevantAttrs(el) {
   const selected = el.getAttribute("aria-selected");
   if (selected === "true")
     attrs.push("selected");
+  const ariaChecked = tag === "input" ? null : el.getAttribute("aria-checked");
+  if (ariaChecked)
+    attrs.push(`checked=${ariaChecked.slice(0, 20)}`);
+  const current = el.getAttribute("aria-current");
+  if (current && current !== "false")
+    attrs.push(`current=${current.slice(0, 20)}`);
+  const valuenow = el.getAttribute("aria-valuenow");
+  if (valuenow)
+    attrs.push(`valuenow=${valuenow.slice(0, 20)}`);
   const ariaHidden = el.getAttribute("aria-hidden");
   if (ariaHidden === "true")
     attrs.push("aria-hidden");
@@ -384,6 +418,8 @@ function walkWithShadow(root, callback) {
 function isVisible(el, style = getComputedStyle(el)) {
   if (style.visibility === "hidden" || style.display === "none")
     return false;
+  if (isReadOnlyTextBox(el) && !textBoxVisible(el))
+    return false;
   const pos = style.position;
   if (pos !== "fixed" && pos !== "sticky") {
     if (!el.offsetParent && el.tagName !== "BODY")
@@ -424,6 +460,19 @@ function isInteractive(el, tags, roles, style = getComputedStyle(el)) {
       return true;
   }
   return false;
+}
+function assignInteractiveRefs() {
+  if (!document.body)
+    return;
+  walkWithShadow(document.body, (el) => {
+    const style = getComputedStyle(el);
+    if (!isInteractive(el, INTERACTIVE_TAGS, INTERACTIVE_ROLES, style) || !isVisible(el, style))
+      return;
+    const refId = getOrAssignRef(el);
+    if (!refMetadata.has(refId)) {
+      refMetadata.set(refId, { role: getEffectiveRole(el, style), name: getAccessibleName(el), tag: el.tagName.toLowerCase(), value: safeValue(el).slice(0, 40) });
+    }
+  });
 }
 function getInteractiveElements() {
   selectorMap.clear();
@@ -568,6 +617,26 @@ function displayRoleName(el, role, name) {
   }
   return { role, name: lineName(name) };
 }
+function buttonText(el) {
+  if (!el.childElementCount || isSensitive(el))
+    return safeText(el);
+  let text = "";
+  for (const node of Array.from(el.childNodes)) {
+    if (node.nodeType === Node.TEXT_NODE)
+      text += node.textContent;
+    if (!(node instanceof Element))
+      continue;
+    if (node.hasAttribute("hidden") || node.getAttribute("aria-hidden") === "true" || node.matches("script,style,template,noscript"))
+      continue;
+    const style = getComputedStyle(node);
+    if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse" || style.getPropertyValue("content-visibility") === "hidden")
+      continue;
+    const content = node.tagName === "IMG" ? node.getAttribute("alt") || "" : buttonText(node);
+    const separate = node.tagName === "BR" || style.display && !style.display.startsWith("inline") && style.display !== "contents";
+    text += separate ? ` ${content} ` : content;
+  }
+  return text;
+}
 function getAccessibleName(el) {
   const ariaLabel = el.getAttribute("aria-label");
   if (ariaLabel && ariaLabel.trim())
@@ -599,8 +668,15 @@ function getAccessibleName(el) {
       return alt.trim();
   }
   const title = el.getAttribute("title");
+  if (tag === "BUTTON" || tag === "SUMMARY" || el.getAttribute("role") === "button") {
+    return lineName(buttonText(el)) || title?.trim() || "";
+  }
   if (title && title.trim())
     return title.trim();
+  if (tag === "DETAILS") {
+    const summary = el.querySelector(":scope > summary");
+    return summary ? safeText(summary).trim().slice(0, 80) : "";
+  }
   return safeText(el).trim().slice(0, 80);
 }
 function compactAttrClause(attrs) {
@@ -1144,6 +1220,19 @@ function clickAtViewport(x, y) {
 var init_ops = __esm(() => {
   init_input_simulation();
 });
+
+// extension/src/content/data/page-facts.ts
+function documentFacts(doc = document, perf = performance) {
+  let status;
+  try {
+    status = perf.getEntriesByType?.("navigation")[0]?.responseStatus;
+  } catch {}
+  return {
+    pageUrl: doc.location.href,
+    ...typeof perf.timeOrigin === "number" && Number.isFinite(perf.timeOrigin) ? { pageId: perf.timeOrigin } : {},
+    ...typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599 ? { httpStatus: status } : {}
+  };
+}
 
 // extension/src/content/canvas-bridge.ts
 init_page_channel();
@@ -1984,6 +2073,7 @@ var READ_ACTIONS = new Set([
   "screenshot_background",
   "page_capture",
   "ocr",
+  "nav_status",
   "canvas_list",
   "canvas_read",
   "canvas_status",
@@ -2036,6 +2126,7 @@ var TAB_FREE_ACTIONS = new Set([
   "notification_clear",
   "browsing_data_remove",
   "headers_modify",
+  "headers_modify_scoped",
   "keepawake",
   "idle_state"
 ]);
@@ -2047,14 +2138,23 @@ function isReadAction(type) {
 init_page_channel();
 
 // extension/src/content/tree-lines.ts
-var lastTreeLines = new Map;
+var lastTreeRead = new Map;
 var REF_LINE = /\[e\d+(?:_\d+)?[\]|]/;
-function newTreeLines(key, tree) {
-  const lines = tree.split(`
+var refOf = (line) => /\[(e\d+(?:_\d+)?)[\]|]/.exec(line)?.[1];
+var refLines = (tree) => tree.split(`
 `).map((l) => l.trim()).filter((l) => REF_LINE.test(l));
-  const before = lastTreeLines.get(key);
-  lastTreeLines.set(key, new Set(lines));
-  return before ? lines.filter((l) => !before.has(l)) : null;
+function newTreeLines(scope, format, tree, inFormat) {
+  const lines = refLines(tree);
+  const prior = lastTreeRead.get(scope);
+  lastTreeRead.set(scope, { format, lines: new Set(lines) });
+  if (!prior)
+    return null;
+  if (prior.format === format)
+    return lines.filter((l) => !prior.lines.has(l));
+  if (!inFormat)
+    return null;
+  const fresh = new Set(refLines(inFormat(prior.format)).filter((l) => !prior.lines.has(l)).map(refOf));
+  return lines.filter((l) => fresh.has(refOf(l)));
 }
 
 // extension/src/content/snapshot-diff.ts
@@ -2519,7 +2619,51 @@ async function handleScrollTo(action) {
   if (!el)
     return staleElementError(action, "scrolled to");
   el.scrollIntoView({ block: "center", behavior: "instant" });
-  return { success: true };
+  if (action.verify !== true)
+    return { success: true };
+  return inView(el) ? { success: true, data: "scrolled into view" } : { success: false, error: "the element could not be brought into view (it has no size, or a container hides it)" };
+}
+function drawnParent(el) {
+  if (el.assignedSlot)
+    return el.assignedSlot;
+  if (el.parentElement)
+    return el.parentElement;
+  const root = el.getRootNode();
+  return root instanceof ShadowRoot ? root.host : null;
+}
+function containsPositioned(style) {
+  const set = (v) => !!v && v !== "none" && v !== "auto" && v !== "normal";
+  return set(style.transform) || set(style.perspective) || set(style.filter) || set(style.backdropFilter) || /paint|layout|strict|content/.test(style.contain ?? "") || /transform|perspective|filter/.test(style.willChange ?? "") || set(style.containerType);
+}
+function inView(el) {
+  const r = el.getBoundingClientRect();
+  if (r.width <= 0 || r.height <= 0)
+    return false;
+  let top = 0, left = 0, { innerHeight: bottom, innerWidth: right } = window;
+  let position = getComputedStyle(el).position;
+  for (let p = drawnParent(el);p; p = drawnParent(p)) {
+    const style = getComputedStyle(p);
+    const positioned = !!style.position && style.position !== "static";
+    if (position === "fixed" && !containsPositioned(style))
+      continue;
+    if (position === "absolute" && !positioned && !containsPositioned(style))
+      continue;
+    position = style.position;
+    const paint = /paint|strict|content/.test(style.contain ?? "");
+    const clipsY = paint || !!style.overflowY && style.overflowY !== "visible", clipsX = paint || !!style.overflowX && style.overflowX !== "visible";
+    if (!clipsX && !clipsY)
+      continue;
+    const box = p.getBoundingClientRect();
+    if (clipsY) {
+      top = Math.max(top, box.top);
+      bottom = Math.min(bottom, box.bottom);
+    }
+    if (clipsX) {
+      left = Math.max(left, box.left);
+      right = Math.min(right, box.right);
+    }
+  }
+  return bottom > top && right > left && r.bottom > top && r.top < bottom && r.right > left && r.left < right;
 }
 async function handleGetPageDimensions(_action) {
   return {
@@ -2539,6 +2683,84 @@ async function handleGetPageDimensions(_action) {
 // extension/src/content/actions/wait.ts
 init_input_simulation();
 init_deep_query();
+
+// extension/src/content/data/page-text.ts
+init_sensitive();
+init_a11y_tree();
+var GUTTER_MIN_OWN_LINES = 5;
+var GUTTER_MIN_INLINE = 10;
+function dropLineNumberGutters(text) {
+  const parts = text.split(/(\s+)/);
+  const drop = new Set;
+  let run = [];
+  let next = NaN;
+  const flush = () => {
+    if (run.length >= GUTTER_MIN_OWN_LINES) {
+      const ownLines = run.slice(1).every((i) => parts[i - 1].includes(`
+`));
+      if (ownLines || run.length >= GUTTER_MIN_INLINE) {
+        for (const i of run) {
+          drop.add(i);
+          drop.add(i + 1);
+        }
+      }
+    }
+    run = [];
+  };
+  for (let i = 0;i < parts.length; i += 2) {
+    const token = parts[i];
+    const n = /^\d{1,7}$/.test(token) ? Number(token) : NaN;
+    if (Number.isNaN(n)) {
+      flush();
+      continue;
+    }
+    if (run.length && n !== next)
+      flush();
+    run.push(i);
+    next = n + 1;
+  }
+  flush();
+  if (!drop.size)
+    return text;
+  return parts.filter((_, i) => !drop.has(i)).join("").replace(/\n{3,}/g, `
+
+`);
+}
+var squash = (s) => s.replace(/\s+/g, " ").trim();
+function readOnlyTextBoxes(root) {
+  const boxes = root.tagName === "TEXTAREA" ? [root] : Array.from(root.querySelectorAll("textarea"));
+  return boxes.filter((box) => isReadOnlyTextBox(box) && !isSensitive(box) && textBoxVisible(box) && box.value.trim());
+}
+function readableText(root, rendered = false) {
+  let text = safeText(root, rendered);
+  for (const gutter of Array.from(root.querySelectorAll(".react-line-numbers, .line-numbers, .cm-lineNumbers, .gutter"))) {
+    if (!textBoxVisible(gutter))
+      continue;
+    const numbers = safeText(gutter, rendered).trim();
+    if (!numbers || !/^[\d\s]+$/.test(numbers) || dropLineNumberGutters(numbers).trim())
+      continue;
+    const start = text.indexOf(numbers);
+    if (start < 0 || start !== text.lastIndexOf(numbers))
+      continue;
+    const end = start + numbers.length;
+    if (/\d/.test(text[start - 1] ?? "") || /\d/.test(text[end] ?? ""))
+      continue;
+    text = text.slice(0, start) + text.slice(end);
+  }
+  const seen = squash(text);
+  for (const box of readOnlyTextBoxes(root)) {
+    if (seen.includes(squash(box.value)))
+      continue;
+    const name = getAccessibleName(box).replace(/\s+/g, " ").trim().slice(0, 60);
+    text += `${text.trim() ? `
+
+` : ""}[read-only text box${name ? ` "${name}"` : ""}]
+${box.value}`;
+  }
+  return text;
+}
+
+// extension/src/content/actions/wait.ts
 async function handleWait(action) {
   await new Promise((r) => setTimeout(r, action.ms));
   return { success: true };
@@ -2592,15 +2814,15 @@ function handleDomQuiet(action, now = performance.now(), pageLast = getLastMutat
 function handleConditionCheck(action) {
   const kind = action.kind;
   const needle = String(action.text ?? "").toLowerCase();
-  const pageText = () => (document.body?.innerText ?? document.documentElement?.textContent ?? "").toLowerCase();
+  const containsText = () => (document.body?.innerText ?? document.documentElement?.textContent ?? "").toLowerCase().includes(needle) || !!document.body && readOnlyTextBoxes(document.body).some((box) => box.value.toLowerCase().includes(needle));
   try {
     switch (kind) {
       case "text": {
-        const met = pageText().includes(needle);
+        const met = containsText();
         return { success: true, data: { met, observed: met ? `found "${action.text}"` : `"${action.text}" not on the page` } };
       }
       case "gone": {
-        const met = !pageText().includes(needle);
+        const met = !containsText();
         return { success: true, data: { met, observed: met ? `"${action.text}" is not on the page` : `"${action.text}" is still on the page` } };
       }
       case "selector":
@@ -2825,9 +3047,22 @@ function verifyUploaded(target, fileName, nameAlreadyPresent) {
 function stageForPicker(bytes, name, type) {
   const blob = new Blob([bytes.buffer], { type: type || "application/octet-stream" });
   const blobUrl = URL.createObjectURL(blob);
-  document.dispatchEvent(new CustomEvent(CH.stageFile, {
-    detail: { blobUrl, name, type }
-  }));
+  let staged = false;
+  const onAck = () => {
+    staged = true;
+  };
+  document.addEventListener(CH.stageFileAck, onAck, true);
+  try {
+    document.dispatchEvent(new CustomEvent(CH.stageFile, { detail: { blobUrl, name, type } }));
+  } finally {
+    document.removeEventListener(CH.stageFileAck, onAck, true);
+  }
+  if (staged)
+    return true;
+  try {
+    URL.revokeObjectURL(blobUrl);
+  } catch {}
+  return false;
 }
 var chunkBuffers = new Map;
 function handleFileUploadChunk(action) {
@@ -2879,7 +3114,9 @@ async function handleFileUpload(action) {
   }
   const file = new File([bytes.buffer], fileName, { type: mimeType });
   if (action.picker === true) {
-    stageForPicker(bytes, fileName, mimeType);
+    if (!stageForPicker(bytes, fileName, mimeType)) {
+      return { success: false, error: "--picker: this frame has no showOpenFilePicker() shim (a frame from another site, or a browser without the File System Access API); use the element's file input or --dropzone" };
+    }
     return {
       success: true,
       data: {
@@ -3303,6 +3540,12 @@ function withTruncationMarker(text, cap) {
   return text.slice(0, cap) + `
 ... (truncated: showed ${cap} of ${totalLen} chars. To see more: scope with 'read e<ref> --text-only', search with 'find "<term>"', or pass 'maxChars=<n>' in raw action. Do NOT fetch ?action=raw or view-source — raw markup is harder to parse than rendered text.)`;
 }
+var PLAIN_DOCUMENT = /^(application\/(.+\+)?json|text\/(plain|csv))$/i;
+function hiddenRead(doc = document) {
+  if (!doc.hidden)
+    return {};
+  return doc.readyState !== "loading" && PLAIN_DOCUMENT.test(doc.contentType ?? "") ? { hidden: true, plainDocument: true } : { hidden: true };
+}
 async function handleExtractText(action) {
   const maxChars = typeof action.maxChars === "number" && action.maxChars > 0 ? action.maxChars : DEFAULT_TEXT_MAX_CHARS;
   if (action.index !== undefined || action.ref !== undefined) {
@@ -3311,10 +3554,10 @@ async function handleExtractText(action) {
       const label = String(action.ref ?? action.index ?? "unknown");
       return { success: false, error: `stale element [${label}] — run interceptor state to refresh` };
     }
-    const raw = safeText(el).trim();
+    const raw = readableText(el).trim();
     return { success: true, data: withTruncationMarker(raw, Math.min(maxChars, ELEMENT_MAX_CHARS)) };
   }
-  return { success: true, data: withTruncationMarker(safeText(document.body, true), maxChars), ...document.hidden ? { hidden: true } : {} };
+  return { success: true, data: withTruncationMarker(readableText(document.body, true), maxChars), ...hiddenRead() };
 }
 async function handleExtractMarkdown(action) {
   const maxChars = typeof action.maxChars === "number" && action.maxChars > 0 ? action.maxChars : DEFAULT_TEXT_MAX_CHARS;
@@ -3326,7 +3569,7 @@ async function handleExtractMarkdown(action) {
     }
     return { success: true, data: withTruncationMarker(renderMarkdown(el), Math.min(maxChars, ELEMENT_MAX_CHARS)) };
   }
-  return { success: true, data: withTruncationMarker(renderMarkdown(document.body), maxChars) };
+  return { success: true, data: withTruncationMarker(renderMarkdown(document.body), maxChars), ...hiddenRead() };
 }
 async function handleExtractHtml(action) {
   const maxChars = typeof action.maxChars === "number" && action.maxChars > 0 ? action.maxChars : DEFAULT_HTML_MAX_CHARS;
@@ -3698,7 +3941,9 @@ init_ref_registry();
 init_element_discovery();
 init_a11y_tree();
 function findBestMatch(name, role, text) {
-  const query = (name || text || "").toLowerCase();
+  const query = lineName(name || text || "").toLowerCase();
+  if ((name !== undefined || text !== undefined) && !query)
+    return null;
   const targetRole = (role || "").toLowerCase();
   const isTextPseudoRole = targetRole === "text";
   let best = null;
@@ -3707,33 +3952,39 @@ function findBestMatch(name, role, text) {
     if (!el || !el.isConnected || !isVisible(el))
       continue;
     const elRole = getEffectiveRole(el).toLowerCase();
-    const elName = getAccessibleName(el).toLowerCase();
-    let score = 0;
     if (targetRole && !isTextPseudoRole && elRole !== targetRole)
       continue;
-    if (targetRole && !isTextPseudoRole && elRole === targetRole)
-      score += 50;
-    if (query) {
+    const accessibleName = getAccessibleName(el);
+    const elName = lineName(accessibleName).toLowerCase();
+    let score = 0;
+    if (targetRole && !isTextPseudoRole) {
+      const label = elName || lineName(el.getAttribute("placeholder") || "").toLowerCase();
+      if (query && label !== query)
+        continue;
+      score = query ? elName ? 150 : 90 : 50;
+      if (best && targetRole === "button" && query && elName && best.score === score) {
+        return { success: false, delivered: false, error: `Multiple buttons match; nothing was sent. Read the page and use a specific ref (matches include ${best.refId} and ${refId}).` };
+      }
+    } else if (query) {
       if (elName === query)
         score += 100;
       else if (elName.includes(query))
         score += 60;
-      const id = el.getAttribute("id")?.toLowerCase();
-      if (id?.includes(query))
-        score += 50;
-      const placeholder = el.getAttribute("placeholder")?.toLowerCase();
-      if (placeholder?.includes(query))
-        score += 40;
       if (isTextPseudoRole) {
-        const elText = safeText(el).trim().toLowerCase();
+        const elText = lineName(elRole === "button" ? buttonText(el) : safeText(el)).toLowerCase();
         if (elText === query)
           score += 80;
         else if (elText.includes(query))
           score += 50;
+      } else {
+        if (el.getAttribute("id")?.toLowerCase().includes(query))
+          score += 50;
+        if (el.getAttribute("placeholder")?.toLowerCase().includes(query))
+          score += 40;
       }
     }
     if (score >= 30 && (!best || score > best.score)) {
-      best = { refId, role: getEffectiveRole(el), name: getAccessibleName(el), score, element: el };
+      best = { refId, role: getEffectiveRole(el), name: accessibleName, score, element: el };
     }
   }
   return best;
@@ -3745,20 +3996,36 @@ init_element_discovery();
 init_a11y_tree();
 init_input_simulation();
 init_sensitive();
+function foldForFind(text) {
+  const folded = text.toLowerCase().replaceAll(" ", " ");
+  if (folded.length === text.length)
+    return { folded, span: (start, length) => [start, start + length] };
+  const starts = [], ends = [];
+  let at = 0;
+  for (const ch of text) {
+    for (let k = ch.toLowerCase().length;k > 0; k--) {
+      starts.push(at);
+      ends.push(at + ch.length);
+    }
+    at += ch.length;
+  }
+  const clamp = (i) => Math.max(0, Math.min(text.length, i));
+  return { folded, span: (start, length) => [clamp(starts[start] ?? start), clamp(ends[start + length - 1] ?? start + length)] };
+}
 function findRenderedText(renderedText, rawQuery, limit = 10, contextChars = 80) {
   const query = rawQuery.trim();
   const boundedLimit = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 10;
   const matches = [];
   let total = 0;
   if (query.length > 0) {
-    const haystack = renderedText.toLowerCase();
-    const needle = query.toLowerCase();
+    const { folded: haystack, span } = foldForFind(renderedText);
+    const needle = foldForFind(query).folded;
     let from = 0;
     while (from <= haystack.length - needle.length) {
-      const start = haystack.indexOf(needle, from);
-      if (start === -1)
+      const hit = haystack.indexOf(needle, from);
+      if (hit === -1)
         break;
-      const end = start + query.length;
+      const [start, end] = span(hit, needle.length);
       total++;
       if (matches.length < boundedLimit) {
         const snippetStart = Math.max(0, start - contextChars);
@@ -3772,7 +4039,7 @@ function findRenderedText(renderedText, rawQuery, limit = 10, contextChars = 80)
           snippet: `${prefix}${renderedText.slice(snippetStart, snippetEnd).replace(/\s+/g, " ").trim()}${suffix}`
         });
       }
-      from = end;
+      from = hit + needle.length;
     }
   }
   return {
@@ -3834,38 +4101,56 @@ async function handleFindElement(action) {
   const mode = role ? "elements" : requestedMode;
   const data = { query, mode };
   if (mode !== "elements") {
-    data.text = findRenderedText(document.body ? safeText(document.body, true) : "", query, limit);
+    data.text = findRenderedText(document.body ? readableText(document.body, true) : "", query, limit);
   }
   if (mode !== "text") {
+    assignInteractiveRefs();
     data.elements = findAccessibleElements(query, role, limit);
   }
   return { success: true, data };
 }
+var NO_EXACT_MATCH = Object.freeze({
+  success: false,
+  delivered: false,
+  error: "no control has exactly that role and name; nothing was sent. Use the control's full name as the page read shows it, or its ref."
+});
 async function handleSemanticResolve(action) {
+  assignInteractiveRefs();
   const match = findBestMatch(action.name, action.role);
   if (!match)
     return { success: false, error: `no element matching ${action.role}:${action.name}` };
+  if ("error" in match)
+    return match;
   return { success: true, data: { ref: match.refId, role: match.role, name: match.name, score: match.score } };
 }
 async function handleFindAndClick(action) {
+  assignInteractiveRefs();
   const match = findBestMatch(action.name, action.role, action.text);
   if (!match)
-    return { success: false, error: "no matching element found (score < 30)" };
+    return NO_EXACT_MATCH;
+  if ("error" in match)
+    return match;
   scrollIntoViewIfNeeded(match.element);
   dispatchClickSequence(match.element, action.x, action.y);
   return { success: true, data: { matched: { ref: match.refId, role: match.role, name: match.name, score: match.score }, actionResult: `clicked [${match.refId}]` } };
 }
 async function handleFindAndType(action) {
+  assignInteractiveRefs();
   const match = findBestMatch(action.name, action.role, action.text);
   if (!match)
-    return { success: false, error: "no matching element found (score < 30)" };
+    return NO_EXACT_MATCH;
+  if ("error" in match)
+    return match;
   const typeResult = await handleInputText({ type: "input_text", ref: match.refId, text: action.inputText, clear: action.clear, sensitive: action.sensitive });
   return { ...typeResult, data: { matched: { ref: match.refId, role: match.role, name: match.name, score: match.score }, actionResult: typeResult } };
 }
 async function handleFindAndCheck(action) {
+  assignInteractiveRefs();
   const match = findBestMatch(action.name, action.role, action.text);
   if (!match)
-    return { success: false, error: "no matching element found (score < 30)" };
+    return NO_EXACT_MATCH;
+  if ("error" in match)
+    return match;
   const checkResult = await handleCheck({ type: "check", ref: match.refId, checked: action.checked });
   return { success: true, data: { matched: { ref: match.refId, role: match.role, name: match.name, score: match.score }, actionResult: checkResult } };
 }
@@ -5473,7 +5758,7 @@ if (!__interceptorContentAlreadyLoaded)
 if (!__interceptorContentAlreadyLoaded)
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg.type === "execute_action") {
-      handleAction(msg.action).then(sendResponse).catch((err) => sendResponse({ success: false, error: err.message }));
+      handleAction(msg.action).then((result) => sendResponse(result?.success && (msg.action?.withTitle === true || msg.action?.withPage === true) ? { ...result, ...msg.action.withTitle === true ? { title: document.title } : {}, ...msg.action.withPage === true ? documentFacts() : {} } : result)).catch((err) => sendResponse({ success: false, error: err.message }));
       return true;
     }
     if (msg.type === "get_state") {
@@ -5626,7 +5911,7 @@ async function executeAction(action) {
 ... (tree truncated at ${maxChars} chars: pass --viewport for what is on screen, scope with 'read e<ref>', or raise INTERCEPTOR_TREE_MAX_CHARS)` : treeOutput;
         setDomDirty(false);
         cacheSnapshot();
-        const treeAdded = wantsTarget ? null : newTreeLines(`${filter}|${treeFormat}|${action.viewport === true}`, treeOutput);
+        const treeAdded = wantsTarget ? null : newTreeLines(`${filter}|${action.viewport === true}`, treeFormat, treeOutput, (format) => buildA11yTree(document.body, 0, maxDepth, filter, includeStyle, format === "compact" ? "compact" : "verbose", { viewport: action.viewport === true }));
         return { success: true, data: truncated, ...treeAdded ? { treeAdded } : {} };
       }
       case "diff": {

@@ -16,7 +16,7 @@ Use this as the routing skill before loading a surface-specific skill.
 |---|---|
 | Page DOM, text, network, SPA state, browser monitor, screenshots of browser content | `interceptor-browser` |
 | Rich browser editors (Docs/Slides/Canva), canvas/WebGL camera viewers, scene-graph reads, page-world request overrides, blob/export capture, or "cooking" a live page with overlays/HUDs | `interceptor-browser` |
-| Native macOS apps, OS dialogs, browser chrome, URL bars, app windows, menu bars | `interceptor-macos` | <!-- os:darwin -->
+| Native Mac apps, OS dialogs, browser chrome, URL bars, app windows, menu bars | `interceptor-macos` covers both `interceptor macos` and `interceptor desktop` on Mac | <!-- os:darwin -->
 | Native apps on this computer: element trees, windows, dialogs, menus, background input, native screenshots, system services | `interceptor-desktop` | <!-- os:win32,linux -->
 | Electron / Chromium desktop app web contents, such as Slack, VS Code, Notion, or Descript DOM/network/JS | `interceptor macos cdp` / `interceptor macos cdp app` via `interceptor-macos/references/cdp-app.md` | <!-- os:darwin -->
 | Electron / Chromium desktop app web contents, such as Slack, VS Code, Notion, or Descript DOM/network/JS | `interceptor desktop cdp` via `interceptor-desktop` | <!-- os:win32,linux -->
@@ -57,8 +57,8 @@ Known foreground case: `app launch` of a Store app starts it through the activat
 - `interceptor open <url>`, `interceptor tab new <url>`, and `interceptor window new [url]` create background tabs and windows by default. Only `open --activate`, `tab new --activate`, `window new --activate`, `tab switch <id>`, and `window focus <id>` intentionally move browser focus.
 - A page that will not render while hidden is not a reason to switch tabs in the user's window. `interceptor tab keepalive <id>` makes it read as visible and run its animation frames in place. A page that needs a real paint (video playback, a virtualized grid that measures itself) goes in your own window: `interceptor window new <url>`.
 - A trusted click does not need a tab switch or a focused window: `interceptor click <ref> --trusted` reaches any tab on a full install. A tab that is not showing gets a background window of its own and goes back. The result ends `the page received it`, or fails with `the page reported none of it`: read the page before sending anything again. <!-- os:darwin -->
-- The macOS surface is background-first by default. Only `interceptor macos app activate <app>` and `interceptor macos open <app> --activate` intentionally move focus. <!-- os:darwin -->
-- `interceptor desktop <verb>` is the same command as `interceptor macos <verb>` on this Mac; use `macos`. <!-- os:darwin -->
+- On Mac, `macos` and `desktop` share the Swift bridge. Their flags and results differ. Keep the requested prefix. Use `interceptor desktop capabilities` to check the desktop provider. <!-- os:darwin -->
+- With either prefix, put the name directly after `open` and use `--app` for a targeted `read`. Reserve `app activate` and `open <app> --activate` for explicitly bringing an app forward. <!-- os:darwin -->
 - The native surface is background-first by default. Only `interceptor desktop app activate <name>` and `interceptor desktop open <name> --activate` intentionally move focus. <!-- os:win32,linux -->
 - If multiple browser profiles are connected, run `interceptor contexts` and pass `--context <id>`.
 - Safari registers as `safari`; use `interceptor --context safari <verb>` for page content and `interceptor macos` for Safari chrome or native fallbacks. <!-- os:darwin -->

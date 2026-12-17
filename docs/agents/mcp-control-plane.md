@@ -14,7 +14,10 @@ to MCP clients (Claude Code, Codex, Gemini CLI, Cursor, Claude Desktop) as seven
 typed tools: `interceptor_browser/macos/desktop/ios/read/local/raw`, plus
 `interceptor://…` discovery resources. Windows and Linux get five: no `macos` or
 `ios` tool, and the `desktop` menu lists only what that OS has. The server shells back out to this same
-CLI, so it is always at parity with the verbs above.
+CLI, so it is always at parity with the verbs above. The `browser`, `macos`,
+`desktop` and `ios` tools take `steps: [{verb, args}]` in place of `verb`: several
+commands of that surface in one call, each gated like a single call, stopping at
+the first refused or failed step.
 
 `interceptor_desktop` uses the host provider. Inspect its capabilities before
 native work on Windows/Linux; their current provider and installation limits

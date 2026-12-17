@@ -152,21 +152,24 @@ async function runVerb(
 }
 
 /**
- * Several browser commands in one MCP call. Each step is gated
+ * Several commands of one surface in one MCP call. Each step is gated
  * and run exactly like a single call; the first refused or failed step stops
  * the list, and its error is the result's error.
  */
 export async function runSteps(
   steps: Array<{ verb: string; args?: string[] }>,
   session: Session,
-  flags: { group?: string; context?: string; tab?: number; confirm?: boolean },
+  flags: { group?: string; context?: string; tab?: number; device?: string; session?: string; confirm?: boolean },
   run: typeof runVerb = runVerb,
+  surface: Surface = "browser",
 ): Promise<McpResult> {
   const content: McpResult["content"] = []
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i]
     const args = step.args || []
-    const r = await run("browser", step.verb, args, session, flags, [step.verb, ...args])
+    // Browser verbs are top-level; the other surfaces are a sub-command of their own name.
+    const cliArgs = surface === "browser" ? [step.verb, ...args] : [surface, step.verb, ...args]
+    const r = await run(surface, step.verb, args, session, flags, cliArgs)
     content.push({ type: "text", text: `[${i + 1}/${steps.length}] ${[step.verb, ...args].join(" ")}${r.isError ? "  (failed)" : ""}` }, ...r.content)
     if (r.isError) {
       content.push({ type: "text", text: `stopped at step ${i + 1} of ${steps.length}` })
@@ -176,6 +179,13 @@ export async function runSteps(
   content.push({ type: "text", text: `${steps.length}/${steps.length} steps ok` })
   return { content }
 }
+
+const STEPS_NOTE = "Several commands in one call: pass `steps` [{verb, args}] instead of verb; each step is gated like a single call and the first error stops the list. "
+const stepsSchema = (verbs: [string, ...string[]]) => z.array(z.object({
+  verb: z.enum(verbs),
+  args: z.array(z.string()).optional(),
+})).min(1).optional().describe("run these in order in one call; stops at the first error")
+const needsVerb = (tool: string): McpResult => ({ content: [{ type: "text", text: `${tool} needs a verb, or steps: [{verb, args}]` }], isError: true })
 
 export function buildServer(platform: string = process.platform): McpServer {
   // Windows and Linux have no macOS or iOS surface: those tools are not offered there, and the
@@ -226,28 +236,36 @@ export function buildServer(platform: string = process.platform): McpServer {
     description:
       "Drive native macOS apps + OS via Interceptor (AX, background input, windows, capture, Apple Events, VM, runtime, personal data). " +
       "verb menu: " + foldMenu(MACOS_VERBS) +
-      ". Put the sub-verb + flags in `args` (see interceptor://help/macos). Destructive/exec verbs (app quit, vm delete, script, runtime, container, share) require operator opt-in + confirm.",
+      ". Put the sub-verb + flags in `args` (see interceptor://help/macos). " + STEPS_NOTE +
+      "Destructive/exec verbs (app quit, vm delete, script, runtime, container, share) require operator opt-in + confirm.",
     inputSchema: {
-      verb: z.enum(verbEnum(MACOS_VERBS)).describe("macOS top-level verb"),
+      verb: z.enum(verbEnum(MACOS_VERBS)).optional().describe("macOS top-level verb (omit when passing steps)"),
       args: z.array(z.string()).optional().describe("sub-verb + arguments + flags, verbatim"),
+      steps: stepsSchema(verbEnum(MACOS_VERBS)),
       confirm: z.boolean().optional().describe("required for destructive/exec verbs when operator-allowed"),
     },
-  }, async (a: { verb: string; args?: string[]; confirm?: boolean }) => {
+  }, async (a: { verb?: string; args?: string[]; steps?: Array<{ verb: string; args?: string[] }>; confirm?: boolean }) => {
+    if (a.steps?.length) return runSteps(a.steps, session, { confirm: a.confirm }, runVerb, "macos")
+    if (!a.verb) return needsVerb("interceptor_macos")
     const args = a.args || []
     return runVerb("macos", a.verb, args, session, { confirm: a.confirm }, ["macos", a.verb, ...args])
   })
 
   const desktopVerbs = hostOs ? MACOS_VERBS.filter(i => !desktopFamilyUnavailable(i.v, hostOs)).map(i => DESKTOP_VERB_NOTES[i.v] ? { v: i.v, s: DESKTOP_VERB_NOTES[i.v] } : i) : MACOS_VERBS
+  const desktopVerbEnum = verbEnum([...desktopVerbs, { v: "status", s: "provider status" }, { v: "capabilities", s: "operation availability" }, { v: "providers", s: "native provider" }])
   server.registerTool("interceptor_desktop", {
     title: "Interceptor — desktop",
-    description: "Shared desktop commands using the installed host provider. Inspect capabilities first. " +
+    description: "Shared desktop commands using the installed host provider. Inspect capabilities first. " + STEPS_NOTE +
       "Uses the same operator policy as macos; destructive/exec operations require desktop-specific allowance and confirm. " + foldMenu(desktopVerbs),
     inputSchema: {
-      verb: z.enum(verbEnum([...desktopVerbs, { v: "status", s: "provider status" }, { v: "capabilities", s: "operation availability" }, { v: "providers", s: "native provider" }])),
+      verb: z.enum(desktopVerbEnum).optional(),
       args: z.array(z.string()).optional(),
+      steps: stepsSchema(desktopVerbEnum),
       confirm: z.boolean().optional(),
     },
-  }, async (a: { verb: string; args?: string[]; confirm?: boolean }) => {
+  }, async (a: { verb?: string; args?: string[]; steps?: Array<{ verb: string; args?: string[] }>; confirm?: boolean }) => {
+    if (a.steps?.length) return runSteps(a.steps, session, { confirm: a.confirm }, runVerb, "desktop")
+    if (!a.verb) return needsVerb("interceptor_desktop")
     const args = a.args || []
     return runVerb("desktop", a.verb, args, session, { confirm: a.confirm }, ["desktop", a.verb, ...args])
   })
@@ -258,17 +276,22 @@ export function buildServer(platform: string = process.platform): McpServer {
     description:
       "Drive an owned, unlocked, Developer-Mode iPhone via Interceptor (UI automation, Instruments telemetry, device services, WebKit). " +
       "verb menu: " + foldMenu(IOS_VERBS) +
-      ". Put the sub-verb + flags in `args` (see interceptor://help/ios). setup/refresh/install/kill/eval/spawn require operator opt-in + confirm.",
+      ". Put the sub-verb + flags in `args` (see interceptor://help/ios). " + STEPS_NOTE +
+      "setup/refresh/install/kill/eval/spawn require operator opt-in + confirm.",
     inputSchema: {
-      verb: z.enum(verbEnum(IOS_VERBS)).describe("iOS verb"),
+      verb: z.enum(verbEnum(IOS_VERBS)).optional().describe("iOS verb (omit when passing steps)"),
       args: z.array(z.string()).optional().describe("sub-verb + arguments + flags, verbatim"),
+      steps: stepsSchema(verbEnum(IOS_VERBS)),
       device: z.string().optional().describe("target device alias or udid (--on)"),
       session: z.string().optional().describe("web session id (--session) for web verbs"),
       confirm: z.boolean().optional().describe("required for destructive/exec verbs when operator-allowed"),
     },
-  }, async (a: { verb: string; args?: string[]; device?: string; session?: string; confirm?: boolean }) => {
+  }, async (a: { verb?: string; args?: string[]; steps?: Array<{ verb: string; args?: string[] }>; device?: string; session?: string; confirm?: boolean }) => {
+    const flags = { device: a.device, session: a.session, confirm: a.confirm }
+    if (a.steps?.length) return runSteps(a.steps, session, flags, runVerb, "ios")
+    if (!a.verb) return needsVerb("interceptor_ios")
     const args = a.args || []
-    return runVerb("ios", a.verb, args, session, { device: a.device, session: a.session, confirm: a.confirm }, ["ios", a.verb, ...args])
+    return runVerb("ios", a.verb, args, session, flags, ["ios", a.verb, ...args])
   })
 
   // ── interceptor_read (read-only, auto-approvable) ───────────────────────────

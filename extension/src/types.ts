@@ -26,6 +26,7 @@ export type Action =
   | { type: "storage_get"; keys?: string[] }
   | { type: "storage_set"; data: Record<string, unknown> }
   | { type: "headers_modify"; rules: HeaderRule[] }
+  | { type: "headers_modify_scoped"; rules: HeaderRule[]; domain: string }
   | { type: "focus"; index?: number; ref?: string }
   | { type: "hover"; index?: number; ref?: string; fromX?: number; fromY?: number; steps?: number }
   | { type: "drag"; index?: number; ref?: string; fromX: number; fromY: number; toX: number; toY: number; steps?: number; duration?: number }

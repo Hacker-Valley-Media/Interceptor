@@ -12,12 +12,13 @@ import { SECURE_MASK } from "../extension/src/content/sensitive"
 // They now go through the same masking helper as read and forms; the write path
 // keeps the raw value so an append still lands after the real text.
 
-const rect = { x: 0, y: 0, left: 0, top: 0, right: 200, bottom: 30, width: 200, height: 30, toJSON() { return this } }
 beforeEach(() => {
   document.body.innerHTML = `<input id="pw" type="password" aria-label="Password"><input id="name" type="text" aria-label="Name">`
   // Distinct rects: discovery folds elements with the same signature (tag + rect) into one.
-  Element.prototype.getBoundingClientRect = function (this: Element) { const top = this.id === "pw" ? 0 : 100; return { ...rect, y: top, top, bottom: top + 30 } as DOMRect }
-  Object.defineProperty(HTMLElement.prototype, "offsetParent", { get() { return document.body }, configurable: true })
+  document.querySelectorAll("input").forEach((el, i) => {
+    el.getBoundingClientRect = () => new DOMRect(0, i * 100, 200, 30)
+    Object.defineProperty(el, "offsetParent", { value: document.body })
+  })
   ;(document.getElementById("pw") as HTMLInputElement).value = "hunter2secret"
   ;(document.getElementById("name") as HTMLInputElement).value = "alice"
 })

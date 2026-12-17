@@ -15,7 +15,7 @@ export const READ_ACTIONS = new Set([
   "scene_list", "scene_selected", "scene_text", "scene_profile", "scene_hit",
   "scene_slide_list", "scene_slide_current", "scene_notes", "scene_render", "scene_cursor",
   // background
-  "screenshot", "screenshot_background", "page_capture", "ocr",
+  "screenshot", "screenshot_background", "page_capture", "ocr", "nav_status",
   "canvas_list", "canvas_read", "canvas_status", "canvas_log", "canvas_objects",
   "canvas_model", "canvas_routes", "canvas_ocr", "canvas_diff",
   "cookies_get", "net_log", "net_headers", "sse_log", "sse_streams", "sse_chunk",
@@ -36,7 +36,7 @@ export const TAB_FREE_ACTIONS: ReadonlySet<string> = new Set([
   "downloads_start", "downloads_search", "downloads_cancel", "downloads_pause", "downloads_resume",
   "session_list", "session_restore",
   "notification_create", "notification_clear",
-  "browsing_data_remove", "headers_modify",
+  "browsing_data_remove", "headers_modify", "headers_modify_scoped",
   "keepawake", "idle_state",
 ])
 

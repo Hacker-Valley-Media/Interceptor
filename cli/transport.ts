@@ -204,6 +204,12 @@ export function pickTimeoutForAction(action: Action): number {
   if (action.type === "wait_condition" && typeof action.timeout === "number" && action.timeout > 0) {
     return Math.max(INTERCEPTOR_TIMEOUT_MS, action.timeout + 5_000)
   }
+  // `act --timeout` above the default is also how long nav_status waits for the
+  // navigation the action started. A request that gave up first was swallowed
+  // and `act` read the page it had just left.
+  if (action.type === "nav_status" && typeof action.wait === "number" && action.wait > 0) {
+    return Math.max(INTERCEPTOR_TIMEOUT_MS, action.wait + 5_000)
+  }
   return ACTION_TIMEOUT_OVERRIDES_MS[action.type] ?? INTERCEPTOR_TIMEOUT_MS
 }
 

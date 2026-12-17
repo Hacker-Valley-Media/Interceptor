@@ -7,7 +7,7 @@ import {desktopAuthDialogActionError} from '../../shared/desktop-authdialog-vali
  * that get routed to the native bridge via the daemon.
  */
 
-import { existsSync } from "node:fs"
+import { existsSync, writeFileSync } from "node:fs"
 import { resolve } from "node:path"
 import {desktopVmCopySelection} from "../../shared/desktop-vm-validation"
 import { bridgePidPathForDetection, bridgeSocketPathForDetection } from "../../shared/bridge-paths"
@@ -28,6 +28,7 @@ import {
   renderMonitorTaskQualitySummary,
 } from "../../shared/monitor-tasks"
 import { runCdpCommand } from "./cdp"
+import { screenshotOut } from "./screenshot"
 import { runNativeCommand } from "./native"
 import {desktopEventKitActionError,DESKTOP_CALENDAR_FIELDS,DESKTOP_REMINDERS_FIELDS} from "../../shared/desktop-eventkit-validation"
 import {desktopPhotosActionError,DESKTOP_PHOTOS_FIELDS} from "../../shared/desktop-photos-validation"
@@ -91,6 +92,98 @@ async function send(
 // Bridge preflight: detect browser-only installs and short-circuit before the
 // daemon roundtrip times out at 15s with a misleading "Ensure Chrome/Brave"
 // message. Returns a reason string if the bridge is unreachable, else null.
+/**
+ * `macos screenshot --out <path>`: the CLI writes the image the bridge returns.
+ * The flag used to be dropped without a word, and the command printed the image
+ * as inline base64 instead (76 calls in 39 real sessions in a month). Same
+ * checks as the browser's `screenshot --out`; the file must not exist yet.
+ * With `--save` as well, `--out` wins: one file, at the path asked for.
+ */
+export function macosScreenshotOut(raw: string[]): { out: string; format: string } | undefined {
+  // --out=<path> and --format=<f> read the same as their two-word forms.
+  const filtered = raw.flatMap(a => a.startsWith("--out=") ? ["--out", a.slice(6)] : a.startsWith("--format=") ? ["--format", a.slice(9)] : [a])
+  if (!filtered.includes("--out")) return undefined
+  const target = screenshotOut(filtered, flagVal(filtered, "--format"))!
+  if (existsSync(target.out)) throw new Error(`macos screenshot --out: '${target.out}' already exists; choose a new path`)
+  return target
+}
+
+/**
+ * What to say on stderr before a screenshot is taken. Said before the capture, so it states what the
+ * flags mean, never that a file exists.
+ */
+export function screenshotNotes(filtered: string[], target: { out: string } | undefined): string[] {
+  const stray = strayPathAfterSave(filtered)
+  if (stray !== undefined && target) return [`warning: --save takes no path; '${stray}' was ignored. --out names the file.`]
+  if (stray !== undefined) return [`warning: --save takes no path and names the file itself, in the current folder; '${stray}' was ignored. Use --out <path> to choose the file.`]
+  if (target && filtered.includes("--save")) return ["note: --out names the file, so --save is not needed"]
+  return []
+}
+
+/**
+ * `desktop screenshot --out`: the shared desktop surface writes no file at a chosen path on any OS.
+ * It takes the flag and captures as it always has, with the image in its output, which callers
+ * read. It used to say nothing, and a caller could go looking for a file that was never written;
+ * now stderr says so before the capture.
+ */
+export function desktopScreenshotNotes(filtered: string[]): string[] {
+  if (!filtered.some(a => a === "--out" || a.startsWith("--out="))) return []
+  const mac = process.platform === "darwin" ? " 'interceptor macos screenshot --out <path>' writes a file at a path." : ""
+  // With --save the output carries the saved file's path and no image.
+  if (filtered.includes("--save")) return [`warning: desktop screenshot has no --out: no file is written at that path. --save writes one auto-named file, and its path is in the output.${mac}`]
+  return [`warning: desktop screenshot has no --out: no file is written at that path. The image comes back in the output; use --save for one auto-named file.${mac}`]
+}
+
+/** A path typed after `--save`, which takes none and names the file itself. */
+export function strayPathAfterSave(filtered: string[]): string | undefined {
+  const next = filtered[filtered.indexOf("--save") + 1]
+  return filtered.includes("--save") && next !== undefined && !next.startsWith("--") ? next : undefined
+}
+
+const IMAGE_MAGIC: Record<string, (b: Uint8Array) => boolean> = {
+  png: b => b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47,
+  jpeg: b => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
+  webp: b => b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50,
+}
+
+/** Write a returned screenshot to its --out path. The bytes must be the format the name promises, and nothing is overwritten. */
+export function writeScreenshotOut(data: Record<string, unknown>, target: { out: string; format: string }): Record<string, unknown> {
+  const dataUrl = typeof data.dataUrl === "string" ? data.dataUrl : ""
+  const comma = dataUrl.indexOf(",")
+  if (!dataUrl.startsWith("data:image/") || comma === -1) throw new Error("the bridge returned no image to write")
+  const b64 = dataUrl.slice(comma + 1)
+  // Decoding skips what it does not understand; encoding the result again must give the same text.
+  const decoded = Buffer.from(b64, "base64")
+  if (!b64 || decoded.toString("base64") !== b64) throw new Error(`the bridge returned image data that is not base64; nothing was written to ${target.out}`)
+  const bytes = new Uint8Array(decoded)
+  if (!IMAGE_MAGIC[target.format]?.(bytes)) throw new Error(`the bridge returned an image that is not ${target.format}; nothing was written to ${target.out}`)
+  // The bridge says how many bytes it encoded: a cut-off payload is not written as if it were the picture.
+  if (typeof data.bytes === "number" && data.bytes !== bytes.length) throw new Error(`the bridge returned ${bytes.length} of ${data.bytes} image bytes; nothing was written to ${target.out}`)
+  // A new file only (never overwrite), readable by this user only: a screenshot can show anything on screen.
+  try { writeFileSync(target.out, bytes, { flag: "wx", mode: 0o600 }) } catch (err) {
+    throw new Error((err as NodeJS.ErrnoException).code === "EEXIST"
+      ? `macos screenshot --out: '${target.out}' already exists; choose a new path`
+      : `could not write ${target.out}: ${(err as Error).message}`)
+  }
+  const { dataUrl: _inline, ...rest } = data
+  return { filePath: target.out, ...rest, bytes: bytes.length }
+}
+
+/**
+ * `macos screenshot --region x,y,width,height`: points from the top-left of
+ * what is captured (the window, or the display with --mode display). The
+ * bridge crops before it resizes and encodes, so a small region costs a small image.
+ */
+export function parseScreenshotRegion(value: string | undefined): { x: number; y: number; width: number; height: number } {
+  const parts = (value ?? "").split(",").map(p => p.trim())
+  const [x, y, width, height] = parts.map(Number)
+  // Plain decimal numbers only: Number() also reads "0x10" (16) and "1e3".
+  if (parts.length !== 4 || parts.some(p => !/^\d+(\.\d+)?$/.test(p)) || ![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) {
+    throw new Error("--region takes x,y,width,height in points with a positive size, e.g. --region 0,0,400,300")
+  }
+  return { x, y, width, height }
+}
+
 export function bridgePreflightFailure(): string | null {
   if (process.platform !== "darwin") {
     return "'interceptor macos *' commands require macOS (the Swift bridge is mac-only)."
@@ -172,6 +265,13 @@ export async function runMacosCommand(
     process.exitCode = 1; return
   }
   if (!action) process.exit(1)
+  const screenshotTarget = action.type === "macos_screenshot" && !opts.desktop ? macosScreenshotOut(filtered) : undefined
+  if (action.type === "macos_screenshot" && !opts.desktop) {
+    for (const line of screenshotNotes(filtered, screenshotTarget)) console.error(line)
+  }
+  if (action.type === "macos_screenshot" && opts.desktop) {
+    for (const line of desktopScreenshotNotes(filtered)) console.error(line)
+  }
 
   if (action.type === "macos_monitor" && action.sub !== "start" && typeof action.taskRef === "string") {
     try {
@@ -370,6 +470,14 @@ export async function runMacosCommand(
     }
   }
 
+  if (screenshotTarget) {
+    try { result.data = writeScreenshotOut((result.data ?? {}) as Record<string, unknown>, screenshotTarget) } catch (err) {
+      if (opts.jsonMode) console.log(JSON.stringify({ success: false, error: (err as Error).message }))
+      else console.error(`error: ${(err as Error).message}`)
+      process.exit(1)
+    }
+  }
+
   if (action.type === "macos_secret" && action.sub === "reveal") {
     const value = (result.data as { value?: unknown } | undefined)?.value
     if (typeof value !== "string") { console.error("error: no value returned"); process.exit(1) }
@@ -439,6 +547,8 @@ export function parseMacosCommand(filtered: string[], extensionPrefixes?: Set<st
     for (const example of ["tree", "apps", "click e5", "trust"]) console.error(`  interceptor ${surface} ${example}`)
     process.exit(1)
   }
+
+  if (!desktop) filtered = flagsLast(filtered)
 
   switch (sub) {
     // ── Accessibility ──
@@ -664,6 +774,8 @@ export function parseMacosCommand(filtered: string[], extensionPrefixes?: Set<st
       // `app --pid N` has no subcommand: a leading flag means the default, activate.
       const hasSub = filtered[2] !== undefined && !filtered[2].startsWith("--")
       const subcommand = hasSub ? filtered[2] : "activate"
+      // `app list` is the listing `apps` gives; the bridge has no such app subcommand.
+      if (!desktop && subcommand === "list" && filtered.length === 3) return { type: "macos_apps" }
       const positional = !hasSub || (desktop && filtered[3]?.startsWith("--")) ? undefined : filtered[3]
       const appName = desktop && subcommand === "launch" ? undefined : flagVal(filtered, "--app") || positional
       return {
@@ -841,12 +953,35 @@ export function parseMacosCommand(filtered: string[], extensionPrefixes?: Set<st
 
     // ── Screenshot / Capture ──
     case "screenshot": {
+      // A dropped target makes the bridge capture the frontmost window or a display.
+      const values = new Set(["--app", "--window", "--display", "--mode", "--element", "--region", "--format", "--quality", "--target-max-long-edge", "--out"])
+      const normalized = filtered.slice(0, 2)
+      for (let i = 2; i < filtered.length; i++) {
+        const arg = filtered[i]
+        if (["--save", "--full-screen", "--display-mode", "--no-ws"].includes(arg)) {
+          normalized.push(arg)
+          // Keep the existing warning for "--save file.png".
+          if (arg === "--save" && /^[^-].*\.(?:png|jpe?g|webp)$/i.test(filtered[i + 1] ?? "")) i++
+          continue
+        }
+        const equal = arg.indexOf("=")
+        const flag = equal === -1 ? arg : arg.slice(0, equal)
+        if (!values.has(flag)) throw new Error(`screenshot does not take ${flag}`)
+        if (normalized.includes(flag)) throw new Error(`screenshot accepts only one ${flag}`)
+        const value = equal === -1 ? filtered[++i] : arg.slice(equal + 1)
+        if (value?.startsWith("--") || (!value?.trim() && flag !== "--window" && flag !== "--region")) {
+          throw new Error(`${flag} requires a value`)
+        }
+        normalized.push(flag, value ?? "")
+      }
+      filtered = normalized
+      if (!desktop && filtered.includes("--element")) throw new Error("macos screenshot has no --element, use --window with --region")
       // Capture-time optimizations: target_max_long_edge resize at capture,
       // WebP encoding, save-strips-dataUrl, --mode display for full-screen.
       const action: Action = {
         type: "macos_screenshot",
         app: flagVal(filtered, "--app"),
-        display: flagInt(filtered, "--display", desktop),
+        display: flagInt(filtered, "--display", true),
         // macOS goes through withWindow below: a loose parseInt dropped an AX ref
         // like e864 and the bridge captured the app's largest window (issue #318).
         window: desktop ? flagInt(filtered, "--window", true) : undefined,
@@ -856,20 +991,25 @@ export function parseMacosCommand(filtered: string[], extensionPrefixes?: Set<st
         element: flagVal(filtered, "--element"),
         cwd: process.cwd(),
       }
-      if (desktop) for (const flag of ["--app", "--format", "--element", "--mode"]) {
-        if (filtered.includes(flag) && (!flagVal(filtered, flag) || flagVal(filtered, flag)!.startsWith("--"))) throw new Error(`${flag} requires a value`)
-      }
-      // Neither surface has region capture; a dropped --region captured a whole window instead.
+      // The shared desktop surface has no region capture; a dropped --region captured a whole window instead.
       if (filtered.includes("--region")) {
-        const surface = desktop ? "desktop" : "macos"
-        throw new Error(`${surface} screenshot has no --region; capture one window with --window <windowId> (from 'interceptor ${surface} windows') or a display with --display <id> --mode display`)
+        if (desktop) throw new Error("desktop screenshot has no --region; capture one window with --window <windowId> (from 'interceptor desktop windows') or a display with --display <id> --mode display")
+        action.region = parseScreenshotRegion(flagVal(filtered, "--region"))
       }
       if (!desktop) withWindow(action, filtered)
+      // The path stays in the CLI; the bridge is asked for the format the file name promises.
+      const outTarget = desktop ? undefined : macosScreenshotOut(filtered)
+      // The CLI writes the one file, so the bridge must return the image, not save an auto-named copy.
+      if (outTarget) { action.format = outTarget.format; action.save = false }
       const mode = flagVal(filtered, "--mode")
+      if (mode && mode !== "display" && mode !== "window") throw new Error("screenshot --mode requires display or window")
       if (mode) action.mode = mode
       // --full-screen is a friendlier alias for --mode display
       if (filtered.includes("--full-screen") || filtered.includes("--display-mode")) {
         action.mode = "display"
+      }
+      if ((action.mode === "display" || action.display !== undefined) && (action.app || action.window !== undefined)) {
+        throw new Error("screenshot cannot combine a display target with --app or --window")
       }
       const targetMaxLongEdge = flagInt(filtered, "--target-max-long-edge", desktop)
       if (targetMaxLongEdge !== undefined) {
@@ -1411,7 +1551,9 @@ export function parseMacosCommand(filtered: string[], extensionPrefixes?: Set<st
         if (values.length > 1 || (values.length && app !== undefined)) throw new Error("open accepts one app name or --app, with optional --pid")
         return { type: "macos_open", app: app ?? values[0], pid: flagInt(filtered, "--pid", true), activate: filtered.includes("--activate"), filter: flagVal(filtered, "--filter") ?? "interactive", depth: flagInt(filtered, "--depth", true) ?? 10 }
       }
-      const appName = filtered[2] || flagVal(filtered, "--app")
+      const first = openFlagFirst(filtered)
+      if (first) filtered = first.args
+      const appName = first ? first.app : filtered[2] || flagVal(filtered, "--app")
       // Background-first by default; --activate is the
       // explicit opt-in for "bring this app to the foreground."
       const activate = filtered.includes("--activate")
@@ -2866,6 +3008,104 @@ function collectMulti(args: string[], flag: string): string[] {
     }
   }
   return out
+}
+
+// A flag before the name, ref or text was read as that name, ref or text:
+// `open --app Messages` asked for an app called "--app", `type --app Notes hi`
+// typed "--app". The verb parsers read their arguments by position, flags
+// included, so the fix is one step in front of them: a command written as
+// flags, then exactly the verb's arguments, then flags, is rewritten with the
+// arguments first. Any other command is returned untouched and parses exactly
+// as it always did, which is what the conditions below are for:
+//   - every flag is one this verb takes, has a well-formed value, and is said once
+//     (the first of two wins in the parsers, and a dropped `--pid bad` would
+//     turn a refused command into input with no target);
+//   - the arguments are exactly the verb's, none empty, all before any later flag;
+//   - input still names where it goes: an app, a process, or a ref.
+// Maps, not objects: `type constructor` must not find Object's own members.
+// A value passes only if the code that reads it later takes it as written: a
+// process id is a positive 32-bit integer, a window id is what withWindow
+// accepts, a count has no leading zero and stays far inside what a number holds.
+type Sound = { test(value: string): boolean }
+const NAME = /^(?!--)\s*\S/, REF = /^e\d+$/, INT = /^(?:0|[1-9]\d{0,8})$/
+const PID: Sound = { test: value => /^[1-9]\d{0,9}$/.test(value) && Number(value) <= 0x7fffffff }
+const WINDOW: Sound = { test: value => /^[1-9]\d{0,9}$/.test(value) && Number(value) <= 0xffffffff }
+const TARGET: [string, Sound][] = [["--app", NAME], ["--pid", PID], ["--window", WINDOW]]
+const TARGET_FLAGS = new Map(TARGET)
+// open reads its depth as `value || 10`, so 0 would not stay 0.
+const OPEN_FLAGS = new Map<string, Sound>([["--app", NAME], ["--pid", PID], ["--filter", NAME], ["--depth", /^[1-9]\d{0,8}$/]])
+type LeadingFlags = { values: Map<string, Sound>; booleans?: string[]; equals?: boolean; shape: (plain: string[]) => boolean; aimed: (plain: string[], said: Set<string>) => boolean }
+const one = (plain: string[]) => plain.length === 1
+const MAC_LEADING_FLAGS = new Map<string, LeadingFlags>([
+  ["find", { values: new Map<string, Sound>([["--app", NAME], ["--pid", PID], ["--role", NAME], ["--max-nodes", INT], ["--max-ms", INT]]), shape: one, aimed: () => true }],
+  ["click", { values: TARGET_FLAGS, booleans: ["--double", "--right"], equals: true, shape: one, aimed: plain => REF.test(plain[0]) }],
+  // Text alone, or a ref and its text. A lone argument that looks like a ref is neither.
+  ["type", { values: TARGET_FLAGS, booleans: ["--per-char"], shape: plain => plain.length === 1 ? !REF.test(plain[0]) : plain.length === 2 && REF.test(plain[0]), aimed: plain => plain.length === 2 }],
+  ["keys", { values: TARGET_FLAGS, equals: true, shape: one, aimed: () => false }],
+  ["scroll", {
+    values: new Map<string, Sound>([...TARGET, ["--ref", REF], ["--times", INT], ["--interval-ms", INT]]), equals: true,
+    shape: plain => plain.length === 0 || (["up", "down", "left", "right"].includes(plain[0]) && (plain.length === 1 || (plain.length === 2 && INT.test(plain[1])))),
+    aimed: (_plain, said) => said.has("--ref"),
+  }],
+  ["drag", { values: TARGET_FLAGS, equals: true, shape: plain => plain.length === 2, aimed: plain => REF.test(plain[0]) && REF.test(plain[1]) }],
+])
+// `--app=Name` is `--app Name`, only in front and only where the argument cannot be the text to type or find.
+const EQUALS = /^(--(?:app|pid|window))=([^]+)$/
+function flagsLast(args: string[]): string[] {
+  const spec = MAC_LEADING_FLAGS.get(args[1])
+  if (!spec) return args
+  const flags: string[] = [], said = new Set<string>()
+  let i = 2
+  // Takes the run of flags at `i`. False when one of them is not this verb's, is malformed, or was said before.
+  const takeFlags = (equals: boolean): boolean => {
+    while (i < args.length && args[i].startsWith("--")) {
+      const split = equals ? EQUALS.exec(args[i]) : null
+      const flag = split ? split[1] : args[i]
+      if (said.has(flag)) return false
+      said.add(flag)
+      if (!split && spec.booleans?.includes(flag)) { flags.push(flag); i += 1; continue }
+      const value = split ? split[2] : args[i + 1]
+      if (value === undefined || !spec.values.get(flag)?.test(value)) return false
+      flags.push(flag, value); i += split ? 1 : 2
+    }
+    return true
+  }
+  if (!takeFlags(spec.equals === true) || !flags.length) return args
+  const plain: string[] = []
+  while (i < args.length && !args[i].startsWith("--")) plain.push(args[i++])
+  if (!takeFlags(false) || i < args.length) return args
+  if (plain.includes("") || !spec.shape(plain)) return args
+  if (!said.has("--app") && !said.has("--pid") && !spec.aimed(plain, said)) return args
+  return [...args.slice(0, 2), ...plain, ...flags]
+}
+
+// `open --app Messages` asked for an app called "--app". When well-formed flags
+// come first, the next argument is the name; with none, the app is --app's.
+// Returns nothing, so the command parses as it always did, when a name comes
+// first, a flag is malformed or said twice, anything but well-formed flags
+// follows the name, or the flags do not say which app.
+function openFlagFirst(args: string[]): { args: string[]; app?: string } | undefined {
+  const out = [...args], said = new Set<string>()
+  let leading = true // `--app=Name` counts only in front, where the older parser never read it either way
+  const flagAt = (at: number): number => { // tokens this flag takes up, 0 when it is not a sound flag
+    if (out[at] === "--activate") { if (said.has("--activate")) return 0; said.add("--activate"); return 1 }
+    const split = leading ? EQUALS.exec(out[at]) : null
+    if (split && OPEN_FLAGS.get(split[1])?.test(split[2])) out.splice(at, 1, split[1], split[2])
+    if (!OPEN_FLAGS.get(out[at])?.test(out[at + 1] ?? "") || said.has(out[at])) return 0
+    said.add(out[at])
+    return 2
+  }
+  let i = 2
+  for (let width = 0; i < out.length && (width = flagAt(i)); i += width);
+  if (i === 2) return undefined
+  const named = out[i]
+  if (named === "" || named?.startsWith("--")) return undefined
+  leading = false
+  for (let j = i + 1, width = 0; j < out.length; j += width) if (!(width = flagAt(j))) return undefined
+  const appFlag = said.has("--app") ? flagVal(out, "--app") : undefined
+  if (named === undefined && appFlag === undefined && !said.has("--pid")) return undefined
+  if (named !== undefined && appFlag !== undefined) throw new Error(`macos open takes one app, got '${named}' and --app '${appFlag}'`)
+  return { args: out, app: named ?? appFlag }
 }
 
 function collectPositionals(args: string[], startIndex: number, flagsWithValues = new Set<string>()): string[] {

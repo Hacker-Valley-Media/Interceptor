@@ -2,7 +2,11 @@
  * cli/commands/navigation.ts — navigate, back, forward, scroll, wait, wait-stable, wait_for
  */
 
+import { normalizeRefArg, parseElementTarget } from "../parse"
+
 type Action = { type: string; [key: string]: unknown }
+
+const SCROLL_DIRECTIONS = new Set(["up", "down", "top", "bottom"])
 
 export function parseNavigationCommand(filtered: string[]): Action {
   const cmd = filtered[0]
@@ -17,14 +21,32 @@ export function parseNavigationCommand(filtered: string[]): Action {
     case "forward":
       return { type: "go_forward" }
 
-    case "scroll":
+    case "scroll": {
+      const where = filtered[1]
+      const hasAmount = filtered.includes("--amount")
+      // `scroll <ref>` brings that element into view, also inside a scrolling
+      // panel, where window scrolling does nothing. The page action existed with
+      // no command that reached it.
+      const ref = normalizeRefArg(where ?? "")
+      if (/^e\d+(?:_\d+)?$/.test(ref)) {
+        if (hasAmount) throw new Error("scroll <ref> brings the element into view and takes no --amount")
+        const { ref: bare, frameId } = parseElementTarget(ref)
+        return { type: "scroll_to", ref: bare, ...(frameId !== undefined ? { frameId } : {}), verify: true }
+      }
+      // A misspelt word used to be sent as a direction: the page did nothing and the command printed ok.
+      // No word at all, or a flag first (`scroll --amount 300`), goes through as it always did: an app
+      // driven over CDP scrolls down for those.
+      if (where !== undefined && !where.startsWith("--") && !SCROLL_DIRECTIONS.has(where)) {
+        throw new Error(`scroll takes up, down, top or bottom, or a ref such as e5 to bring that element into view (got '${where}'); for an element the tree does not list, get its ref with: interceptor query "<css>"`)
+      }
       return {
         type: "scroll",
-        direction: filtered[1] as "up" | "down" | "top" | "bottom",
-        amount: filtered.includes("--amount")
+        direction: where as "up" | "down" | "top" | "bottom",
+        amount: hasAmount
           ? parseInt(filtered[filtered.indexOf("--amount") + 1])
           : undefined
       }
+    }
 
     case "wait":
       return parseWaitCondition(filtered) ?? { type: "wait", ms: parseInt(filtered[1]) }

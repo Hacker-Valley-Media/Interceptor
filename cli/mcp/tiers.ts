@@ -32,7 +32,7 @@ const READ_VERBS: Record<Surface, Set<string>> = {
   browser: new Set([
     "state", "tree", "diff", "find", "text", "html", "links", "images",
     "forms", "query", "exists", "count", "table", "attr", "style", "screenshot",
-    "net", "network", "headers", "inspect", "tabs", "read", "status", "meta",
+    "net", "network", "inspect", "tabs", "read", "status", "meta",
     "info", "page_info", "events", "modals", "panels", "sessions", "capabilities",
     "delegate", "idle", "history", "bookmarks", "downloads", "frames", "canvas",
     "ocr", "what-at", "contexts", "manifest", "verify",
@@ -235,6 +235,8 @@ export function classify(surface: Surface, verb: string, args: string[]): Classi
   if (DESTRUCTIVE_SUB[key3]) return mk("destructive")
   if (DESTRUCTIVE_SUB[key2]) return mk("destructive")
   if (surface === "macos" && verb === "thumbnail" && args.some(arg => arg === "--save" || arg === "--out" || arg.startsWith("--out="))) return mk("destructive")
+  // A screenshot written to a path the caller picks is a file write, not a read.
+  if (surface === "macos" && verb === "screenshot" && args.some(arg => arg === "--out" || arg.startsWith("--out="))) return mk("destructive")
   if (["macos","local","desktop"].includes(surface) && verb === "share" && SHARE_SEND.has(sub)) return mk("destructive")
   if (surface === "macos" && verb === "pdf" && PDF_WRITE.has(sub)) return mk("destructive")
   if (surface === "macos" && verb === "pdf" && args[0] === "forms" && args[1] === "set") return mk("destructive")

@@ -155,21 +155,50 @@ describe("macos parser", () => {
     try {
       for (const bad of ["e864", "2198abc", "0", "-3"]) {
         expect(() => parseMacosCommand(["macos", "screenshot", "--app", "Brave Browser", "--window", bad, "--save"])).toThrow("__exit_1")
+        expect(() => parseMacosCommand(["macos", "screenshot", "--window=" + bad, "--region=0,0,80,40"])).toThrow("__exit_1")
       }
       expect(() => parseMacosCommand(["macos", "screenshot", "--window"])).toThrow("__exit_1")
     } finally {
       process.exit = realExit
       console.error = realError
     }
-    expect(errors).toHaveLength(5)
+    expect(errors).toHaveLength(9)
     expect(errors[0]).toContain("got 'e864'")
     // The desktop (Windows/Linux) parse is unchanged: strict, and it throws.
     expect(parseMacosCommand(["macos", "screenshot", "--window", "77"], undefined, true)).toMatchObject({ window: 77 })
     expect(() => parseMacosCommand(["macos", "screenshot", "--window", "e864"], undefined, true)).toThrow("safe integer")
   })
 
-  test("screenshot --region refuses instead of capturing the frontmost window (issue #318)", () => {
-    expect(() => parseMacosCommand(["macos", "screenshot", "--region", "0,0,100,100", "--save"])).toThrow("macos screenshot has no --region")
+  test("screenshot retains the requested capture target with either flag spelling", () => {
+    const parse = (...args: string[]) => parseMacosCommand(["macos", "screenshot", ...args])
+    const crop = ["--region", "0,0,80,40", "--out=peercheck.png"]
+    expect(parse("--window=993", ...crop)).toMatchObject({window: 993, region: {x: 0, y: 0, width: 80, height: 40}})
+    expect(parse("--app=My Fixture", "--region=0,0,80,40")).toMatchObject({app: "My Fixture"})
+    expect(parse("--no-ws", "--app=Fixture", "--window=993", ...crop)).toMatchObject({app: "Fixture", window: 993})
+    expect(parse("--window=993", "--app=Fixture")).toEqual(parse("--window", "993", "--app", "Fixture"))
+    expect(parse("--display=3", "--mode=display")).toMatchObject({display: 3, mode: "display"})
+    for (const bad of [["--app="], ["--app"], ["--display=3a"], ["--window=4", "--window", "5"],
+      ["--app", "X", "--app=Y"], ["--pid=9"], ["--element=e2"], ["--window=4", "--mode=display"],
+      ["--windowId=993"], ["--application", "Fixture"], ["--mode=typo"], ["window=993"],
+      ["-window", "993"], ["-window=993"], ["--app", "My", "Fixture"], ["--save", "window=993"]]) {
+      expect(() => parse(...bad, ...crop)).toThrow()
+    }
+  })
+
+  test("screenshot --region crops on macOS and still refuses on the shared desktop surface (issue #318)", () => {
+    const crop = ["macos", "screenshot", "--region=0,0,80,40", "--out=peercheck.png"]
+    expect(parseMacosCommand(crop)?.region).toEqual({ x: 0, y: 0, width: 80, height: 40 })
+    expect(() => parseMacosCommand(crop, undefined, true)).toThrow("desktop screenshot has no --region")
+    expect(() => parseMacosCommand([...crop, "--region", "1,2,3,4"])).toThrow("--region")
+    for (const bad of ["", "invalid", "1,2,3,0"]) {
+      expect(() => parseMacosCommand(["macos", "screenshot", "--region=" + bad])).toThrow("--region")
+    }
+    // macOS crops in the bridge; the shared desktop surface still has no region capture.
+    expect(parseMacosCommand(["macos", "screenshot", "--region", "10,20,100,50.5", "--save"])).toMatchObject({ type: "macos_screenshot", region: { x: 10, y: 20, width: 100, height: 50.5 }, save: true })
+    for (const bad of ["0,0,100", "0,0,0,100", "-1,0,10,10", "a,b,c,d", "0,0,100,100,5", "0,,10,10", "0x10,0,10,10", "1e2,0,10,10", "+5,0,10,10", ".5,0,10,10", "0,0,Infinity,10", `0,0,${"9".repeat(400)},10`]) {
+      expect(() => parseMacosCommand(["macos", "screenshot", "--region", bad])).toThrow("--region takes x,y,width,height in points")
+    }
+    expect(() => parseMacosCommand(["macos", "screenshot", "--region"])).toThrow("--region takes x,y,width,height in points")
     // The desktop (Windows/Linux) action has no region field either; it refuses too.
     expect(() => parseMacosCommand(["macos", "screenshot", "--region", "0,0,100,100"], undefined, true)).toThrow("desktop screenshot has no --region")
   })
@@ -452,5 +481,165 @@ describe("macos parser", () => {
     ]) as Record<string, unknown>
     expect(action.type).toBe("macos_photos")
     expect(action.size).toBe(512)
+  })
+})
+
+// A flag before the name, ref or text was read as that name, ref or text:
+// `macos open --app Messages` asked macOS for an app called "--app". A leading
+// flag with a well-formed value now moves behind the rest, so the command parses
+// exactly like the flag-last form that always worked.
+describe("macos flags before the positional", () => {
+  const parse = (...args: string[]) => parseMacosCommand(["macos", ...args]) as Record<string, unknown>
+  const same = (first: string[], last: string[]) => expect(parse(...first)).toEqual(parse(...last))
+
+  test("open takes the app from --app or the name, wherever the flags sit", () => {
+    expect(parse("open", "--app", "Messages")).toEqual(parse("open", "Messages"))
+    expect(parse("open", "--app=System Settings")).toMatchObject({ app: "System Settings", activate: false })
+    same(["open", "--activate", "Messages"], ["open", "Messages", "--activate"])
+    same(["open", "--filter", "all", "--depth", "3", "Messages"], ["open", "Messages", "--filter", "all", "--depth", "3"])
+    same(["open", "--app", "Messages", "--activate"], ["open", "Messages", "--activate"])
+    expect(parse("open", "--pid", "123")).toMatchObject({ pid: 123 })
+    expect(parse("open", "--pid", "123").app).toBeUndefined()
+    // Two apps in one command is refused, not guessed.
+    expect(() => parse("open", "--app", "Notes", "Calculator", "--activate")).toThrow("takes one app")
+    expect(() => parse("open", "--activate", "Calculator", "--app", "Notes")).toThrow("takes one app")
+  })
+
+  test("a leading target flag gives the same command as the flag-last form", () => {
+    same(["click", "--app", "Finder", "e5"], ["click", "e5", "--app", "Finder"])
+    same(["click", "--double", "e5"], ["click", "e5", "--double"])
+    same(["scroll", "--ref", "e9", "down", "2"], ["scroll", "down", "2", "--ref", "e9"])
+    same(["type", "--window", "7", "e5", "hi"], ["type", "e5", "hi", "--window", "7"])
+    same(["click", "--right", "--app=Finder", "--window", "7", "100,200"], ["click", "100,200", "--right", "--app", "Finder", "--window", "7"])
+    same(["keys", "--app", "Notes", "cmd+a"], ["keys", "cmd+a", "--app", "Notes"])
+    same(["keys", "--pid=77", "cmd+a"], ["keys", "cmd+a", "--pid", "77"])
+    same(["type", "--app", "Notes", "e5", "hi"], ["type", "e5", "hi", "--app", "Notes"])
+    same(["type", "--app", "Notes", "hello"], ["type", "hello", "--app", "Notes"])
+    same(["type", "--window", "7", "--app", "Notes", "--per-char", "hello"], ["type", "hello", "--per-char", "--window", "7", "--app", "Notes"])
+    same(["type", "--app", "Notes", "--secret", "pw"], ["type", "--secret", "pw", "--app", "Notes"])
+    same(["drag", "--app", "Finder", "e1", "e2"], ["drag", "e1", "e2", "--app", "Finder"])
+    same(["scroll", "--app", "Finder", "up", "3"], ["scroll", "up", "3", "--app", "Finder"])
+    same(["find", "--app", "Finder", "Downloads"], ["find", "Downloads", "--app", "Finder"])
+    same(["find", "--role", "button", "OK"], ["find", "OK", "--role", "button"])
+    // A second, different flag after the positional is fine: nothing is said twice.
+    same(["click", "--app", "Finder", "85,200", "--window", "7"], ["click", "85,200", "--window", "7", "--app", "Finder"])
+    same(["type", "--app", "Notes", "constructor"], ["type", "constructor", "--app", "Notes"])
+    expect(parse("type", "--app", "Notes", "e5", "hi")).toEqual({ type: "macos_type", ref: "e5", text: "hi", app: "Notes" })
+    expect(parse("scroll", "--app", "Finder", "up", "3")).toMatchObject({ direction: "up", amount: 3, app: "Finder" })
+  })
+
+  // Each line is a command and what 2.1.25 parsed it to. None of these may change.
+  test("a malformed flag, a flag the Mac path does not take, and every positional-first command parse as before", () => {
+    const unchanged: [string[], Record<string, unknown>][] = [
+      // A bad target value must not turn into input with no target.
+      [["click", "--pid", "bad", "85,200"], { type: "macos_click", ref: "--pid", double: false, right: false }],
+      [["keys", "--pid", "abc", "cmd+a"], { type: "macos_keys", keys: "--pid" }],
+      [["drag", "--pid", "bogus", "1,2", "3,4"], { type: "macos_drag", from: "--pid", to: "bogus" }],
+      [["click", "--background-only", "85,200"], { type: "macos_click", ref: "--background-only", double: false, right: false }],
+      [["click", "--window-title", "Notes", "85,200"], { type: "macos_click", ref: "--window-title", double: false, right: false }],
+      [["click", "--x", "85", "--y", "200"], { type: "macos_click", ref: "--x", double: false, right: false }],
+      [["open", "--pid", "abc", "Messages"], { type: "macos_compound", sub: "open", app: "--pid", filter: "interactive", depth: 10, activate: false }],
+      [["open", "--activate"], { type: "macos_compound", sub: "open", app: "--activate", filter: "interactive", depth: 10, activate: true }],
+      [["open", "--filter", "all"], { type: "macos_compound", sub: "open", app: "--filter", filter: "all", depth: 10, activate: false }],
+      // A flag given twice, or a bad target later in the command: the first one given still decides, so nothing moves.
+      [["click", "--pid", "77", "85,200", "--pid", "bad"], { type: "macos_click", ref: "--pid", double: false, right: false, pid: 77 }],
+      [["click", "--double", "85,200", "--pid", "bad"], { type: "macos_click", ref: "--double", double: true, right: false }],
+      [["click", "--double", "85,200", "--pid=77"], { type: "macos_click", ref: "--double", double: true, right: false }],
+      [["click", "--app", "Finder", "85,200", "--app"], { type: "macos_click", ref: "--app", double: false, right: false, app: "Finder" }],
+      [["keys", "--app", "Notes", "cmd+a", "--pid", "x"], { type: "macos_keys", keys: "--app", app: "Notes" }],
+      [["find", "--role", "button", "OK", "--role", "link"], { type: "macos_find", query: "--role", role: "button" }],
+      // An empty = form, the same flag twice in front, and a bad target after open's name.
+      [["click", "--double", "85,200", "--pid="], { type: "macos_click", ref: "--double", double: true, right: false }],
+      [["click", "--double", "85,200", "--app="], { type: "macos_click", ref: "--double", double: true, right: false }],
+      [["click", "--double", "85,200", "--window="], { type: "macos_click", ref: "--double", double: true, right: false }],
+      [["scroll", "--pid=88", "--pid", "77", "up", "3"], { type: "macos_scroll", direction: "down", amount: 300, pid: 77 }],
+      [["click", "--app", "A", "--app", "B", "e5"], { type: "macos_click", ref: "--app", double: false, right: false, app: "A" }],
+      [["open", "--activate", "Notes", "--pid", "bad"], { type: "macos_compound", sub: "open", app: "--activate", filter: "interactive", depth: 10, activate: true }],
+      [["open", "--activate", "Notes", "--pid="], { type: "macos_compound", sub: "open", app: "--activate", filter: "interactive", depth: 10, activate: true }],
+      [["open", "--pid", "5", "--pid", "6"], { type: "macos_compound", sub: "open", app: "--pid", pid: 5, filter: "interactive", depth: 10, activate: false }],
+      [["open", "--activate", "Notes", "extra"], { type: "macos_compound", sub: "open", app: "--activate", filter: "interactive", depth: 10, activate: true }],
+      // A flag left without its value, and a token the table does not know, after the positional.
+      [["scroll", "--interval-ms", "77", "--pid=5", "--ref"], { type: "macos_scroll", direction: "down", amount: 300, intervalMs: 77 }],
+      [["scroll", "--app", "Finder", "up", "3", "--ref"], { type: "macos_scroll", direction: "down", amount: 300, app: "Finder" }],
+      [["type", "--app", "Notes", "e5", "--force"], { type: "macos_type", text: "--app", app: "Notes" }],
+      [["click", "--app", "Finder", "e5", "--background-only"], { type: "macos_click", ref: "--app", double: false, right: false, app: "Finder" }],
+      [["open", "--activate", "e9", "--pid=5"], { type: "macos_compound", sub: "open", app: "--activate", filter: "interactive", depth: 10, activate: true }],
+      // Flags and nothing else: there is no ref, keys or text to put in front.
+      [["keys", "--pid=5"], { type: "macos_keys", keys: "--pid=5" }],
+      [["click", "--window=7"], { type: "macos_click", ref: "--window=7", double: false, right: false }],
+      [["click", "--app", "Finder"], { type: "macos_click", ref: "--app", double: false, right: false, app: "Finder" }],
+      // A boolean twice, a drag with one end, and a type whose only argument looks like a ref.
+      [["click", "--double", "85,200", "--double"], { type: "macos_click", ref: "--double", double: true, right: false }],
+      [["click", "--double", "--double", "e5"], { type: "macos_click", ref: "--double", double: true, right: false }],
+      [["open", "--activate", "Notes", "--activate"], { type: "macos_compound", sub: "open", app: "--activate", filter: "interactive", depth: 10, activate: true }],
+      [["type", "--app", "Notes", "e5"], { type: "macos_type", text: "--app", app: "Notes" }],
+      [["type", "--app", "Notes", "e5", "--per-char"], { type: "macos_type", text: "--app", perChar: true, app: "Notes" }],
+      [["drag", "--app", "Finder", "e1"], { type: "macos_drag", from: "--app", to: "Finder", app: "Finder" }],
+      [["drag", "--app", "Finder", "e1", "--window", "7"], { type: "macos_drag", from: "--app", to: "Finder", app: "Finder", window: 7 }],
+      // No app, process or ref named: left exactly as the old parser read it (the flag becomes
+      // the argument). Pinned so that a change to these readings is a deliberate one.
+      [["click", "--double", "85,200"], { type: "macos_click", ref: "--double", double: true, right: false }],
+      [["click", "--window", "7", "85,200"], { type: "macos_click", ref: "--window", double: false, right: false, window: 7 }],
+      [["keys", "--window", "7", "cmd+a"], { type: "macos_keys", keys: "--window", window: 7 }],
+      [["type", "--window", "7", "hello"], { type: "macos_type", text: "--window", window: 7 }],
+      [["scroll", "--times", "2", "up", "3"], { type: "macos_scroll", direction: "down", amount: 300, times: 2 }],
+      [["drag", "--window", "7", "1,2", "3,4"], { type: "macos_drag", from: "--window", to: "7", window: 7 }],
+      // A scroll direction that is not one: untouched.
+      [["scroll", "--app", "Finder", "e9"], { type: "macos_scroll", direction: "down", amount: 300, app: "Finder" }],
+      // An argument after a flag, an empty argument, a number that is not one: the parsers read by position, so untouched.
+      [["type", "--window", "7", "e5", ""], { type: "macos_type", text: "--window", window: 7 }],
+      [["type", "--app", "Notes", "e5", "--window", "7", "hi"], { type: "macos_type", text: "--app", app: "Notes", window: 7 }],
+      [["scroll", "--app", "Notes", "up", "--ref", "e5", "3"], { type: "macos_scroll", direction: "down", amount: 300, ref: "e5", app: "Notes" }],
+      [["scroll", "--app", "Notes", "up", "x"], { type: "macos_scroll", direction: "down", amount: 300, app: "Notes" }],
+      [["type", "--app", "Notes", "hello", "world"], { type: "macos_type", text: "--app", app: "Notes" }],
+      [["click", "--app", "Finder", "e5", "e6"], { type: "macos_click", ref: "--app", double: false, right: false, app: "Finder" }],
+      [["open", "--pid", "77", ""], { type: "macos_compound", sub: "open", app: "--pid", pid: 77, filter: "interactive", depth: 10, activate: false }],
+      // Numbers the later code would refuse or lose: a window id of 0, a leading zero, past 32 bits, 309 digits.
+      [["click", "--window=0", "e5"], { type: "macos_click", ref: "--window=0", double: false, right: false }],
+      [["click", "--window=07", "e5"], { type: "macos_click", ref: "--window=07", double: false, right: false }],
+      [["click", "--window=4294967296", "e5"], { type: "macos_click", ref: "--window=4294967296", double: false, right: false }],
+      [["keys", "--pid=" + "9".repeat(309), "cmd+a"], { type: "macos_keys", keys: "--pid=" + "9".repeat(309) }],
+      [["click", "--pid", "2147483648", "e5"], { type: "macos_click", ref: "--pid", double: false, right: false, pid: 2147483648 }],
+      [["click", "--pid", "0", "e5"], { type: "macos_click", ref: "--pid", double: false, right: false, pid: 0 }],
+      [["scroll", "--app", "Finder", "up", "07"], { type: "macos_scroll", direction: "down", amount: 300, app: "Finder" }],
+      [["click", "--app", " ", "e5"], { type: "macos_click", ref: "--app", double: false, right: false, app: " " }],
+      [["open", "--depth", "0", "Finder"], { type: "macos_compound", sub: "open", app: "--depth", filter: "interactive", depth: 10, activate: false }],
+      // Words that are also members of every JavaScript object.
+      [["type", "constructor", "--app", "Notes"], { type: "macos_type", text: "constructor", app: "Notes" }],
+      [["type", "toString"], { type: "macos_type", text: "toString" }],
+      [["click", "__proto__"], { type: "macos_click", ref: "__proto__", double: false, right: false }],
+      [["open", "constructor"], { type: "macos_compound", sub: "open", app: "constructor", filter: "interactive", depth: 10, activate: false }],
+      [["find", "hasOwnProperty", "--app", "Finder"], { type: "macos_find", query: "hasOwnProperty", app: "Finder" }],
+      // Text that only looks like a flag is still the text.
+      [["type", "--weird text"], { type: "macos_type", text: "--weird text" }],
+      [["type", "--"], { type: "macos_type", text: "--" }],
+      [["type", "--app"], { type: "macos_type", text: "--app" }],
+      [["type", "--app=x"], { type: "macos_type", text: "--app=x" }],
+      [["type", "--app", "Notes"], { type: "macos_type", text: "--app", app: "Notes" }],
+      [["type", "--pid", "--app", "Notes"], { type: "macos_type", text: "--pid", app: "Notes" }],
+      [["find", "--pid", "--app", "Notes"], { type: "macos_find", query: "--pid", app: "Notes" }],
+      [["find", "--app=x"], { type: "macos_find", query: "--app=x" }],
+      // A positional first: untouched, including the odd ones.
+      [["type", "e5", "--background-only"], { type: "macos_type", ref: "e5", text: "--background-only" }],
+      [["type", "e5", "--app", "Notes"], { type: "macos_type", ref: "e5", text: "--app", app: "Notes" }],
+      [["type", "hello", "--app", "Notes", "--per-char"], { type: "macos_type", text: "hello", perChar: true, app: "Notes" }],
+      [["type", "e5", "--secret", "pw"], { type: "macos_type", secret: "pw", ref: "e5" }],
+      [["click", "e5", "--app", "Finder"], { type: "macos_click", ref: "e5", double: false, right: false, app: "Finder" }],
+      [["open", "Messages"], { type: "macos_compound", sub: "open", app: "Messages", filter: "interactive", depth: 10, activate: false }],
+      [["open", "Calculator", "--app", "Notes"], { type: "macos_compound", sub: "open", app: "Calculator", filter: "interactive", depth: 10, activate: false }],
+      [["resize", "e5", "--width", "800"], { type: "macos_resize", ref: "e5", width: 800, height: 800 }],
+      [["move", "e5", "--x", "100"], { type: "macos_move", ref: "e5", x: 100, y: 100 }],
+      // Verbs left on their older grammar: a leading flag is still not accepted.
+      [["act", "--app", "Finder", "e5"], { type: "macos_compound", sub: "act", ref: "--app", text: "Finder", app: "Finder" }],
+      [["action", "--app", "Finder", "e5"], { type: "macos_action", ref: "--app", action: "Finder" }],
+      [["value", "e5", "--pid", "42"], { type: "macos_value", ref: "e5", value: "--pid" }],
+      [["text", "--selection", "e5"], { type: "macos_text", ref: "--selection", mode: "selection" }],
+      [["resize", "--app", "Finder", "e5", "--width", "5", "--height", "6"], { type: "macos_resize", ref: "--app", width: 5, height: 6, app: "Finder" }],
+      [["move", "--x", "1", "--y", "2", "e5"], { type: "macos_move", ref: "--x", x: 1, y: 2 }],
+    ]
+    for (const [args, was] of unchanged) expect([args.join(" "), parse(...args)]).toEqual([args.join(" "), was])
+    expect(parse("inspect", "--app", "Finder", "e5")).toMatchObject({ sub: "inspect", app: "Finder" })
+    // The desktop surface is not touched.
+    expect(parseMacosCommand(["macos", "click", "--app", "Finder", "e5"], undefined, true)).toMatchObject({ ref: "--app" })
   })
 })

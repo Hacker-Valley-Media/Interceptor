@@ -1,37 +1,11 @@
 /// <reference lib="dom" />
 
-import { describe, expect, test, mock } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
-
-try { GlobalRegistrator.register() } catch { /* already registered */ }
-
-// happy-dom doesn't compute layout, so isVisible() needs a stub that uses
-// connectedness + explicit hidden styles only.
-mock.module("../extension/src/content/element-discovery", () => ({
-  isVisible: (el: Element) => {
-    if (!el.isConnected) return false
-    let cur: Element | null = el
-    while (cur) {
-      const style = (cur as HTMLElement).style
-      if (style?.display === "none" || style?.visibility === "hidden") return false
-      cur = cur.parentElement
-    }
-    return true
-  },
-  isInteractive: (el: Element, _tags: Set<string>, _roles: Set<string>) => {
-    const tag = el.tagName
-    return tag === "BUTTON" || tag === "A" || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT"
-  },
-  INTERACTIVE_TAGS: new Set(["BUTTON", "A", "INPUT", "TEXTAREA", "SELECT"]),
-  INTERACTIVE_ROLES: new Set(["button", "link", "textbox", "checkbox"]),
-}))
-
+import { makeRoot } from "./helpers/layout"
 import { buildA11yTree } from "../extension/src/content/a11y-tree"
 
-function makeRoot(html: string): Element {
-  document.body.innerHTML = html
-  return document.body
-}
+try { GlobalRegistrator.register() } catch { /* already registered */ }
 
 describe("buildA11yTree --tree-format", () => {
   test("default (no format arg) === explicit verbose — bit-identical", () => {

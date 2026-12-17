@@ -1,4 +1,4 @@
-import { safeText, safeValue } from "./sensitive"
+import { isSensitive, safeText, safeValue } from "./sensitive"
 import { isVisible, isInteractive, INTERACTIVE_TAGS, INTERACTIVE_ROLES, getShadowRoot } from "./element-discovery"
 import { getOrAssignRef } from "./ref-registry"
 import { getRelevantAttrs, getStyleBundle } from "./element-tree"
@@ -124,6 +124,26 @@ export function displayRoleName(el: Element, role: string, name: string): { role
   return { role, name: lineName(name) }
 }
 
+// Keep inline word boundaries, but skip decorative and hidden descendants.
+export function buttonText(el: Element): string {
+  if (!el.childElementCount || isSensitive(el)) return safeText(el)
+  let text = ""
+  for (const node of Array.from(el.childNodes)) {
+    if (node.nodeType === Node.TEXT_NODE) text += node.textContent
+    if (!(node instanceof Element)) continue
+    if (node.hasAttribute("hidden") || node.getAttribute("aria-hidden") === "true" ||
+        node.matches("script,style,template,noscript")) continue
+    const style = getComputedStyle(node)
+    if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse" ||
+        style.getPropertyValue("content-visibility") === "hidden") continue
+    const content = node.tagName === "IMG" ? node.getAttribute("alt") || "" : buttonText(node)
+    const separate = node.tagName === "BR" ||
+      (style.display && !style.display.startsWith("inline") && style.display !== "contents")
+    text += separate ? ` ${content} ` : content
+  }
+  return text
+}
+
 export function getAccessibleName(el: Element): string {
   const ariaLabel = el.getAttribute("aria-label")
   if (ariaLabel && ariaLabel.trim()) return ariaLabel.trim()
@@ -154,7 +174,15 @@ export function getAccessibleName(el: Element): string {
   }
 
   const title = el.getAttribute("title")
+  if (tag === "BUTTON" || tag === "SUMMARY" || el.getAttribute("role") === "button") {
+    return lineName(buttonText(el)) || title?.trim() || ""
+  }
   if (title && title.trim()) return title.trim()
+
+  if (tag === "DETAILS") {
+    const summary = el.querySelector(":scope > summary")
+    return summary ? safeText(summary).trim().slice(0, 80) : ""
+  }
 
   return safeText(el).trim().slice(0, 80)
 }
