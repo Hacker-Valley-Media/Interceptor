@@ -30,6 +30,7 @@ NSString * _Nullable ICActiveApplicationDebug(void);
 /// issue #244: is the device locked? Reads the com.apple.springboard.lockstate
 /// Darwin notification state (non-zero while locked).
 BOOL ICIsScreenLocked(void);
+NSNumber * _Nullable ICScreenLockState(void);
 
 /// SetUp has started, so a runner opened on the device no longer needs
 /// to background itself (see ICEarlyBackground in ObjCSupport.m).

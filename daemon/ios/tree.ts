@@ -51,6 +51,9 @@ export class IosRefRegistry {
   private refs = new Map<string, IosElementRef>()
   private counter = 0
 
+  /** Reserve the same number as the full walk for a filtered-out node. */
+  skip(): void { this.counter++ }
+
   clear(): void {
     this.refs.clear()
     this.counter = 0
@@ -111,8 +114,12 @@ function bareType(type: string | undefined): string {
   return (type || "Other").replace(/^XCUIElementType/, "")
 }
 
+function measured(rect: WdaSourceNode["rect"]): rect is IosRect {
+  return !!rect && [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite)
+}
+
 export type FormatTreeOptions = {
-  /** "interactive" | "all" | "full" — mirrors AccessibilityDomain filters. Default "all". */
+  /** "visible" | "interactive" | "all" | "full". Default "all". */
   filter?: string
   maxDepth?: number
   maxChars?: number
@@ -129,11 +136,14 @@ export function formatWdaTree(
 ): string {
   const filter = opts.filter ?? "all"
   const maxDepth = opts.maxDepth ?? 60
-  const maxChars = opts.maxChars ?? 40_000
+  const visible = filter === "visible"
+  const maxChars = opts.maxChars ?? (visible ? 6000 : 40_000)
   let out = ""
+  let omitted = 0
 
-  const walk = (node: WdaSourceNode | undefined, depth: number): void => {
-    if (!node || depth > maxDepth || out.length > maxChars) return
+  const screen = visible && measured(root?.rect) && root.rect.width > 0 && root.rect.height > 0 ? root.rect : undefined
+  const walk = (node: WdaSourceNode | undefined, depth: number, indent: number): void => {
+    if (!node || depth > maxDepth || (!visible && out.length > maxChars)) return
     const type = bareType(node.type)
     const label = asStr(node.label ?? "")
     const name = asStr(node.name ?? node.rawIdentifier ?? "")
@@ -145,12 +155,22 @@ export function formatWdaTree(
     const landmark = LANDMARK_TYPES.has(type)
     let include: boolean
     switch (filter) {
+      case "visible":
+        include = (node.isVisible == null || asBool(node.isVisible))
+          && (!measured(node.rect) || frame.width > 0 && frame.height > 0 && (!screen ||
+            frame.x < screen.x + screen.width && frame.x + frame.width > screen.x &&
+            frame.y < screen.y + screen.height && frame.y + frame.height > screen.y))
+          && (!!label || !!value || !!name || interactive || landmark && type !== "Other" && type !== "Window")
+        break
       case "interactive": include = interactive; break
       case "all": include = interactive || landmark || !!label || !!value; break
       default: include = true // "full"
     }
 
-    if (include) {
+    if (!include) {
+      if (visible) registry.skip()
+      omitted++
+    } else {
       const entry = registry.register({
         type,
         label: label || name,
@@ -163,8 +183,7 @@ export function formatWdaTree(
         selected: node.isSelected === true,
         focused: node.hasFocus === true,
       })
-      const indent = "  ".repeat(Math.max(0, depth))
-      let line = `${indent}[${entry.ref}] ${displayRole(node.type)}`
+      let line = `${"  ".repeat(indent)}[${entry.ref}] ${displayRole(node.type)}`
       const shown = label || name
       if (shown) line += ` "${shown}"`
       if (value && value !== shown) line += ` value="${value}"`
@@ -172,14 +191,17 @@ export function formatWdaTree(
       if (node.isSelected === true) line += " (selected)"
       if (node.hasFocus === true) line += " (focused)"
       if (node.placeholderValue) line += ` placeholder=${JSON.stringify(asStr(node.placeholderValue))}`
-      out += line + "\n"
+      if (visible) line = line.replace(/[\r\n\v\f\u0085\u2028\u2029]+/g, " ")
+      if (visible && out.length + line.length + 1 > maxChars) omitted++
+      else out += line + "\n"
     }
 
     const children = Array.isArray(node.children) ? node.children : []
-    for (const child of children) walk(child, depth + 1)
+    for (const child of children) walk(child, depth + 1, indent + (visible && !include ? 0 : 1))
   }
 
-  walk(root, 0)
+  walk(root, 0, 0)
+  if (visible) out += `${omitted} omitted. Use ios tree --filter all or ios find --label <text>.`
   return out.trimEnd()
 }
 

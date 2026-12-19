@@ -131,10 +131,10 @@ function inboundWip(obj: unknown): Buffer {
   return encodeWirFrame({ __selector: WIR_INCOMING.applicationSentData, __argument: { [WIR_KEY.messageData]: Buffer.from(JSON.stringify(obj)) } })
 }
 
-function makeSession() {
+function makeSession(udid = "U1", sessionId = "iws_test") {
   const io = fakeChannel()
   const session = new WebSession(io.chan as any, {
-    sessionId: "iws_test", deviceContextId: "ios:u1", udid: "U1",
+    sessionId, deviceContextId: "ios:" + udid.toLowerCase(), udid,
     applicationId: "PID:1", target: { targetId: "iwt_1", devicePageId: 1, type: "web-page", inspectable: true }, rawListingKey: "1",
     connectionId: "C1", senderKey: "S1", transportKind: "rsd-shim", setupVariant: "optional-page-id-no-chunks",
   }, "direct")
@@ -175,6 +175,55 @@ describe("WebSession round trip", () => {
 // ── manager device resolution ─────────────────────────────────────────────────
 
 describe("IosWebManager device resolution", () => {
+  function twoPhones() {
+    const mgr = new IosWebManager({ discover: async () => [] })
+    function attach(udid: string, id: string) {
+      const state = mgr["deviceState"](udid)
+      const { session, io } = makeSession(udid, id)
+      expect(session.refs.mint({ kind: "runtime", selector: "#" + id })).toBe("w1")
+      state.sessions.set(id, session)
+      state.defaultSessionId = id
+      return io
+    }
+    return { mgr, first: attach("PHONE-1", "iws_first"), work: attach("PHONE-2", "iws_work") }
+  }
+
+  test("a shared w1 evaluates only on the selected phone or explicit session", async () => {
+    const { mgr, first, work } = twoPhones()
+    for (const [context, fields] of [
+      ["phone-2", {}], ["ios:phone-2", { sessionId: "iws_work" }],
+      [undefined, { device: "PHONE-2" }], [undefined, { session: "iws_work" }],
+    ] as const) {
+      const pending = mgr.handle({ type: "ios_web_click", ref: "w1", ...fields }, context)
+      expect(first.writes).toHaveLength(0)
+      const req = lastInnerRequest(work.writes.splice(0))
+      expect(req.method).toBe("Runtime.evaluate")
+      expect(req.params.expression).toContain("#iws_work")
+      work.feed(inboundWip({ id: req.id, result: { result: { type: "string", value: "clicked" } } }))
+      expect(await pending).toMatchObject({ success: true, data: { sessionId: "iws_work", result: "clicked" } })
+    }
+  })
+
+  test("unknown and conflicting routes never fall back to a different phone", async () => {
+    const { mgr, first, work } = twoPhones()
+    for (const [context, fields] of [
+      ["ios:missing", {}], ["ios:", {}], ["PHONE-2", { sessionId: "iws_first" }],
+      ["ios:phone-1", { session: "iws_work" }], ["PHONE-2", { device: "PHONE-1" }],
+      ["PHONE-2", { sessionId: "iws_work", session: "iws_first" }],
+    ] as const) {
+      const result = mgr.handle({ type: "ios_web_click", ref: "w1", ...fields }, context)
+      expect(first.writes).toHaveLength(0)
+      expect(work.writes).toHaveLength(0)
+      expect(await result).toMatchObject({ success: false, data: { code: "session_not_found" } })
+    }
+    for (const type of ["ios_web_detach", "ios_web_status", "ios_web_screenshot"]) {
+      expect(await mgr.handle({ type, sessionId: "iws_first" }, "PHONE-2"))
+        .toMatchObject({ success: false, data: { code: "session_not_found" } })
+    }
+    expect(await mgr.handle({ type: "ios_web_status", sessionId: "iws_first" }))
+      .toMatchObject({ success: true, data: { deviceContextId: "ios:phone-1", sessionId: "iws_first" } })
+  })
+
   test("resolves the sole paired device for a lifecycle action", async () => {
     const mgr = new IosWebManager({ discover: async () => [{ udid: "U1", contextId: "ios:u1", paired: true, transport: "USB" }] })
     const res = await mgr.handle({ type: "ios_web_status" })

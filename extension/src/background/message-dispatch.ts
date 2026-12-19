@@ -296,7 +296,7 @@ export async function handleDaemonMessage(msg: {
       // scope (or --any-tab) falls through to the active-tab path below
       // instead — that IS the pre-derivation behavior for a bare call, and
       // hard-failing here broke read-the-user's-tab workflows.
-      fail(`group '${groupLabel}' has no tabs — open one with 'interceptor open <url> --group ${groupLabel}', pass --any-tab to target the active tab, or set INTERCEPTOR_GROUP= (empty) to opt out of group scoping`)
+      fail(`group '${groupLabel}' has no tabs. Open one with 'interceptor open <url> --group ${groupLabel}'.`)
       return
     }
   }

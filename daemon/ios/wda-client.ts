@@ -15,6 +15,7 @@
  */
 
 import type { IosDeviceChannel } from "./channel"
+import { beforeIosDispatch } from "./deadline"
 
 export type WdaCaps = { x: number; y: number; width: number; height: number }
 
@@ -45,6 +46,7 @@ export class WdaClient implements IosDeviceChannel {
   // ── low-level HTTP ──────────────────────────────────────────────────────────
 
   private async req<T = unknown>(method: string, path: string, body?: unknown): Promise<WdaResponse<T>> {
+    beforeIosDispatch()
     const ctrl = new AbortController()
     const timer = setTimeout(() => ctrl.abort(), this.timeoutMs)
     try {

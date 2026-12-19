@@ -255,8 +255,9 @@ final class WSAgent: NSObject, URLSessionWebSocketDelegate {
         let t = session.webSocketTask(with: URL(string: url)!)
         task = t
         t.resume()
+        let registeredAt = clock_gettime_nsec_np(CLOCK_MONOTONIC)
         register()
-        receive()
+        receive(registeredAt: registeredAt)
     }
 
     private func register() {
@@ -277,22 +278,22 @@ final class WSAgent: NSObject, URLSessionWebSocketDelegate {
         send(msg)
     }
 
-    private func send(_ obj: [String: Any], then done: (() -> Void)? = nil) {
+    private func send(_ obj: [String: Any], on socket: URLSessionWebSocketTask? = nil, then done: (() -> Void)? = nil) {
         guard
             let data = try? JSONSerialization.data(withJSONObject: sanitize(obj)),
             let str = String(data: data, encoding: .utf8)
         else { done?(); return }
-        guard let task = task else { done?(); return }
+        guard let task = socket ?? task else { done?(); return }
         task.send(.string(str)) { _ in done?() }
     }
 
-    private func receive() {
-        task?.receive { [weak self] result in
-            guard let self = self else { return }
+    private func receive(registeredAt: UInt64) {
+        guard let socket = task else { return }
+        socket.receive { [weak self] result in
+            guard let self = self, self.task === socket else { return }
             switch result {
             case .success(let message):
-                // A device-started runner resets its back-off only once the Mac proves itself (handleAck).
-                if !self.conn.deviceStarted { self.reconnects = 0 }
+                let received = clock_gettime_nsec_np(CLOCK_MONOTONIC)
                 let text: String?
                 switch message {
                 case .string(let s): text = s
@@ -302,20 +303,28 @@ final class WSAgent: NSObject, URLSessionWebSocketDelegate {
                 guard
                     let data = text?.data(using: .utf8),
                     let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-                else { self.receive(); return }
-                if obj["type"] as? String == "ios" { self.handleAck(obj); self.receive(); return }
+                else { self.receive(registeredAt: registeredAt); return }
+                if obj["type"] as? String == "ios" { self.handleAck(obj); self.receive(registeredAt: registeredAt); return }
                 // A device-started runner drops every op, quit included, until the Mac has proved itself.
-                if !self.locked({ self._authenticated }) { self.receive(); return }
-                if obj["op"] as? String == "quit" { self.quit(id: obj["id"] as? String); return }
+                if !self.locked({ self._authenticated }) { self.receive(registeredAt: registeredAt); return }
+                if obj["op"] as? String == "quit" {
+                    if self.rejectExpired(obj, on: socket, registeredAt: registeredAt, received: received) {
+                        self.receive(registeredAt: registeredAt)
+                    } else {
+                        self.quit(id: obj["id"] as? String)
+                    }
+                    return
+                }
                 // Verbs must run on the MAIN (test) thread: XCUITest's snapshot
                 // and element queries require the thread-local XCTContext, which
                 // exists only there ("Current context must not be nil" otherwise).
                 // XCTest spins its own nested run loop while it works, so a verb
                 // doesn't freeze the main loop. The receive loop stays on this
                 // background delegate queue, so the socket stays responsive.
-                DispatchQueue.main.async { self.handle(obj) }
-                self.receive() // re-arm immediately
+                DispatchQueue.main.async { self.handle(obj, on: socket, registeredAt: registeredAt, received: received) }
+                self.receive(registeredAt: registeredAt) // re-arm immediately
             case .failure(let error):
+                self.task = nil
                 let e = error as NSError
                 self.lastError = "\(e.localizedDescription) (\(e.domain) \(e.code))"
                 self.handleDisconnect()
@@ -327,8 +336,12 @@ final class WSAgent: NSObject, URLSessionWebSocketDelegate {
     /// Mac's proof, then steps aside to the Home Screen once.
     private func handleAck(_ obj: [String: Any]) {
         guard conn.deviceStarted else {
-            if obj["ok"] as? Bool == true { registered = true }
-            else { lastError = "the Mac refused the registration: \(obj["error"] ?? "no reason given")" }
+            if obj["ok"] as? Bool == true {
+                registered = true
+                reconnects = 0
+            } else {
+                lastError = "the Mac refused the registration: \(obj["error"] ?? "no reason given")"
+            }
             return
         }
         let nonce = locked { _nonce }
@@ -357,10 +370,25 @@ final class WSAgent: NSObject, URLSessionWebSocketDelegate {
         if let id = id { send(["id": id, "result": ["success": true]], then: close) } else { close() }
     }
 
-    private func handle(_ obj: [String: Any]) {
-        guard let id = obj["id"] as? String, let op = obj["op"] as? String else { return }
+    private func handle(_ obj: [String: Any], on socket: URLSessionWebSocketTask, registeredAt: UInt64, received: UInt64) {
+        guard task === socket, socket.state == .running, !locked({ _quit }),
+              let id = obj["id"] as? String, let op = obj["op"] as? String else { return }
+        if rejectExpired(obj, on: socket, registeredAt: registeredAt, received: received) { return }
         let result = Runner.run(op: op, args: obj)
-        send(["id": id, "result": result])
+        send(["id": id, "result": result], on: socket)
+    }
+
+    private func rejectExpired(_ obj: [String: Any], on socket: URLSessionWebSocketTask, registeredAt: UInt64, received: UInt64) -> Bool {
+        let now = clock_gettime_nsec_np(CLOCK_MONOTONIC)
+        // Older daemons send only a receipt-relative budget, or neither field.
+        if (obj["expiresAfterRegistrationMs"] as? Double).map({ Double(now - registeredAt) >= $0 * 1e6 }) == true ||
+           (obj["budgetMs"] as? Double).map({ Double(now - received) >= $0 * 1e6 }) == true {
+            if let id = obj["id"] as? String {
+                send(["id": id, "result": Runner.err("expired before it ran; nothing was done")], on: socket)
+            }
+            return true
+        }
+        return false
     }
 
     private func handleDisconnect() {
@@ -397,29 +425,23 @@ final class WSAgent: NSObject, URLSessionWebSocketDelegate {
 
 enum Runner {
     private static let springboard = "com.apple.springboard"
-    private static var currentBundleId = springboard
     /// Idle-wait selectors replaced at setUp; empty means the phone waits for quiescence.
     static var idleWaitPatched: [String] = []
 
-    private static func app() -> XCUIApplication { foregroundApp() }
+    private static func foregroundApp() -> XCUIApplication? {
+        ICActiveApplicationBundleID().map { XCUIApplication(bundleIdentifier: $0) }
+    }
 
-    /// App to introspect: an explicitly-activated app wins; otherwise the live
-    /// FOREGROUND app via the private accessibility client (so `tree`/`find` work
-    /// without `app activate`). Falls back to SpringBoard.
-    private static func foregroundApp() -> XCUIApplication {
-        if currentBundleId != springboard { return XCUIApplication(bundleIdentifier: currentBundleId) }
-        // iPadOS Home can report this empty helper instead of SpringBoard's icons.
-        if let bid = ICActiveApplicationBundleID(), !bid.isEmpty, bid != "com.apple.DocumentManager.DockFolderViewService" {
-            return XCUIApplication(bundleIdentifier: bid)
-        }
-        return XCUIApplication(bundleIdentifier: springboard)
+    /// Coordinate operations need only the screen origin and dimensions.
+    private static func screenApp() -> XCUIApplication {
+        foregroundApp() ?? XCUIApplication(bundleIdentifier: springboard)
     }
 
     /// Screen-absolute coordinate (normalized origin + point offset), like WDA's
     /// gestureCoordinateWithOffset. Based on the foreground/SpringBoard window,
     /// which spans the screen — so taps land regardless of the snapshot target.
     private static func coord(_ x: Double, _ y: Double) -> XCUICoordinate {
-        app().coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+        screenApp().coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
             .withOffset(CGVector(dx: CGFloat(x), dy: CGFloat(y)))
     }
 
@@ -435,19 +457,28 @@ enum Runner {
     }
 
     private static func execute(op: String, args: [String: Any]) throws -> [String: Any] {
+        let action = args["action"] as? String
+        if (op == "app" && (action == "launch" || action == "activate") || op == "device" && action == "open"),
+           ICScreenLockState()?.boolValue == true {
+            return err("the phone is locked. Unlock it and try again. Nothing was sent.")
+        }
         switch op {
         case "ping":
             return ok(["alive": true])
         case "source":
-            let targetApp = foregroundApp()
-            return ok(try serialize(targetApp.snapshot(), bundleId: ICApplicationBundleID(targetApp) ?? ""))
+            guard let bid = ICActiveApplicationBundleID() else { return err("could not determine a single foreground app; activate it and re-read ios tree") }
+            return ok(try serialize(XCUIApplication(bundleIdentifier: bid).snapshot(), bundleId: bid))
         case "capabilities", "element", "key", "device", "audit", "authorization", "voiceover":
-            let target = (args["bundleId"] as? String).map { XCUIApplication(bundleIdentifier: $0) } ?? foregroundApp()
-            let result = try NativeAutomation.run(op: op, args: args, app: target)
-            if op == "device", ["open", "siri"].contains(args["action"] as? String ?? "") { currentBundleId = springboard }
-            return result
+            let bundle = args["bundleId"] as? String ?? (args["target"] as? [String: Any])?["bundleId"] as? String
+            if op == "key" || op == "audit" {
+                guard let foreground = ICActiveApplicationBundleID() else { return err("could not determine a single foreground app") }
+                guard bundle == nil || bundle == foreground else { return err("target app is no longer foreground") }
+                return try NativeAutomation.run(op: op, args: args, app: XCUIApplication(bundleIdentifier: foreground))
+            }
+            let target = XCUIApplication(bundleIdentifier: bundle ?? springboard)
+            return try NativeAutomation.run(op: op, args: args, app: target)
         case "windowSize":
-            let f = foregroundApp().frame
+            let f = screenApp().frame
             return ok(["width": Double(f.width), "height": Double(f.height)])
         case "fgdebug":
             return ok(["fg": ICActiveApplicationBundleID() ?? "nil", "debug": ICActiveApplicationDebug() ?? "nil", "idleWait": idleWaitPatched])
@@ -462,7 +493,7 @@ enum Runner {
             from.press(forDuration: dbl(args["duration"], 0.5), thenDragTo: to)
             return ok(nil)
         case "keys":
-            return typeKeys(args["text"] as? String ?? "", bundleId: args["bundleId"] as? String)
+            return typeKeys(args["text"] as? String ?? "", bundleId: args["bundleId"] as? String, expectedBundleId: args["expectedBundleId"] as? String)
         case "unlock":
             // issue #244: lock-screen passcode entry. `probe` stops before typing.
             return unlockDevice(passcode: args["passcode"] as? String ?? "", probe: args["probe"] as? Bool ?? false)
@@ -489,15 +520,22 @@ enum Runner {
         guard let ctx = JSContext() else { return err("JSContext unavailable") }
         if #available(iOS 16.4, *) { ctx.isInspectable = true }  // attachable by Lane B
         var logs: [String] = []
-        ctx.exceptionHandler = { _, exc in logs.append("JS exception: \(exc?.toString() ?? "?")") }
+        var exception: String?
+        ctx.exceptionHandler = { _, exc in exception = exc?.toString() ?? "unknown exception" }
         let bridge = JSValue(newObjectIn: ctx)!
         let logFn: @convention(block) (String) -> Void = { msg in logs.append(msg) }
         bridge.setObject(logFn, forKeyedSubscript: "log" as NSString)
-        let treeFn: @convention(block) () -> Any = { (try? serialize(foregroundApp().snapshot())) ?? [:] }
+        let treeFn: @convention(block) () -> Any = {
+            guard let target = foregroundApp() else { exception = "could not determine a single foreground app"; return [:] }
+            return (try? serialize(target.snapshot())) ?? [:]
+        }
         bridge.setObject(treeFn, forKeyedSubscript: "tree" as NSString)
         let tapFn: @convention(block) (Double, Double) -> Void = { x, y in coord(x, y).tap() }
         bridge.setObject(tapFn, forKeyedSubscript: "tap" as NSString)
-        let typeFn: @convention(block) (String) -> Void = { t in app().typeText(t) }
+        let typeFn: @convention(block) (String) -> Void = { t in
+            guard let target = foregroundApp() else { exception = "could not determine a single foreground app"; return }
+            target.typeText(t)
+        }
         bridge.setObject(typeFn, forKeyedSubscript: "type" as NSString)
         let sleepFn: @convention(block) (Double) -> Void = { ms in Thread.sleep(forTimeInterval: ms / 1000.0) }
         bridge.setObject(sleepFn, forKeyedSubscript: "sleep" as NSString)
@@ -505,6 +543,7 @@ enum Runner {
         bridge.setObject(fgFn, forKeyedSubscript: "foreground" as NSString)
         ctx.setObject(bridge, forKeyedSubscript: "Interceptor" as NSString)
         let value = ctx.evaluateScript(script)
+        if let exception = exception { return err("JS exception: \(exception). ios eval runs in the helper (Interceptor.*), outside the web page.") }
         return ok(["result": value?.toObject() ?? NSNull(), "logs": logs])
     }
 
@@ -519,12 +558,11 @@ enum Runner {
                 if let error = ICPerformDeviceEvent(0x0C, 0x40, 0.1) { return err(error.localizedDescription) }
             } else if #available(iOS 26.0, *), UIDevice.current.userInterfaceIdiom == .pad {
                 // iPadOS 26 acknowledged both Home button routes without leaving the app.
-                let screen = foregroundApp()
+                let screen = screenApp()
                 let edge = screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1)).withOffset(CGVector(dx: 0, dy: -1))
                 edge.press(forDuration: 0.05, thenDragTo: screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65)), withVelocity: XCUIGestureVelocity(2500), thenHoldForDuration: 0)
             } else { XCUIDevice.shared.press(.home) }
             #endif
-            currentBundleId = springboard
             return ok(nil)
         case "volumeUp", "volumeDown":
             #if targetEnvironment(simulator)
@@ -538,7 +576,6 @@ enum Runner {
                 let button: XCUIDevice.Button = name == "action" ? .action : .camera
                 guard XCUIDevice.shared.hasHardwareButton(button) else { return err("this device has no \(name) button") }
                 XCUIDevice.shared.press(button)
-                currentBundleId = springboard
                 return ok(["pressed": name])
             }
             return err("hardware availability checks require iOS 16 or later")
@@ -566,12 +603,19 @@ enum Runner {
     /// Typing goes to the element with keyboard focus. A system passcode sheet
     /// (Face ID fallback, Settings) belongs to SpringBoard, so when the app
     /// refuses ("no keyboard focus") the same text is retried against SpringBoard.
-    private static func typeKeys(_ text: String, bundleId: String?) -> [String: Any] {
+    private static func typeKeys(_ text: String, bundleId: String?, expectedBundleId: String?) -> [String: Any] {
+        if let expected = expectedBundleId {
+            if let bundleId, !bundleId.isEmpty, bundleId != expected { return err("--bundle conflicts with the target app. Nothing was typed.") }
+            guard ICActiveApplicationBundleID() == expected else { return err("the app in front changed; nothing was typed") }
+            XCUIApplication(bundleIdentifier: expected).typeText(text)
+            return ok(nil)
+        }
         if let bid = bundleId, !bid.isEmpty {
             XCUIApplication(bundleIdentifier: bid).typeText(text)
             return ok(["via": bid])
         }
-        if ICRunCatching({ app().typeText(text) }) == nil { return ok(nil) }
+        guard let app = foregroundApp() else { return err("could not determine a single foreground app; nothing was typed") }
+        if ICRunCatching({ app.typeText(text) }) == nil { return ok(nil) }
         if let e = ICRunCatching({ XCUIApplication(bundleIdentifier: springboard).typeText(text) }) {
             return err("typeText failed in the app and in SpringBoard: \(e.localizedDescription)")
         }
@@ -627,12 +671,9 @@ enum Runner {
         guard !bundleId.isEmpty else { return err("app op requires a bundleId") }
         let a = XCUIApplication(bundleIdentifier: bundleId)
         switch action {
-        case "launch": a.launch(); currentBundleId = bundleId; return ok(nil)
-        case "activate": a.activate(); currentBundleId = bundleId; return ok(nil)
-        case "terminate":
-            a.terminate()
-            if currentBundleId == bundleId { currentBundleId = springboard }
-            return ok(nil)
+        case "launch": a.launch(); return ok(nil)
+        case "activate": a.activate(); return ok(nil)
+        case "terminate": a.terminate(); return ok(nil)
         default:
             return err("unknown app action '\(action)' (launch|activate|terminate)")
         }
@@ -669,7 +710,7 @@ enum Runner {
         // the private `interfaceOrientation` picks the side (3: camera cutout on the
         // left, 4: right; 3 when it is missing). Both agreed with the real layout
         // every time they were checked (a landscape game, Safari upright and on its side).
-        let app = foregroundApp()
+        let app = screenApp()
         // The frame's short side is the portrait width whichever way it reports.
         // (UIScreen in this hostless runner reports a 320x480 compatibility screen.)
         let f = app.frame

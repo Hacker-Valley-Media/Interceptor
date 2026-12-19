@@ -7,7 +7,7 @@
  */
 
 import { ActionValidationError, sendCommand, sendCommandWs, type DaemonResponse } from "../transport"
-import { humanizeError, isChromeMessagingError } from "../format"
+import { explainInvalidRef, humanizeError, isChromeMessagingError } from "../format"
 import { parseElementTarget } from "../parse"
 import { hasTrustedFlag } from "./flags"
 import { FLAG_INVENTORY, normalizeArgsSplit } from "../normalize"
@@ -209,7 +209,7 @@ function isNavAnswer(data: unknown): data is NavInfo {
  */
 async function askNav(tabId: number | undefined, useWs: boolean, contextId: string | undefined, wait?: number): Promise<{ answer?: NavInfo; tooOld?: true; failure: string }> {
   try {
-    const result = await send({ type: "nav_status", ...(wait ? { wait } : {}) }, tabId, useWs, contextId) as { success?: unknown; error?: unknown; data?: unknown }
+    const result: Record<string, unknown> = await send({ type: "nav_status", ...(wait ? { wait } : {}) }, tabId, useWs, contextId)
     // An answer says success with the boolean true, whether a navigation is under way and whether one
     // happened (both versions of the extension always send both). Anything less is not one.
     if (result.success === true && isNavAnswer(result.data)) {
@@ -221,11 +221,17 @@ async function askNav(tabId: number | undefined, useWs: boolean, contextId: stri
         ...(d.netError !== undefined ? { netError: d.netError } : {}), ...(d.errorPage !== undefined ? { errorPage: d.errorPage } : {}),
       } }
     }
-    // An extension too old to know the question refuses it with exactly this reply and nothing else.
-    // Only that is read as "nothing known", as before. A transport failure is not a reply, whatever its
-    // text says (send() marks those with deliveryAttempted).
-    const replied = !("deliveryAttempted" in result)
-    if (replied && result.success === false && result.data === undefined && result.error === "unknown action type: nav_status") return { tooOld: true, failure: "" }
+    // Older routers forward unknown verbs to the content script and attach its diagnostics.
+    // A thrown transport error (deliveryAttempted) is never an extension reply.
+    if (!("deliveryAttempted" in result) && result.success === false && result.error === "unknown action type: nav_status"
+      && (result.tabId === undefined || typeof result.tabId === "number")
+      && (result.code === undefined || typeof result.code === "string")
+      && (result.delivered === undefined || typeof result.delivered === "boolean")
+      && (result.warning === undefined || typeof result.warning === "string")
+      && (result.treeAdded === undefined || (Array.isArray(result.treeAdded) && result.treeAdded.every(line => typeof line === "string")))) {
+      const diagnostics = { layer_tried: "content_script", reason: result.error }
+      if (result.data === undefined || Bun.deepEquals(result.data, { diagnostics }, true)) return { tooOld: true, failure: "" }
+    }
     return { failure: result.success === true ? "the answer said nothing about the tab"
       : result.success === false && typeof result.error === "string" && result.error ? result.error : "the answer was malformed" }
   } catch (err) {
@@ -336,7 +342,7 @@ export function aggregateReadResults(opts: {
 
   if (opts.treeRequested) {
     if (opts.treeResult?.success) tree = textData(opts.treeResult)
-    else if (opts.treeResult?.error) warnings.push(`tree: ${opts.treeResult.error}`)
+    else warnings.push(`tree: ${opts.treeResult?.error || "read failed"}`)
   }
 
   if (opts.textRequested) {
@@ -346,15 +352,13 @@ export function aggregateReadResults(opts: {
       // page intro without forcing --full. --full unlocks the full 200K
       // cap from the extension side.
       if (!opts.full) text = truncateText(text, TEXT_MAX_CHARS)
-    } else if (opts.textResult?.error) {
-      warnings.push(`text: ${opts.textResult.error}`)
+    } else {
+      warnings.push(`text: ${opts.textResult?.error || "read failed"}`)
     }
   }
 
-  const anyRequested = opts.treeRequested || opts.textRequested
-  const anySucceeded = (!!tree && opts.treeRequested) || (!!text && opts.textRequested)
-
-  if (anyRequested && !anySucceeded && warnings.length > 0) {
+  const anySucceeded = (opts.treeRequested && opts.treeResult?.success) || (opts.textRequested && opts.textResult?.success)
+  if (!anySucceeded && warnings.length > 0) {
     return { success: false, error: warnings.join("; "), warnings }
   }
 
@@ -400,6 +404,7 @@ export function buildReadTreeAction(opts: {
 export type TabCreateAction = {
   type: "tab_create"
   url: string
+  timeout?: number
   reuse?: boolean
   reusePolicy?: boolean
   active?: boolean
@@ -432,6 +437,31 @@ export function buildTabCreateAction(
   return action
 }
 
+// Normalization splits --name=value. Consume each operand once, even when
+// it looks like another flag (for example --dialog-text=--submit).
+function compoundArgs(argv: string[], start = 1) {
+  const takesValue = new Set([...FLAG_INVENTORY.value[argv[0]], ...FLAG_INVENTORY.globalValue])
+  const flags: string[] = []
+  const operands = new Map<string, (string | undefined)[]>()
+  for (let i = start; i < argv.length; i++) {
+    const token = argv[i]
+    if (!token.startsWith("--")) continue
+    flags.push(token)
+    if (takesValue.has(token)) {
+      const values = operands.get(token) ?? []
+      values.push(argv[++i])
+      operands.set(token, values)
+    }
+  }
+  return { flags, values: (flag: string) => operands.get(flag) ?? [] }
+}
+
+function integerOption(values: (string | undefined)[], fallback: number): number | null {
+  if (!values.length) return fallback
+  if (values.some(raw => !raw || !/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw)))) return null
+  return Number(values[0])
+}
+
 export async function runOpen(
   filtered: string[],
   globalTabId?: number,
@@ -445,23 +475,26 @@ export async function runOpen(
     process.exit(1)
   }
 
-  const treeOnly = filtered.includes("--tree-only")
-  const textOnly = filtered.includes("--text-only")
-  const markdown = filtered.includes("--markdown")
-  const full = filtered.includes("--full")
-  const noWait = filtered.includes("--no-wait")
-  const wantTitle = filtered.includes("--title")
-  const timeoutIdx = filtered.indexOf("--timeout")
-  const timeout = timeoutIdx !== -1 ? parseInt(filtered[timeoutIdx + 1]) : 5000
+  const { flags, values } = compoundArgs(filtered)
+  const treeOnly = flags.includes("--tree-only")
+  const textOnly = flags.includes("--text-only")
+  const markdown = flags.includes("--markdown")
+  const full = flags.includes("--full")
+  const noWait = flags.includes("--no-wait")
+  const wantTitle = flags.includes("--title")
+  const timeout = integerOption(values("--timeout"), 5000)
+  if (timeout === null) {
+    output(jsonMode, { success: false, error: "open --timeout must be a non-negative integer in milliseconds" })
+    return
+  }
   // `read` honored --tree-format; `open` (the skill's fast path) silently
   // ignored it, so the compact tree was never available where it mattered most.
-  const openTreeFormatIdx = filtered.indexOf("--tree-format")
-  const openTreeFormat: "verbose" | "compact" =
-    openTreeFormatIdx !== -1 && filtered[openTreeFormatIdx + 1] === "compact" ? "compact" : "verbose"
+  const openTreeFormat = values("--tree-format")[0] === "compact" ? "compact" : "verbose"
 
   // Step 1: Create tab (or reuse an existing managed one when --reuse is set,
   // or by policy default for named-group calls)
-  const createAction = buildTabCreateAction(filtered, url, { policyDefault: true })
+  const createAction = buildTabCreateAction(flags, url, { policyDefault: true })
+  if (flags.includes("--timeout") && timeout > 0) createAction.timeout = timeout
   const createResult = await send(createAction, globalTabId, useWs, contextId)
   if (!createResult.success) {
     output(jsonMode, { success: false, error: createResult.error || "failed to create tab" })
@@ -513,7 +546,7 @@ export async function runOpen(
   let textResult: Result | undefined
 
   const readTree = () => send(
-    { type: "get_a11y_tree", depth: 15, filter: "interactive", maxChars: TREE_MAX_CHARS, ...(openTreeFormat === "compact" ? { treeFormat: "compact" } : {}), ...(filtered.includes("--viewport") ? { viewport: true } : {}), ...withTitle },
+    { type: "get_a11y_tree", depth: 15, filter: "interactive", maxChars: TREE_MAX_CHARS, ...(openTreeFormat === "compact" ? { treeFormat: "compact" } : {}), ...(flags.includes("--viewport") ? { viewport: true } : {}), ...withTitle },
     tabId, useWs, contextId
   )
   const readText = () => send({ type: markdown ? "extract_markdown" : "extract_text", ...textCap(full), ...withTitle }, tabId, useWs, contextId)
@@ -610,24 +643,12 @@ export async function runOpen(
 
 // ── interceptor websearch <query> ───────────────────────────────────────────
 
-const WEBSEARCH_BOOLEAN_FLAGS = new Set([
-  "--tree-only", "--text-only", "--markdown", "--full", "--reuse",
-  "--no-reuse", "--activate", "--no-wait"
-])
-
 export const SEARCH_DEPRECATION_WARNING =
   "warning: 'interceptor search' is deprecated; use 'interceptor websearch' for the web or 'interceptor find' for the current page."
 
-export function webSearchQuery(filtered: string[]): string {
-  const parts: string[] = []
-  for (let i = 1; i < filtered.length; i++) {
-    const token = filtered[i]
-    if (WEBSEARCH_BOOLEAN_FLAGS.has(token)) continue
-    if (token === "--timeout") { i++; continue }
-    if (token.startsWith("--")) continue
-    parts.push(token)
-  }
-  const query = parts.join(" ")
+export function webSearchQuery(filtered: string[], positionalCount?: number): string {
+  const normalized = positionalCount === undefined ? normalizeArgsSplit(filtered) : { argv: filtered, positionalCount }
+  const query = normalized.argv.slice(1, normalized.positionalCount + 1).join(" ")
   return query.trim() ? query : ""
 }
 
@@ -656,13 +677,8 @@ export function shouldCloseFailedSearchTab(reused: boolean, url: string): boolea
   return url === "" || url === "about:blank" || url.startsWith("chrome://newtab")
 }
 
-export function webSearchTimeout(filtered: string[]): number | null {
-  const timeoutIdx = filtered.indexOf("--timeout")
-  if (timeoutIdx === -1) return 5000
-  const raw = filtered[timeoutIdx + 1]
-  if (!raw || !/^\d+$/.test(raw)) return null
-  const timeout = Number(raw)
-  return Number.isSafeInteger(timeout) ? timeout : null
+export function webSearchTimeout(filtered: string[], positionalCount = 0): number | null {
+  return integerOption(compoundArgs(filtered, positionalCount + 1).values("--timeout"), 5000)
 }
 
 export async function runWebsearch(
@@ -670,9 +686,10 @@ export async function runWebsearch(
   globalTabId?: number,
   jsonMode = false,
   useWs = false,
-  contextId?: string
+  contextId?: string,
+  positionalCount?: number
 ): Promise<void> {
-  const query = webSearchQuery(filtered)
+  const query = webSearchQuery(filtered, positionalCount)
   if (!query) {
     console.error('error: interceptor websearch requires a non-empty query. Usage: interceptor websearch "<query>"')
     process.exit(1)
@@ -693,7 +710,8 @@ export async function runWebsearch(
     return
   }
 
-  const createAction = buildTabCreateAction(filtered, "about:blank", { policyDefault: true })
+  const { flags, values } = compoundArgs(filtered, (positionalCount ?? 0) + 1)
+  const createAction = buildTabCreateAction(flags, "about:blank", { policyDefault: true })
   createAction.prepareOnly = true
   const createResult = await send(createAction, globalTabId, useWs, contextId)
   if (!createResult.success) {
@@ -724,7 +742,7 @@ export async function runWebsearch(
   }
   if (createData.groupWarning) common.groupWarning = createData.groupWarning
 
-  if (filtered.includes("--no-wait")) {
+  if (flags.includes("--no-wait")) {
     output(jsonMode, {
       success: true,
       data: { ...common, query, message: reused ? "search dispatched in reused managed tab (no-wait)" : "search dispatched in managed tab (no-wait)" }
@@ -732,11 +750,11 @@ export async function runWebsearch(
     return
   }
 
-  const treeOnly = filtered.includes("--tree-only")
-  const textOnly = filtered.includes("--text-only")
-  const markdown = filtered.includes("--markdown")
-  const full = filtered.includes("--full")
-  const timeout = webSearchTimeout(filtered)
+  const treeOnly = flags.includes("--tree-only")
+  const textOnly = flags.includes("--text-only")
+  const markdown = flags.includes("--markdown")
+  const full = flags.includes("--full")
+  const timeout = integerOption(values("--timeout"), 5000)
   if (timeout === null) {
     console.error("error: --timeout must be a non-negative integer")
     process.exit(1)
@@ -863,13 +881,18 @@ export async function runRead(
             : `# frame ${frame.frameId} (parent=${frame.parentFrameId}): ${frame.url}`
           parts.push(header)
           if (frame.opaque) {
+            const refusal = { success: false, error: frame.error, tabId: framesResp.tabId }
+            if (explainInvalidRef(refusal, target.ref)) {
+              treeResult = refusal
+              break
+            }
             parts.push(`  (opaque/cross-origin — ${frame.error || "unreachable"})`)
           } else if (frame.tree) {
             parts.push(frame.tree)
           }
           parts.push("")
         }
-        treeResult = { success: true, data: parts.join("\n").trimEnd(), tabId: framesResp.tabId }
+        treeResult ??= { success: true, data: parts.join("\n").trimEnd(), tabId: framesResp.tabId }
       } else {
         treeResult = framesResp
       }
@@ -895,6 +918,8 @@ export async function runRead(
     if (text.success) textResult = text
   }
 
+  if (treeResult) explainInvalidRef(treeResult, target.ref)
+  if (textResult) explainInvalidRef(textResult, target.ref)
   const aggregate = aggregateReadResults({
     treeRequested: !textOnly,
     textRequested: !treeOnly,
@@ -946,7 +971,7 @@ export async function runAct(
   const normalized = positionalCount === undefined ? normalizeArgsSplit(filtered) : { argv: filtered, positionalCount }
   filtered = normalized.argv
   const positionalEnd = normalized.positionalCount + 1
-  const flags = filtered.slice(positionalEnd)
+  const { flags, values } = compoundArgs(filtered, positionalEnd)
   const ref = filtered[1]
   if (!ref) {
     console.error("error: interceptor act requires a ref. Usage: interceptor act <ref> [value]")
@@ -962,30 +987,21 @@ export async function runAct(
   const submit = flags.includes("--submit")
   const noRead = flags.includes("--no-read")
   const wantTree = flags.includes("--tree")
-  const untilIdx = flags.indexOf("--until")
-  const until = untilIdx !== -1 ? flags[untilIdx + 1] : undefined
-  if (untilIdx !== -1 && (until === undefined || until.startsWith("--"))) {
+  const [until] = values("--until")
+  if (flags.includes("--until") && (until === undefined || until.startsWith("--"))) {
     output(jsonMode, { success: false, error: "act --until requires the text to wait for, e.g. interceptor act e5 --until \"Saved\"" })
     return
   }
-  const keysIdx = flags.indexOf("--keys")
-  if (keysIdx !== -1 && (flags[keysIdx + 1] === undefined || flags[keysIdx + 1].startsWith("--"))) {
+  const [keys] = values("--keys")
+  if (flags.includes("--keys") && (keys === undefined || keys.startsWith("--"))) {
     output(jsonMode, { success: false, error: "act --keys requires a key chord, e.g. interceptor act e5 --keys Enter" })
     return
   }
-  // Every value given to --timeout. Another flag's value is that flag's, whatever it looks like
-  // (--dialog-text=--timeout is a dialog text).
-  const takesValue = new Set<string>([...(FLAG_INVENTORY.value.act ?? []), ...FLAG_INVENTORY.globalValue])
-  const timeouts: string[] = []
-  for (let i = 0; i < flags.length; i++) {
-    if (!takesValue.has(flags[i])) continue
-    if (flags[i] === "--timeout") timeouts.push(flags[i + 1] ?? "")
-    i++
-  }
+  const timeouts = values("--timeout")
   // Checked before anything is sent: every wait after the action is derived from it. Every one given
   // is checked, so a malformed one cannot ride in behind a good first one. Any whole number of
   // milliseconds is one, however large: every wait below has its own cap.
-  if (timeouts.some(value => !/^\d+$/.test(value))) {
+  if (timeouts.some(value => !value || !/^\d+$/.test(value))) {
     output(jsonMode, { success: false, error: "act --timeout takes a whole number of milliseconds; nothing was sent" })
     return
   }
@@ -993,23 +1009,20 @@ export async function runAct(
   // The page going quiet is waited for no longer than any other wait here.
   const quietTimeout = Math.min(timeout, NAV_WAIT_MAX_MS)
   // --tree-format was accepted here and ignored: the tree always came back verbose.
-  const actTreeFormatIdx = flags.indexOf("--tree-format")
-  const actTreeFormat = actTreeFormatIdx !== -1 ? flags[actTreeFormatIdx + 1] : undefined
-  if (actTreeFormatIdx !== -1 && actTreeFormat !== "compact" && actTreeFormat !== "verbose") {
+  const [actTreeFormat] = values("--tree-format")
+  if (flags.includes("--tree-format") && actTreeFormat !== "compact" && actTreeFormat !== "verbose") {
     output(jsonMode, { success: false, error: "act --tree-format takes compact or verbose" })
     return
   }
   // --dialog accept|dismiss answers a confirm/prompt/alert this action triggers.
   // A background tab gets Cancel from the browser with no trace otherwise.
-  const dialogIdx = flags.indexOf("--dialog")
-  const dialog = dialogIdx !== -1 ? flags[dialogIdx + 1] : undefined
-  if (dialogIdx !== -1 && dialog !== "accept" && dialog !== "dismiss") {
+  const [dialog] = values("--dialog")
+  if (flags.includes("--dialog") && dialog !== "accept" && dialog !== "dismiss") {
     output(jsonMode, { success: false, error: "act --dialog takes accept or dismiss, e.g. interceptor act e5 --dialog accept" })
     return
   }
-  const dialogTextIdx = flags.indexOf("--dialog-text")
-  const dialogText = dialogTextIdx !== -1 ? flags[dialogTextIdx + 1] : undefined
-  if (dialogTextIdx !== -1 && (dialog !== "accept" || dialogText === undefined)) {
+  const [dialogText] = values("--dialog-text")
+  if (flags.includes("--dialog-text") && (dialog !== "accept" || dialogText === undefined)) {
     output(jsonMode, { success: false, error: "act --dialog-text <text> answers a prompt and goes with --dialog accept" })
     return
   }
@@ -1017,7 +1030,7 @@ export async function runAct(
   const value = valueArgs.length > 0 ? valueArgs.join(" ") : undefined
 
   const target = parseElementTarget(ref)
-  if (submit && keysIdx !== -1) {
+  if (submit && keys !== undefined) {
     output(jsonMode, { success: false, error: "act takes --submit or --keys, not both; --submit already does what Enter would" })
     return
   }
@@ -1043,12 +1056,13 @@ export async function runAct(
   let actionResult: Result
 
   try {
-  if (keysIdx !== -1) {
-    const keys = flags[keysIdx + 1]
+  if (keys !== undefined) {
     if (useOs) {
-      const keyParts = keys.split("+")
-      const key = keyParts[keyParts.length - 1]
-      const modifiers = keyParts.slice(0, -1)
+      // The native bridge joins chords with "+". Its physical plus key is Shift+=.
+      const plus = keys === "+" || keys.endsWith("++")
+      const modifiers = (plus ? keys.slice(0, -1) + "=" : keys).split("+")
+      const key = modifiers.pop()!
+      if (plus && !modifiers.some(m => m.toLowerCase() === "shift")) modifiers.push("Shift")
       actionResult = await send({ type: "os_key", key, modifiers }, globalTabId, useWs, contextId)
     } else {
       // The ref names where the keys go (it used to be ignored).
@@ -1106,6 +1120,7 @@ export async function runAct(
   const dialogData = dialogs ? { dialogs } : dialogWarning ? { dialogWarning } : {}
 
   if (!actionResult!.success) {
+    explainInvalidRef(actionResult!, target.ref)
     const errMsg = [humanizeError(actionResult!.error) || "action failed", dialogWarning].filter(Boolean).join(". ")
     const nothingHappened = actionResult!.deliveryAttempted === false || actionResult!.delivered === false
     output(jsonMode, {
@@ -1139,7 +1154,7 @@ export async function runAct(
   }
 
   // Typed into a field whose form is the obvious next step.
-  const hint = value !== undefined && !submit && keysIdx === -1 && !useOs &&
+  const hint = value !== undefined && !submit && keys === undefined && !useOs &&
     (actionResult!.data as { submittable?: unknown } | undefined)?.submittable === true
     ? `the field is in a form: add --submit to submit it (interceptor act ${ref} "<text>" --submit)`
     : undefined
@@ -1357,20 +1372,22 @@ export async function runInspect(
   useWs = false,
   contextId?: string
 ): Promise<void> {
-  const netOnly = filtered.includes("--net-only")
-  const limitIdx = filtered.indexOf("--limit")
-  const limit = limitIdx !== -1 ? parseInt(filtered[limitIdx + 1]) : 10
-  const filterIdx = filtered.indexOf("--filter")
-  const filterPattern = filterIdx !== -1 ? filtered[filterIdx + 1] : undefined
+  const { flags, values } = compoundArgs(filtered)
+  const netOnly = flags.includes("--net-only")
+  const limit = integerOption(values("--limit"), 10)
+  if (limit === null) {
+    output(jsonMode, { success: false, error: "inspect --limit must be a non-negative integer" })
+    return
+  }
+  const [filterPattern] = values("--filter")
 
   const parts: string[] = []
   let treeData = ""
   let textContent = ""
 
   // --tree-format was accepted here and ignored.
-  const inspectTreeFormatIdx = filtered.indexOf("--tree-format")
-  const inspectTreeFormat = inspectTreeFormatIdx !== -1 ? filtered[inspectTreeFormatIdx + 1] : undefined
-  if (inspectTreeFormatIdx !== -1 && inspectTreeFormat !== "compact" && inspectTreeFormat !== "verbose") {
+  const [inspectTreeFormat] = values("--tree-format")
+  if (flags.includes("--tree-format") && inspectTreeFormat !== "compact" && inspectTreeFormat !== "verbose") {
     output(jsonMode, { success: false, error: "inspect --tree-format takes compact or verbose" })
     return
   }
@@ -1463,7 +1480,7 @@ export async function runCompoundCommand(
   switch (cmd) {
     case "open":    return runOpen(filtered, opts.globalTabId, opts.jsonMode, opts.useWs, opts.contextId)
     case "websearch":
-    case "search":  return runWebsearch(filtered, opts.globalTabId, opts.jsonMode, opts.useWs, opts.contextId)
+    case "search":  return runWebsearch(filtered, opts.globalTabId, opts.jsonMode, opts.useWs, opts.contextId, opts.positionalCount)
     case "read":    return runRead(filtered, opts.globalTabId, opts.jsonMode, opts.useWs, opts.contextId)
     case "act":     return runAct(filtered, opts.globalTabId, opts.jsonMode, opts.useWs, opts.contextId, opts.positionalCount)
     case "inspect":  return runInspect(filtered, opts.globalTabId, opts.jsonMode, opts.useWs, opts.contextId)

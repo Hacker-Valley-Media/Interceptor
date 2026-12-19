@@ -3,6 +3,14 @@ import { normalizeArgs } from "../cli/normalize"
 import { parseActionsCommand } from "../cli/commands/actions"
 import { parseElementTarget } from "../cli/parse"
 
+test("18 target command forms match frozen 2.1.31 actions for 36 target shapes", () => {
+  const child = Bun.spawnSync([process.execPath, import.meta.dir + "/element-target-matrix.ts"], {
+    cwd: import.meta.dir + "/..", env: { ...process.env, INTERCEPTOR_TEXT_MAX_CHARS: "8000" },
+  })
+  expect(child.exitCode, child.stdout.toString() + child.stderr.toString()).toBe(0)
+  expect(child.stdout.toString()).toBe("648")
+})
+
 // In-process on purpose: spawning the CLI would hit the daemon preflight
 // first on machines without an installed daemon (CI), masking the parse
 // guards under test. Intercepting process.exit exercises the exact

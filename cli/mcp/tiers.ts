@@ -16,6 +16,7 @@
  */
 
 import { normalizeArgsSplit } from "../normalize"
+import { iosOperands } from "../commands/ios"
 import { BUILTIN_BRIDGE_PREFIXES } from "../../shared/extensions"
 
 export type Surface = "browser" | "macos" | "desktop" | "ios" | "local"
@@ -43,7 +44,7 @@ const READ_VERBS: Record<Surface, Set<string>> = {
     "log", "sounds", "detect", "translate", "thumbnail", "read", "capture", "notifications", "audio", "vad", "listen", "trust", "stream",
   ]),
   ios: new Set([
-    "tree", "find", "inspect", "screenshot", "apps", "status", "devices",
+    "read", "tree", "find", "inspect", "screenshot", "apps", "status", "devices",
     "discover", "diag", "crash", "profiles", "springboard", "proc", "ps", "top",
     "gpu", "shot", "axtree", "screen", "backup", "logs", "notify",
     // The newest frame the stream already delivered; nothing is sent to the phone.
@@ -174,7 +175,9 @@ export function classify(surface: Surface, verb: string, args: string[]): Classi
   }
   // Notification reads require the operation first. A leading flag's value
   // must never classify a later post/cancel as a read-only operation.
-  const sub = surface === "macos" && verb === "notifications" ? args[0] ?? "" : subVerbOf(args)
+  const operands = surface === "ios" && ["shot", "fs", "crash", "notify", "location"].includes(verb)
+    ? iosOperands(["ios", verb, ...args], 2).positionals : undefined
+  const sub = operands ? operands[0] ?? "" : surface === "macos" && verb === "notifications" ? args[0] ?? "" : subVerbOf(args)
   const key3 = `${surface}:${verb}:${sub}`
   const key2 = `${surface}:${verb}`
 
@@ -235,15 +238,21 @@ export function classify(surface: Surface, verb: string, args: string[]): Classi
   if (DESTRUCTIVE_SUB[key3]) return mk("destructive")
   if (DESTRUCTIVE_SUB[key2]) return mk("destructive")
   if (surface === "macos" && verb === "thumbnail" && args.some(arg => arg === "--save" || arg === "--out" || arg.startsWith("--out="))) return mk("destructive")
-  // A screenshot written to a path the caller picks is a file write, not a read.
-  if (surface === "macos" && verb === "screenshot" && args.some(arg => arg === "--out" || arg.startsWith("--out="))) return mk("destructive")
+  // A caller-selected capture destination can overwrite an existing file.
+  if ((surface === "ios" || surface === "macos" && verb === "screenshot") &&
+      args.some(arg => arg === "--out" || arg.startsWith("--out="))) return mk("destructive")
+  if (surface === "ios") {
+    if (verb === "shot" && operands?.length) return mk("destructive")
+    if (verb === "crash" && operands?.length && sub !== "list") return mk("destructive")
+    if (verb === "notify" && sub === "post") return mk("mutate")
+  }
   if (["macos","local","desktop"].includes(surface) && verb === "share" && SHARE_SEND.has(sub)) return mk("destructive")
   if (surface === "macos" && verb === "pdf" && PDF_WRITE.has(sub)) return mk("destructive")
   if (surface === "macos" && verb === "pdf" && args[0] === "forms" && args[1] === "set") return mk("destructive")
   if (surface === "macos" && PD_VERBS.has(verb) && PD_WRITE_SUBS.has(sub)) return mk("destructive")
   if (surface === "ios" && (verb === "setup" || verb === "refresh" || verb === "install" ||
       verb === "login" || verb === "logout" || verb === "kill")) return mk("destructive")
-  if (surface === "ios" && verb === "location" && sub === "set") return mk("destructive")
+  if (surface === "ios" && verb === "location" && sub !== "clear") return mk("destructive")
   if (surface === "ios" && verb === "profiles" && (sub === "install" || sub === "remove")) return mk("destructive")
   // `diagnose extension --fix/--prompt` quits and restarts the user's browser; --welcome opens browser tabs.
   if (surface === "local" && verb === "diagnose" && (args.includes("--fix") || args.includes("--prompt") || args.includes("--welcome"))) return mk("destructive")
@@ -306,7 +315,6 @@ const FAMILY_MUTATE_SUBS: Record<string, Set<string>> = {
   "macos:camera": new Set(["start", "stop"]),
   "ios:app": new Set(["launch", "activate"]),
   "ios:web": new Set(["attach", "detach", "click", "type", "keys", "scroll", "calibrate"]),
-  "ios:fs": new Set(["pull"]),
 }
 function isFamilyRead(surface: Surface, verb: string, sub: string): boolean {
   return FAMILY_READ_SUBS[`${surface}:${verb}`]?.has(sub) ?? false

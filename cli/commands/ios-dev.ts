@@ -7,6 +7,8 @@
  */
 
 import { sendCommand, jsonFailure, type DaemonResponse, type DaemonResult } from "../transport"
+import { parseIosLocationCoordinate } from "../../shared/ios-dev"
+import { followStream } from "./ios-svc"
 
 type Action = { type: string; [key: string]: unknown }
 
@@ -18,15 +20,6 @@ function flagValue(args: string[], flag: string): string | undefined {
   return v
 }
 function hasFlag(args: string[], flag: string): boolean { return args.includes(flag) }
-function positional(args: string[], startAt: number, n = 1): string | undefined {
-  let seen = 0
-  for (let i = startAt; i < args.length; i++) {
-    const a = args[i]
-    if (a.startsWith("--")) { i++; continue }
-    if (++seen === n) return a
-  }
-  return undefined
-}
 
 async function send(action: Action, contextId?: string): Promise<DaemonResult> {
   try { const resp: DaemonResponse = await sendCommand(action, undefined, contextId); return resp.result }
@@ -68,11 +61,11 @@ const HELP = `interceptor ios — developer, Instruments & telemetry lanes (runn
 
 Target a device with --on <alias|udid>.`
 
-export async function runIosDevCommand(filtered: string[], opts: { jsonMode?: boolean; contextId?: string }): Promise<void> {
+export async function runIosDevCommand(filtered: string[], opts: { jsonMode?: boolean; contextId?: string; positionals: string[]; spawnArgs: string[] }): Promise<void> {
   const sub = filtered[1]
   const args = filtered
   const jsonMode = opts.jsonMode === true
-  const contextId = opts.contextId ?? flagValue(filtered, "--on") ?? flagValue(filtered, "--context")
+  const { contextId, positionals } = opts
 
   switch (sub) {
     case "proc": case "ps": {
@@ -83,28 +76,26 @@ export async function runIosDevCommand(filtered: string[], opts: { jsonMode?: bo
       return
     }
     case "spawn": {
-      const bundle = positional(args, 2)
+      const bundle = positionals[0]
       if (!bundle) { console.error("usage: interceptor ios spawn <bundle> [--env K=V ...] [--arg X ...]"); process.exit(1) }
       const env: Record<string, string> = {}
       for (let i = 0; i < args.length; i++) if (args[i] === "--env" && args[i + 1]) { const [k, ...r] = args[i + 1].split("="); env[k] = r.join("=") }
-      const spawnArgs: string[] = []
-      for (let i = 0; i < args.length; i++) if (args[i] === "--arg" && args[i + 1]) spawnArgs.push(args[i + 1])
-      emitExit(await send({ type: "ios_spawn", bundle, env, args: spawnArgs, suspended: hasFlag(args, "--suspended") }, contextId), jsonMode,
+      emitExit(await send({ type: "ios_spawn", bundle, env, args: opts.spawnArgs, suspended: hasFlag(args, "--suspended") }, contextId), jsonMode,
         (d) => `launched ${(d as { bundleId?: string }).bundleId} → pid ${(d as { pid?: number }).pid}`)
       return
     }
     case "kill": {
-      const pid = positional(args, 2)
+      const pid = positionals[0]
       if (!pid) { console.error("usage: interceptor ios kill <pid>"); process.exit(1) }
       emitExit(await send({ type: "ios_kill", pid: Number(pid) }, contextId), jsonMode, (d) => `killed pid ${(d as { killed?: number }).killed}`)
       return
     }
     case "location": {
-      const op = positional(args, 2) ?? "set"
-      if (op === "clear") { emitExit(await send({ type: "ios_location", op: "clear" }, contextId), jsonMode, () => "location simulation cleared"); return }
-      const lat = positional(args, 2, 2), lon = positional(args, 2, 3)
-      if (!lat || !lon) { console.error("usage: interceptor ios location set <lat> <lon>"); process.exit(1) }
-      emitExit(await send({ type: "ios_location", op: "set", lat: Number(lat), lon: Number(lon) }, contextId), jsonMode,
+      if (positionals[0] === "clear") { emitExit(await send({ type: "ios_location", op: "clear" }, contextId), jsonMode, () => "location simulation cleared"); return }
+      const lat = parseIosLocationCoordinate(positionals[1])
+      const lon = parseIosLocationCoordinate(positionals[2])
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) { console.error("usage: interceptor ios location set <lat> <lon>"); process.exit(1) }
+      emitExit(await send({ type: "ios_location", op: "set", lat, lon }, contextId), jsonMode,
         (d) => `location set → ${(d as { lat?: number }).lat}, ${(d as { lon?: number }).lon}`)
       return
     }
@@ -119,7 +110,7 @@ export async function runIosDevCommand(filtered: string[], opts: { jsonMode?: bo
       return
     }
     case "shot": {
-      const out = positional(args, 2) ?? `ios-shot-${stamp()}.png`
+      const out = positionals[0] ?? `ios-shot-${stamp()}.png`
       await writePulled(await send({ type: "ios_shot" }, contextId), out, jsonMode)
       return
     }
@@ -156,27 +147,6 @@ export async function runIosDevCommand(filtered: string[], opts: { jsonMode?: bo
     }
     default:
       console.log(HELP)
-  }
-}
-
-// ── streaming (--follow) ──────────────────────────────────────────────────────
-
-async function followStream(
-  type: string, startExtra: Record<string, unknown>, contextId: string | undefined, jsonMode: boolean,
-  line: (e: unknown) => string,
-): Promise<void> {
-  await send({ type, operation: "start", ...startExtra }, contextId)
-  let running = true
-  const stop = async () => { running = false; await send({ type, operation: "stop" }, contextId); process.exit(0) }
-  process.on("SIGINT", () => { void stop() })
-  while (running) {
-    const r = await send({ type, operation: "read" }, contextId)
-    if (r.success && r.data && typeof r.data === "object") {
-      const events = (r.data as { events?: unknown[] }).events ?? []
-      for (const e of events) console.log(jsonMode ? JSON.stringify(e) : line(e))
-      if ((r.data as { closed?: boolean }).closed) { running = false; break }
-    }
-    await sleep(500)
   }
 }
 

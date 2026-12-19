@@ -203,20 +203,25 @@ export async function listPhysicalDevices(): Promise<RawPhysDevice[]> {
   return [...byUdid.values()].map(({ _wired, ...d }) => d)
 }
 
-/**
- * List installed apps on a physical device via `xcrun devicectl device info apps`
- * (CoreDevice, native). Returns the parsed JSON or undefined.
- */
-export async function listDeviceApps(udid: string): Promise<unknown | undefined> {
-  const dir = mkdtempSync(join(tmpdir(), "interceptor-ios-apps-"))
-  const out = join(dir, "apps.json")
+async function deviceInfo(udid: string, query: "apps" | "lockState", flags: string[]) {
+  const dir = mkdtempSync(join(tmpdir(), "interceptor-ios-info-"))
+  const out = join(dir, "info.json")
   try {
-    const r = await runAsync("/usr/bin/xcrun", ["devicectl", "device", "info", "apps", "--device", udid, "--json-output", out, "--quiet"], { timeoutMs: 30_000 })
-    if (!r.ok && !existsSync(out)) return undefined
-    const parsed = JSON.parse(readFileSync(out, "utf-8")) as { result?: { apps?: unknown } }
-    return parsed.result?.apps ?? parsed.result ?? parsed
+    const r = await runAsync("/usr/bin/xcrun", ["devicectl", "device", "info", query, "--device", udid, ...flags, "--json-output", out, "--quiet"], { timeoutMs: query === "lockState" ? 3000 : 30_000 })
+    if (!r.ok && (query === "lockState" || !existsSync(out))) return undefined
+    return JSON.parse(readFileSync(out, "utf-8")) as { result?: { apps?: unknown; passcodeRequired?: unknown } }
   } catch { return undefined }
   finally { try { rmSync(dir, { recursive: true, force: true }) } catch {} }
+}
+
+export async function listDeviceApps(udid: string, includeAll = false): Promise<unknown | undefined> {
+  const parsed = await deviceInfo(udid, "apps", includeAll ? ["--include-all-apps"] : [])
+  return parsed?.result?.apps ?? parsed?.result ?? parsed
+}
+
+export async function deviceLockState(udid: string): Promise<boolean | undefined> {
+  const locked = (await deviceInfo(udid, "lockState", ["--timeout", "3"]))?.result?.passcodeRequired
+  return typeof locked === "boolean" ? locked : undefined
 }
 
 // ── InterceptorRunner: push prebuilt agent + launch ─────────
@@ -755,26 +760,25 @@ export function prepareXctestrunWithEnv(xctestrunPath: string, env: Record<strin
 // ── screenshot VLM-budget resize via sips (zero-dependency, native macOS) ──────
 
 /**
- * Resize a base64 PNG so its long edge ≤ maxLongEdge, re-encoding to JPEG via
+ * Resize a base64 PNG so its long edge ≤ maxLongEdge, defaulting to JPEG via
  * `sips`. Returns { dataUrl, format }. If maxLongEdge ≤ 0, returns the PNG
  * unchanged. Uses temp files (sips is file-based) and always cleans them up.
  */
-export function resizePngToBudget(base64Png: string, maxLongEdge: number): { dataUrl: string; format: "png" | "jpeg" } {
+export function resizePngToBudget(base64Png: string, maxLongEdge: number, format: "png" | "jpeg" = "jpeg"): { dataUrl: string; format: "png" | "jpeg" } {
   if (!maxLongEdge || maxLongEdge <= 0) {
     return { dataUrl: `data:image/png;base64,${base64Png}`, format: "png" }
   }
   const dir = mkdtempSync(join(tmpdir(), "interceptor-ios-shot-"))
   const inPath = join(dir, "in.png")
-  const outPath = join(dir, "out.jpg")
+  const outPath = join(dir, `out.${format}`)
   try {
     writeFileSync(inPath, Buffer.from(base64Png, "base64"))
-    const r = run("/usr/bin/sips", ["-s", "format", "jpeg", "-Z", String(maxLongEdge), inPath, "--out", outPath])
+    const r = run("/usr/bin/sips", ["-s", "format", format, "-Z", String(maxLongEdge), inPath, "--out", outPath])
     if (!r.ok) {
       // sips failed — fall back to the original PNG rather than erroring out.
       return { dataUrl: `data:image/png;base64,${base64Png}`, format: "png" }
     }
-    const jpeg = readFileSync(outPath)
-    return { dataUrl: `data:image/jpeg;base64,${jpeg.toString("base64")}`, format: "jpeg" }
+    return { dataUrl: `data:image/${format};base64,${readFileSync(outPath, "base64")}`, format }
   } finally {
     try { rmSync(dir, { recursive: true, force: true }) } catch {}
   }

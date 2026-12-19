@@ -18,14 +18,17 @@ function flagValue(args: string[], name: string): string | undefined {
   return i !== -1 && args[i + 1] !== undefined ? args[i + 1] : undefined
 }
 
-function parseInto(args: string[]): string[] | undefined {
-  const v = flagValue(args, "--into")
-  return v ? v.split(",").map(s => s.trim()).filter(Boolean) : undefined
-}
-
-function clientsFor(into: string[] | undefined): Client[] {
-  if (into) return CLIENTS.filter(c => into.includes(c.id))
-  return detectClients()
+function clientsFor(args: string[]): Client[] {
+  const flags = args.filter(a => a === "--into" || a.startsWith("--into="))
+  if (!flags.length) return detectClients()
+  if (flags.length > 1) throw new Error("use one --into with comma-separated client IDs")
+  const value = flags[0] === "--into" ? flagValue(args, "--into") : flags[0].slice("--into=".length)
+  const ids = (value ?? "").split(",").map(s => s.trim())
+  const unknown = ids.find(id => !CLIENTS.some(c => c.id === id))
+  if (unknown !== undefined) {
+    throw new Error(`invalid --into client '${unknown}'. Known: ${CLIENTS.map(c => c.id).join(", ")}`)
+  }
+  return CLIENTS.filter(c => ids.includes(c.id))
 }
 
 function isConfigured(client: Client): boolean {
@@ -37,35 +40,35 @@ function isConfigured(client: Client): boolean {
       const obj = JSON.parse(text)
       return !!(obj?.mcpServers && obj.mcpServers[SERVER_NAME])
     }
-    return new RegExp(`\\[\\s*mcp_servers\\.${SERVER_NAME}\\s*\\]`).test(text)
+    const config = Bun.TOML.parse(text) as { mcp_servers?: Record<string, unknown> }
+    return !!config.mcp_servers?.[SERVER_NAME]
   } catch { return false }
 }
 
 function runInstall(args: string[], jsonMode: boolean, remove: boolean): void {
   const allow = flagValue(args, "--allow")
-  const into = parseInto(args)
 
   if (!remove && args.includes("--print")) {
     console.log(printSnippets(allow))
     return
   }
 
-  const clients = clientsFor(into)
+  const clients = clientsFor(args)
   if (clients.length === 0) {
-    if (into) console.error(`error: no known clients match --into ${into.join(",")}. Known: ${CLIENTS.map(c => c.id).join(", ")}`)
-    else console.error("no AI runtimes detected (~/.claude, ~/.codex, ~/.gemini, ~/.cursor, Claude Desktop).\n" +
+    console.error("no AI runtimes detected (~/.claude, ~/.codex, ~/.gemini, ~/.cursor, Claude Desktop).\n" +
       "Run 'interceptor mcp install --print' for copy-paste config, or '--into <id>' to target one explicitly.")
-    process.exit(into ? 1 : 0)
+    return
   }
 
   const results = clients.map(c => applyClient(c, { allow, remove }))
+  if (results.some(r => r.action === "error")) process.exitCode = 1
   if (jsonMode) { console.log(JSON.stringify(results, null, 2)); return }
 
   for (const r of results) {
     const mark = r.action === "error" ? "✗" : r.action === "unchanged" ? "•" : "✓"
     console.log(`${mark} ${r.label.padEnd(16)} ${r.action.padEnd(10)} ${r.path}${r.detail ? " — " + r.detail : ""}`)
   }
-  if (!remove) {
+  if (!remove && results.some(r => r.action !== "error")) {
     console.log("\nRestart the client (or reload its MCP servers) to pick up `interceptor`.")
     if (!allow) console.log("Only read+mutate verbs run by default. To allow destructive/exec verbs, re-run with --allow destructive,arbitrary-exec.")
   }

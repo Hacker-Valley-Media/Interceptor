@@ -50,11 +50,21 @@ export function withGlobalFlags(
 ): string[] {
   const out = [...args]
   const end = out.indexOf("--"), literalArgs = end < 0 ? [] : out.splice(end)
-  const has = (f: string) => out.includes(f)
+  const ios = out[0] === "ios"
+  const spawn = ios && out[1] === "spawn"
+  const has = (f: string) => {
+    if (!ios) return out.includes(f)
+    for (let i = 2; i < out.length; i++) {
+      if (spawn && out[i] === "--arg") { i++; continue }
+      if (out[i] === f || out[i].startsWith(f + "=")) return true
+    }
+    return false
+  }
   if (opts.group && !has("--group")) out.push("--group", opts.group)
   if (opts.context && !has("--context")) out.push("--context", opts.context)
   if (opts.tab !== undefined && !has("--tab")) out.push("--tab", String(opts.tab))
-  if (opts.device && !has("--on") && !has("--context")) out.push("--on", opts.device)
-  if (opts.session && !has("--session")) out.push("--session", opts.session)
+  // Before any forwarded arguments, so a final --arg cannot consume the selector.
+  if (opts.device && !has("--on") && !has("--context")) out.splice(spawn ? 2 : out.length, 0, "--on", opts.device)
+  if (opts.session && !has("--session")) out.splice(spawn ? 2 : out.length, 0, "--session", opts.session)
   return [...out, ...literalArgs]
 }

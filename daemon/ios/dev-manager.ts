@@ -9,13 +9,14 @@
  */
 
 import {
-  devError, classifyDevError, type IosDevResult,
+  devError, classifyDevError, parseIosLocationCoordinate, type IosDevResult,
 } from "../../shared/ios-dev"
 import { iosContextId, iosUdidSlug, isIosContextId } from "../../shared/ios-device"
 import { discoverWebLaneDevices, reconcileByUdid, type WebLaneDevice, type ManagerDescriptorLite } from "./device-services"
 import { BoundedBuffer } from "./service-plist"
 import type { BufferedItem } from "./service-plist"
 import { InstrumentsClient } from "./instruments"
+import { callerExpired, EXPIRED, withIosCaller, type IosCaller } from "./deadline"
 import { captureScreenshot } from "./screenshotr"
 import { backupInfo } from "./backup"
 import { axAuditProbe } from "./axaudit"
@@ -45,7 +46,7 @@ export class IosDevServiceManager {
 
   constructor(private deps: IosDevServiceManagerDeps = {}) {}
 
-  async handle(action: { type: string; [k: string]: unknown }, outerContextId?: string): Promise<IosDevResult> {
+  async handle(action: { type: string; [k: string]: unknown }, outerContextId?: string, caller?: IosCaller): Promise<IosDevResult> {
     const resolved = await this.resolveUdid(action, outerContextId)
     if ("error" in resolved) return resolved.error
     const { udid, contextId } = resolved
@@ -57,7 +58,7 @@ export class IosDevServiceManager {
         case "ios_location": return await this.location(udid, contextId, action)
         case "ios_top": return await this.instrStream(udid, contextId, "top", action)
         case "ios_gpu": return await this.instrStream(udid, contextId, "gpu", action)
-        case "ios_shot": return await this.shot(udid, contextId)
+        case "ios_shot": return await withIosCaller(action.deadlineMs, caller, () => this.shot(udid, contextId), action.monotonicDeadlineMs)
         case "ios_backup": return await this.backup(udid, contextId)
         case "ios_screen": return await this.screen(udid, contextId, action)
         case "ios_axtree": return await this.axtree(udid, contextId)
@@ -122,12 +123,12 @@ export class IosDevServiceManager {
 
   private async location(udid: string, contextId: string, action: { [k: string]: unknown }): Promise<IosDevResult> {
     const op = firstString(action.op) ?? "set"
+    const lat = parseIosLocationCoordinate(action.lat)
+    const lon = parseIosLocationCoordinate(action.lon)
+    if (op !== "clear" && (!Number.isFinite(lat) || !Number.isFinite(lon))) return devError("bad_request", "ios location set requires numeric latitude and longitude.")
     const inst = await InstrumentsClient.open(udid)
     try {
       if (op === "clear") { await inst.clearLocation(); return { success: true, data: { deviceContextId: contextId, cleared: true } } }
-      const lat = typeof action.lat === "number" ? action.lat : Number(firstString(action.lat))
-      const lon = typeof action.lon === "number" ? action.lon : Number(firstString(action.lon))
-      if (Number.isNaN(lat) || Number.isNaN(lon)) return devError("bad_request", "ios location set requires --lat and --lon.")
       await inst.setLocation(lat, lon)
       return { success: true, data: { deviceContextId: contextId, lat, lon, set: true } }
     } finally { inst.close() }
@@ -161,6 +162,7 @@ export class IosDevServiceManager {
   // ── one-shots: shot / backup / screen / axtree ────────────────────────────────
 
   private async shot(udid: string, contextId: string): Promise<IosDevResult> {
+    if (callerExpired()) return { success: false, error: EXPIRED }
     // Primary: the Instruments dtservicehub screenshot service — runner-free and
     // reliable (~700ms), same proven transport as `proc`/`top`. Fall back to the
     // on-device runner, then screenshotr, only if Instruments is unavailable.
@@ -171,8 +173,10 @@ export class IosDevServiceManager {
         return { success: true, data: { deviceContextId: contextId, ...budgetImage(png, 2200), source: "instruments" } }
       } finally { inst.close() }
     } catch {
+      if (callerExpired()) return { success: false, error: EXPIRED }
       const frame = await this.runnerShot(contextId).catch(() => null)
       if (frame) return { success: true, data: { deviceContextId: contextId, ...frame, source: "runner" } }
+      if (callerExpired()) return { success: false, error: EXPIRED }
       const png = await captureScreenshot(udid)
       return { success: true, data: { deviceContextId: contextId, format: "png", bytes: png.length, base64: png.toString("base64"), source: "screenshotr" } }
     }
