@@ -1,6 +1,14 @@
 import {expect, test} from "bun:test"
 import {parseMacosCommand} from "../cli/commands/macos"
 
+test("macOS refuses extra dimensions after one named coordinate without changing desktop or leading positionals", () => {
+  const resize = ["macos","resize","e5","--height","480","800","600"]
+  expect(() => parseMacosCommand(resize)).toThrow("extra coordinates")
+  expect(() => parseMacosCommand(["macos","move","e5","--x","0","90","40"])).toThrow("extra coordinates")
+  expect(parseMacosCommand(resize, undefined, true)).toMatchObject({width:800,height:480})
+  expect(parseMacosCommand(["macos","resize","e5","800","600","--height","480"])).toMatchObject({width:800,height:480})
+})
+
 test("neutral geometry retains zero flags and signed positions without changing legacy defaults", () => {
   const command = ["macos", "move", "e1", "40", "50", "--x", "0", "--y", "0"]
   expect(parseMacosCommand(command, undefined, true)).toMatchObject({x:0,y:0})

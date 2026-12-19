@@ -71,7 +71,8 @@ const OPEN_ITEM_RE = new RegExp(String.raw`^\s*${REF} menuitem "Open group"\s*$`
 // group?" holding "Delete group" and "Cancel" buttons (seen on Windows, Chrome 155).
 // On a Mac the same dialog is a sheet in title case, "Delete Tab Group?" with
 // "Delete Group" (Brave 155), hence the case-insensitive match.
-const CONFIRM_RE = new RegExp(String.raw`^\s*${REF} (?:window|dialog|sheet|group) "Delete tab group\?"\s*$`, "i")
+const CONFIRM_RE = new RegExp(String.raw`^\s*${REF} (?:window|dialog|sheet|group) "Delete tab group\?"\s*$`, "im")
+const WINDOW_RE = new RegExp(String.raw`^\s*${REF} window\b`)
 const CONFIRM_DELETE_RE = new RegExp(String.raw`^\s*${REF} button "Delete group"\s*$`, "i")
 const CONFIRM_CANCEL_RE = new RegExp(String.raw`^\s*${REF} button "Cancel"\s*$`)
 // The bar ends in a "Tab groups" button, which every host reports as a button.
@@ -81,6 +82,30 @@ const MENU_SETTLE_MS = 300
 const MENU_POLLS = 3
 const MAX_ATTEMPTS = 2
 const DELETE_SETTLE_MS = 700
+
+// A saved group can appear in every window. Use the enclosing browser window,
+// excluding Chrome's own confirmation window. "" denotes a single window
+// without stable refs (Windows and Linux reissue them), undefined is ambiguous.
+function pruneWindow(tree: string, ref: string, allowFlat: boolean, keepRef: boolean): string | undefined {
+  let current: string | undefined
+  let owner: string | undefined
+  let depth = -1
+  let count = 0
+  const prefix = `[${ref}] `
+  for (const line of tree.split("\n")) {
+    const indent = line.length - line.trimStart().length
+    if (indent <= depth) current = undefined
+    const window = WINDOW_RE.exec(line)
+    if (window && !CONFIRM_RE.test(line)) {
+      current = window[1]
+      depth = indent
+      count++
+    }
+    if (line.startsWith(prefix, indent)) owner = current
+  }
+  if (!allowFlat || count > 1) return owner
+  return keepRef && owner ? owner : ""
+}
 
 export function parseSavedGroupChips(tree: string): SavedGroupChip[] {
   const chips: SavedGroupChip[] = []
@@ -331,28 +356,37 @@ async function pruneApp(
   // attempt, so each group gets two.
   const attempts = new Map<string, number>()
   const lastProblem = new Map<string, string>()
+  const allowFlat = windows.success && Array.isArray(windows.data) && windows.data.length <= 1
+  const openDialog = `a "Delete tab group?" dialog is already open in ${app}; nothing more was deleted`
+  if (CONFIRM_RE.test(first.tree)) { report.skipped = openDialog; return report }
   // Each delete re-reads the tree: refs are short-lived and the bar reflows.
-  let lastPressed: string | undefined
+  let lastPressed: { title: string; window: string } | undefined
   // A confirmation takes a round of its own, hence the factor of two.
-  for (let round = 0; round < report.found.length * MAX_ATTEMPTS * 2 + 1; round++) {
+  rounds: for (let round = 0; round < report.found.length * MAX_ATTEMPTS * 2 + 1; round++) {
     const before = await readTree(run, pid, "all")
     if (before.tree === undefined) break
     // The run was asked to delete the group it just pressed, so it answers
     // Chrome's confirmation. One it cannot press is cancelled, so no dialog
     // is left over the person's window.
-    const confirm = findDeleteConfirmation(before.tree)
-    if ((confirm.deleteRef || confirm.cancelRef) && !lastPressed) {
-      // Not this run's dialog: leave it to the person, as with an open menu.
-      report.skipped = `a "Delete tab group?" dialog is already open in ${app}; nothing more was deleted`
-      break
-    }
-    if (confirm.deleteRef || confirm.cancelRef) {
+    const pending = lastPressed
+    lastPressed = undefined
+    if (CONFIRM_RE.test(before.tree)) {
+      const tree = before.tree
+      const confirm = findDeleteConfirmation(tree)
+      const owns = (ref: string) => pending && pruneWindow(tree, ref, allowFlat, !!pending.window) === pending.window
+      // Only the first tree after a successful press can show our dialog.
+      // If the closed chip is already gone, the delete needed no confirmation.
+      if (!pending || (!confirm.deleteRef && !confirm.cancelRef) ||
+          (confirm.deleteRef && !owns(confirm.deleteRef)) || (confirm.cancelRef && !owns(confirm.cancelRef)) ||
+          !parseSavedGroupChips(tree).some(c => c.title === pending.title && c.state === "closed" && owns(c.ref))) {
+        report.skipped = openDialog
+        break
+      }
       const confirmed = confirm.deleteRef ? await run({ type: "macos_action", ref: confirm.deleteRef, action: "press" }) : undefined
       if (!confirmed?.success) {
-        if (lastPressed) lastProblem.set(lastPressed, confirmed?.error ?? "the browser asked to confirm the delete and the confirmation could not be pressed")
+        lastProblem.set(pending.title, confirmed?.error ?? "the browser asked to confirm the delete and the confirmation could not be pressed")
         if (confirm.cancelRef) await run({ type: "macos_action", ref: confirm.cancelRef, action: "press" })
       }
-      lastPressed = undefined
       await sleep(DELETE_SETTLE_MS)
       continue
     }
@@ -363,6 +397,11 @@ async function pruneApp(
     const next = selectPrunable(parseSavedGroupChips(before.tree), brands, openTitles, opts.labels)
       .find((c) => (attempts.get(c.title) ?? 0) < MAX_ATTEMPTS)
     if (!next) break
+    const window = pruneWindow(before.tree, next.ref, allowFlat, host.platform === "darwin")
+    if (window === undefined) {
+      report.skipped = `could not identify the window for ${next.title} in ${app}`
+      break
+    }
     // The person can switch to the browser while a run is under way.
     if (!opts.allowFrontmost && round > 0 && await isFrontmost()) {
       report.skipped = `${frontmostSkip}; nothing more was deleted`
@@ -380,7 +419,14 @@ async function pruneApp(
     let menu: ReturnType<typeof findSavedGroupMenu> = {}
     for (let poll = 0; poll < MENU_POLLS && !menu.menuRef; poll++) {
       await sleep(MENU_SETTLE_MS)
-      menu = findSavedGroupMenu((await readTree(run, pid, "all")).tree ?? "")
+      const tree = (await readTree(run, pid, "all")).tree ?? ""
+      if (CONFIRM_RE.test(tree)) { report.skipped = openDialog; break rounds }
+      menu = findSavedGroupMenu(tree)
+      const actionRef = menu.deleteRef ?? menu.menuRef
+      if (actionRef && pruneWindow(tree, actionRef, allowFlat, !!window) !== window) {
+        report.skipped = `could not match the saved group menu to the window for ${next.title} in ${app}`
+        break rounds
+      }
     }
     if (!menu.deleteRef) {
       // Only macOS can close a menu by reference; elsewhere the next round
@@ -390,9 +436,10 @@ async function pruneApp(
       continue
     }
     const pressed = await run({ type: "macos_action", ref: menu.deleteRef, action: "press" })
-    if (pressed.success) lastProblem.delete(next.title)
-    else lastProblem.set(next.title, pressed.error ?? "could not press 'Delete group'")
-    lastPressed = next.title
+    if (pressed.success) {
+      lastProblem.delete(next.title)
+      lastPressed = { title: next.title, window }
+    } else lastProblem.set(next.title, pressed.error ?? "could not press 'Delete group'")
     await sleep(DELETE_SETTLE_MS)
   }
 

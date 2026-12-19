@@ -81,7 +81,7 @@ const IOS_VERBS: { v: string; s: string }[] = [
   { v: "login", s: "Apple-services sign-in" }, { v: "logout", s: "drop token" }, { v: "install", s: "push runner (destructive)" },
   { v: "devices", s: "list devices" }, { v: "name", s: "rename device" }, { v: "discover", s: "discover devices" },
   { v: "enable", s: "connect device" }, { v: "disable", s: "disconnect device" }, { v: "status", s: "connection status" },
-  { v: "fgdebug", s: "foreground debug" }, { v: "tree", s: "element tree" }, { v: "find", s: "find elements" },
+  { v: "fgdebug", s: "foreground debug" }, { v: "read", s: "on-screen elements" }, { v: "tree", s: "element tree as JSON" }, { v: "find", s: "find elements" },
   { v: "inspect", s: "element details" }, { v: "click", s: "tap" }, { v: "type", s: "type" }, { v: "keys", s: "type into focused" },
   { v: "scroll", s: "scroll" }, { v: "drag", s: "drag" }, { v: "press", s: "hardware button" }, { v: "screenshot", s: "screenshot" },
   { v: "apps", s: "installed apps" }, { v: "app", s: "launch/activate/terminate" }, { v: "eval", s: "on-device JS brain (exec)" },

@@ -4,7 +4,7 @@ import { detectSurfaces, SURFACE_UPGRADE_HINT } from "./lib/surfaces"
 import { runSkillsCommand, maybeEmitSkillsHint } from "./commands/skills"
 import { runManifestCommand } from "./manifest"
 import { parseTabFlag, resolveContextId, resolveGroupScope, parseGroupColorFlag } from "./parse"
-import { formatState, formatTabs, formatCookies, formatFind, formatResult, printResult } from "./format"
+import { explainInvalidRef, formatState, formatTabs, formatCookies, formatFind, formatResult, printResult } from "./format"
 import { sendCommand, sendCommandWs, setGlobalGroup, setGlobalFrame, deferDaemonStartup, type DaemonResult, type DaemonResponse, type Action } from "./transport"
 import { UPLOAD_CHUNK_B64_BYTES } from "../shared/platform"
 import { readDefaultContext, setDefaultContext, userConfigPath } from "../shared/user-config"
@@ -223,7 +223,7 @@ async function main() {
   // create a tab whose URL was literally "--text-only"). macos/ios pass
   // through untouched — see cli/normalize.ts. positionalCount marks where the
   // positional span ends so text-sweeping parsers (type) never ingest flags.
-  const normalized = normalizeArgsSplit(filtered)
+  const normalized = ALL_KNOWN_CMDS.has(cmd) ? normalizeArgsSplit(filtered) : { argv: filtered, positionalCount: 0 }
   filtered = normalized.argv
 
   // Per-command --help / -h short-circuit. `interceptor open --help` prints
@@ -267,7 +267,12 @@ async function main() {
   if (selectorError) { console.error(selectorError); process.exit(1) }
 
   if (!ALL_KNOWN_CMDS.has(cmd)) {
-    console.error(`error: unknown command '${cmd}'. Run 'interceptor help' for usage.${flagBundleHint(cmd)}`)
+    const suggestion = new Map([
+      ["snapshot", "read"], ["nav", "open <url>"], ["goto", "open <url>"], ["browse", "open <url>"],
+      ["press", "keys"], ["fill", "type"], ["eval_js", "eval"], ["evaluate", "eval"],
+    ]).get(cmd)
+    const hint = suggestion ? ` Use 'interceptor ${suggestion}'.` : ""
+    console.error(`error: unknown command '${cmd}'.${hint} Run 'interceptor help' for usage.${flagBundleHint(cmd)}`)
     process.exit(1)
   }
 
@@ -307,11 +312,11 @@ async function main() {
   // `websearch` validation happens before daemon auto-spawn so a malformed
   // invocation has no browser or process side effects. The retained `search`
   // alias uses the identical parser and lifecycle.
-  if ((cmd === "websearch" || cmd === "search") && !webSearchQuery(filtered)) {
+  if ((cmd === "websearch" || cmd === "search") && !webSearchQuery(filtered, normalized.positionalCount)) {
     console.error(`error: interceptor ${cmd} requires a non-empty query. Usage: interceptor ${cmd} "<query>"`)
     process.exit(1)
   }
-  if ((cmd === "websearch" || cmd === "search") && webSearchTimeout(filtered) === null) {
+  if ((cmd === "websearch" || cmd === "search") && webSearchTimeout(filtered, normalized.positionalCount) === null) {
     console.error("error: --timeout must be a non-negative integer")
     process.exit(1)
   }
@@ -397,7 +402,7 @@ async function main() {
   }
 
   if (IOS_CMDS.has(cmd)) {
-    await runIosCommand(filtered, { jsonMode, contextId: globalContextId })
+    await runIosCommand(filtered, { jsonMode, contextId: globalArgs.includes("--context") ? globalContextId : undefined, defaultContextId: globalContextId })
     return
   }
 
@@ -414,7 +419,7 @@ async function main() {
   }
 
   if (INIT_CMDS.has(cmd)) {
-    await runInitCommand(filtered)
+    await runInitCommand(filtered, jsonMode)
     return
   }
 
@@ -586,7 +591,7 @@ async function main() {
     if (warning) console.error(warning)
   }
   else if (SS_CMDS.has(cmd))     action = parseScreenshotCommand(filtered, normalized.positionalCount)
-  else if (DATA_CMDS.has(cmd))   action = parseDataCommand(filtered)
+  else if (DATA_CMDS.has(cmd))   action = parseDataCommand(filtered, normalized.positionalCount)
   else if (META_CMDS.has(cmd))   action = await parseMetaCommand(filtered, jsonMode, globalContextId)
   else if (EVAL_CMDS.has(cmd))   action = parseEvalCommand(filtered, normalized.positionalCount)
   else if (SAVE_CMDS.has(cmd))   action = parseSaveCommand(filtered)
@@ -643,6 +648,7 @@ async function main() {
       if (action.dropzone) assemble.dropzone = true
       if (action.picker) assemble.picker = true
       const finalResult = unwrapResult(await send(assemble))
+      explainInvalidRef(finalResult, assemble.ref)
       printResult(finalResult, jsonMode)
     } catch (err) {
       console.error(`error: ${(err as Error).message}`)
@@ -879,6 +885,11 @@ async function main() {
     // browser keeps the old service worker until reloaded). Label it.
     if (!result.success && typeof result.error === "string" && result.error.startsWith("unknown action type:")) {
       process.stderr.write(`${await staleExtensionHint(VERSION, globalContextId)}\n`)
+    }
+    const domCapture = (cmd === "screenshot" || cmd === "ocr") && !action.pixel &&
+      action.selector === undefined && !globalContextId?.startsWith("cdp:")
+    if (!result.success && (domCapture || ACTION_CMDS.has(cmd) || ["attr", "style", "text", "html"].includes(cmd))) {
+      explainInvalidRef(result, action.ref)
     }
     printResult(result, jsonMode)
     // Issue #237: a failed action (`back` with no history, a rejected

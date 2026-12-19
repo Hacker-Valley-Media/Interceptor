@@ -18,10 +18,13 @@ type SendFn = (action: Action, tabId?: number, contextId?: string) => Promise<Da
 
 /** Browser-extension context ids the daemon currently holds (daemon-local). */
 export async function listExtensionContextIds(send: SendFn): Promise<string[]> {
+  let deadline: ReturnType<typeof setTimeout> | undefined
   try {
     const resp = await Promise.race([
       send({ type: "contexts", verbose: true }, undefined, undefined),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("contexts probe timed out after 2s")), 2000)),
+      new Promise<never>((_, reject) => {
+        deadline = setTimeout(() => reject(new Error("contexts probe timed out after 2s")), 2000)
+      }),
     ])
     const data = resp.result?.data
     if (!Array.isArray(data)) return []
@@ -31,6 +34,8 @@ export async function listExtensionContextIds(send: SendFn): Promise<string[]> {
       .map(e => e.contextId)
   } catch {
     return []
+  } finally {
+    clearTimeout(deadline)
   }
 }
 

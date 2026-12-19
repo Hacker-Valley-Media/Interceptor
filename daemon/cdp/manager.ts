@@ -475,8 +475,8 @@ export class CdpManager {
   }
 
   private appDetach(action: { [k: string]: unknown }): ActionResult {
-    const contextId = typeof action.contextId === "string" ? action.contextId
-      : typeof action.app === "string" ? appContextId(action.app) : undefined
+    const contextId = typeof action.app === "string" && action.app ? appContextId(action.app)
+      : typeof action.contextId === "string" ? action.contextId : undefined
     if (!contextId) return { success: false, error: "macos cdp app detach requires a context id or app name" }
     if (!contextId.startsWith("app:")) return { success: false, error: "app detach requires an app: context" }
     if (!this.detachedApps.has(contextId) && this.detachedApps.size + this.appBindings.size >= 128 && !this.appBindings.has(contextId)) return { success: false, error: "app context tracking exceeds 128 entries" }
@@ -604,8 +604,8 @@ export class CdpManager {
     }
     const app = typeof action.app === "string" ? action.app : undefined
     if (!app) return { success: false, error: "launch requires an app name" }
-    const port = typeof action.port === "number" ? action.port : 9222
-    if (!Number.isSafeInteger(port) || port < 1 || port > 65535) return { success: false, error: "debug port must be an integer 1..65535" }
+    const port = action.port === undefined ? 9222 : action.port
+    if (typeof port !== "number" || !Number.isSafeInteger(port) || port < 1 || port > 65535) return { success: false, error: "debug port must be an integer 1..65535" }
     const inspectPort = action.inspectPort
     if (inspectPort !== undefined && (typeof inspectPort !== "number" || !Number.isSafeInteger(inspectPort) || inspectPort < 1 || inspectPort > 65535 || inspectPort === port)) {
       return { success: false, error: "inspector port requires a distinct integer 1..65535" }

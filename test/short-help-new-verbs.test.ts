@@ -14,6 +14,15 @@ test("the short help card names verify, run -, the condition waits and read --vi
   }
 })
 
+test("the first help lines show how to start in a fresh browser group", () => {
+  for (const surfaces of [{ macos: true, ios: true }, { macos: false, ios: false }]) {
+    const lines = shortHelp(surfaces).split("\n")
+    expect(lines[1]).toContain("interceptor open <url>")
+    expect(lines[1]).toContain("--text-only")
+    expect(lines.slice(0, 10).join("\n")).toMatch(/act .*shows changes/)
+  }
+})
+
 test("verify --app is listed on macOS only", async () => {
   if (process.platform === "darwin") expect(shortHelp({ macos: true, ios: true })).toContain("verify --app")
   const real = process.platform

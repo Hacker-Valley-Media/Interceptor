@@ -802,8 +802,11 @@ async function deliverWithSecret(id: string, action: Record<string, unknown>, re
   let target: secrets.SecretTarget
   let nativeBinding: Awaited<ReturnType<typeof bindNativeSecretTarget>> | undefined
   let macDialogBinding: Awaited<ReturnType<typeof bindMacAuthDialogTarget>> | undefined
+  let iosBeforeRead: (() => Promise<void>) | undefined
   try {
-    if(actionType==='macos_authdialog'&&process.platform==='darwin') {
+    if (actionType === "ios_type" && typeof action.ref === "string" && typeof action.bundleId === "string") {
+      iosBeforeRead = await iosManager.bindTypeBundle(request.contextId, action)
+    } else if(actionType==='macos_authdialog'&&process.platform==='darwin') {
       macDialogBinding=await bindMacAuthDialogTarget(action,async probe=>bridgeCall(probe,10_000))
       action={...action,bindingToken:macDialogBinding.bindingToken,secretBindingName:name}
     } else if(['macos_authdialog','desktop_authdialog'].includes(actionType)&&process.platform!=='darwin') {
@@ -822,7 +825,7 @@ async function deliverWithSecret(id: string, action: Record<string, unknown>, re
 
   let value: string
   try {
-    const res = await secrets.resolveSecret(await activeVault(), name, target, { gate: gateViaBridge, session, beforeRead:macDialogBinding?.beforeRead??nativeBinding?.beforeRead })
+    const res = await secrets.resolveSecret(await activeVault(), name, target, { gate: gateViaBridge, session, beforeRead:macDialogBinding?.beforeRead??nativeBinding?.beforeRead??iosBeforeRead })
     value = res.value
     emitEvent("secret_release", { requestId: id, name, target: secrets.describeTarget(target), action: actionType, outcome: "released", gated: res.gated })
   } catch (err) {
@@ -873,13 +876,13 @@ async function deliverResolvedValue(id: string, action: Record<string, unknown>,
     case "ios_type":
     case "ios_keys":
       delivered.text = value
-      iosManager.executeVerb(request.contextId ?? "", delivered as { type: string; [k: string]: unknown })
+      iosManager.executeVerb(request.contextId ?? "", delivered as { type: string; [k: string]: unknown }, socket)
         .then(reply)
         .catch((err) => reply({ success: false, error: `ios verb failed: ${(err as Error).message}` }))
       return
     case "ios_unlock":
       delivered.passcode = value
-      iosManager.executeVerb(request.contextId ?? "", delivered as { type: string; [k: string]: unknown })
+      iosManager.executeVerb(request.contextId ?? "", delivered as { type: string; [k: string]: unknown }, socket)
         .then(reply)
         .catch((err) => reply({ success: false, error: `ios verb failed: ${(err as Error).message}` }))
       return
@@ -2242,7 +2245,7 @@ const socketHandlers: Bun.SocketHandler<undefined> = {
 
           // iOS device surface: lifecycle actions → manager; verbs for ios: contexts → manager.
           if (action?.type && IOS_ACTION_TYPES.has(action.type)) {
-            iosManager.handle(action as { type: string; [k: string]: unknown })
+            iosManager.handle(action as { type: string; [k: string]: unknown }, socket)
               .then((result) => socketWriteFramed(socket, JSON.stringify({ id, result })))
               .catch((err) => socketWriteFramed(socket, JSON.stringify({ id, result: { success: false, error: `ios dispatch failed: ${(err as Error).message}` } })))
             continue
@@ -2251,7 +2254,7 @@ const socketHandlers: Bun.SocketHandler<undefined> = {
           // below so a web action never reaches ensureRunner just for carrying a
           // device context. The web lane needs no runner / Developer Mode.
           if (action?.type && IOS_WEB_ACTION_TYPES.has(action.type)) {
-            iosWebManager.handle(action as { type: string; [k: string]: unknown }, request.contextId)
+            iosWebManager.handle(action as { type: string; [k: string]: unknown }, request.contextId, socket)
               .then((result) => socketWriteFramed(socket, JSON.stringify({ id, result })))
               .catch((err) => socketWriteFramed(socket, JSON.stringify({ id, result: { success: false, error: `ios web dispatch failed: ${(err as Error).message}` } })))
             continue
@@ -2267,13 +2270,13 @@ const socketHandlers: Bun.SocketHandler<undefined> = {
           // iOS Instruments/DTX + telemetry + developer-service lanes:
           // tested before the broad `ios:` fallback so they never reach ensureRunner.
           if (action?.type && IOS_DEV_ACTION_TYPES.has(action.type)) {
-            iosDevManager.handle(action as { type: string; [k: string]: unknown }, request.contextId)
+            iosDevManager.handle(action as { type: string; [k: string]: unknown }, request.contextId, socket)
               .then((result) => socketWriteFramed(socket, JSON.stringify({ id, result })))
               .catch((err) => socketWriteFramed(socket, JSON.stringify({ id, result: { success: false, error: `ios dev dispatch failed: ${(err as Error).message}` } })))
             continue
           }
           if ((action?.type && IOS_VERB_TYPES.has(action.type)) || (request.contextId && request.contextId.startsWith(IOS_CONTEXT_PREFIX))) {
-            iosManager.executeVerb(request.contextId ?? "", (action as { type: string; [k: string]: unknown }) ?? { type: "unknown" })
+            iosManager.executeVerb(request.contextId ?? "", (action as { type: string; [k: string]: unknown }) ?? { type: "unknown" }, socket)
               .then((result) => socketWriteFramed(socket, JSON.stringify({ id, result })))
               .catch((err) => socketWriteFramed(socket, JSON.stringify({ id, result: { success: false, error: `ios verb failed: ${(err as Error).message}` } })))
             continue
@@ -2549,7 +2552,7 @@ function startWsServer(): ReturnType<typeof Bun.serve> {
         // per-session token, binds the socket to a RunnerChannel, and the daemon
         // tags it so subsequent frames route to handleRunnerMessage (above).
         if (request.type === IOS_REGISTER_TYPE) {
-          registerIosRunner(ws, request as RunnerRegistration)
+          if (!registerIosRunner(ws, request as RunnerRegistration)) ws.close(1008, "runner registration refused")
           return
         }
 
@@ -2622,14 +2625,14 @@ function startWsServer(): ReturnType<typeof Bun.serve> {
 
         // iOS device surface over the WebSocket transport (screenshot etc.).
         if (IOS_ACTION_TYPES.has(actionType)) {
-          iosManager.handle(request.action as { type: string; [k: string]: unknown })
+          iosManager.handle(request.action as { type: string; [k: string]: unknown }, ws)
             .then((result) => ws.send(JSON.stringify({ id, result })))
             .catch((err) => { try { ws.send(JSON.stringify({ id, result: { success: false, error: `ios dispatch failed: ${(err as Error).message}` } })) } catch {} })
           return
         }
         // iOS WEB lane: tested before the broad `ios:` fallback below.
         if (IOS_WEB_ACTION_TYPES.has(actionType)) {
-          iosWebManager.handle(request.action as { type: string; [k: string]: unknown }, request.contextId)
+          iosWebManager.handle(request.action as { type: string; [k: string]: unknown }, request.contextId, ws)
             .then((result) => ws.send(JSON.stringify({ id, result })))
             .catch((err) => { try { ws.send(JSON.stringify({ id, result: { success: false, error: `ios web dispatch failed: ${(err as Error).message}` } })) } catch {} })
           return
@@ -2643,13 +2646,13 @@ function startWsServer(): ReturnType<typeof Bun.serve> {
         }
         // iOS Instruments/DTX + telemetry + developer-service lanes: before the broad `ios:` fallback.
         if (IOS_DEV_ACTION_TYPES.has(actionType)) {
-          iosDevManager.handle(request.action as { type: string; [k: string]: unknown }, request.contextId)
+          iosDevManager.handle(request.action as { type: string; [k: string]: unknown }, request.contextId, ws)
             .then((result) => ws.send(JSON.stringify({ id, result })))
             .catch((err) => { try { ws.send(JSON.stringify({ id, result: { success: false, error: `ios dev dispatch failed: ${(err as Error).message}` } })) } catch {} })
           return
         }
         if ((IOS_VERB_TYPES.has(actionType)) || (request.contextId && request.contextId.startsWith(IOS_CONTEXT_PREFIX))) {
-          iosManager.executeVerb(request.contextId ?? "", (request.action as { type: string; [k: string]: unknown }) ?? { type: "unknown" })
+          iosManager.executeVerb(request.contextId ?? "", (request.action as { type: string; [k: string]: unknown }) ?? { type: "unknown" }, ws)
             .then((result) => ws.send(JSON.stringify({ id, result })))
             .catch((err) => { try { ws.send(JSON.stringify({ id, result: { success: false, error: `ios verb failed: ${(err as Error).message}` } })) } catch {} })
           return

@@ -22,12 +22,13 @@ import {
   IOS_RUNNER_OPS,
 } from "../../shared/ios-device"
 import { WdaClient } from "./wda-client"
+import { callerExpired, EXPIRED, withIosCaller, type IosCaller } from "./deadline"
 import { RunnerChannel, type IosDeviceChannel, type RunnerSocket, type RunnerResult, type GestureFinger } from "./channel"
 import {
   IosRefRegistry, formatWdaTree, findInTree, frameCenter, type WdaSourceNode,
 } from "./tree"
 import {
-  detectToolchain, listDeviceApps, listPhysicalDevices, listSimulators,
+  detectToolchain, deviceLockState, listDeviceApps, listPhysicalDevices, listSimulators,
   resizePngToBudget, runAsync, spawnLongLived, killChild,
   prepareXctestrunWithEnv, stageRunner, stageSimulatorRunner, findXctestrun, findRunnerApp, inspectRunnerIdentity,
   installRunnerApp, isRunnerInstalled,
@@ -46,7 +47,7 @@ import { resolveRunnerDialBack, runnerDialHint, remoteDialBack, probeDialBack, s
 import net from "node:net"
 import { renameSync, writeFileSync } from "node:fs"
 import { isAbsolute } from "node:path"
-import { validateIosAutomation } from "../../shared/ios-automation"
+import { iosClickRef, validateIosAutomation } from "../../shared/ios-automation"
 
 export type IosResult = { success: boolean; error?: string; data?: unknown }
 
@@ -241,6 +242,7 @@ export class IosManager {
   /** The Mac's Tailscale URL and its reachability probe. Tests stub both. */
   private remoteDialBackFor = (): DialBack | undefined => remoteDialBack(this.deps.wsPort)
   private probeRemote = probeDialBack
+  private lockState = deviceLockState
   /** UDID slugs whose device-started runner `ios disable` could not reach; its next registration is told to quit. */
   private quitRequested = new Set<string>()
 
@@ -524,7 +526,12 @@ export class IosManager {
 
   // ── lifecycle dispatch ───────────────────────────────────────────────────────
 
-  async handle(action: { type: string; [k: string]: unknown }): Promise<IosResult> {
+  async handle({ deadlineMs, monotonicDeadlineMs, ...action }: { type: string; [k: string]: unknown }, caller?: IosCaller): Promise<IosResult> {
+    return withIosCaller(deadlineMs, caller, () => this.handleAction(action), monotonicDeadlineMs)
+  }
+
+  private async handleAction(action: { type: string; [k: string]: unknown }): Promise<IosResult> {
+    if (callerExpired()) return { success: false, error: EXPIRED }
     switch (action.type) {
       case "ios_discover": return this.discover()
       case "ios_devices": return this.devices()
@@ -546,21 +553,38 @@ export class IosManager {
 
   // ── verb dispatch ──────────────────────────────────────────────────────────
 
-  async executeVerb(contextId: string, action: { type: string; [k: string]: unknown }): Promise<IosResult> {
+  async executeVerb(contextId: string, { deadlineMs, monotonicDeadlineMs, ...action }: { type: string; [k: string]: unknown }, caller?: IosCaller): Promise<IosResult> {
+    return withIosCaller(deadlineMs, caller, () => this.dispatchVerb(contextId, action), monotonicDeadlineMs)
+  }
+
+  private async dispatchVerb(contextId: string, action: { type: string; [k: string]: unknown }): Promise<IosResult> {
+    if (callerExpired()) return { success: false, error: EXPIRED }
+    if (action.type === "ios_click" && (action.x !== undefined || action.y !== undefined) &&
+        (!Number.isFinite(action.x) || !Number.isFinite(action.y))) {
+      return { success: false, error: "ios click needs both --x N and --y N for a point" }
+    }
+    if (action.type === "ios_click" && action.ref !== undefined) {
+      try { action.ref = iosClickRef(action.ref) }
+      catch (error) { return { success: false, error: `ios click: ${(error as Error).message}` } }
+    }
     // Resolve alias/udid/ios: → canonical ios:<udid> (or the single ready device).
     const canonical = await this.canonicalContextId(contextId)
+    if (callerExpired()) return { success: false, error: EXPIRED }
     if (!canonical) return { success: false, error: await this.noDeviceHint() }
     let ctx = this.contexts.get(canonical)
+    if (action.type === "ios_apps") {
+      const descriptor = ctx?.descriptor ?? await this.resolveKnownDevice(udidFromContextId(canonical)!)
+      if (!descriptor) return { success: false, error: "device not found for ios apps" }
+      if (callerExpired()) return { success: false, error: EXPIRED }
+      return this.verbApps(descriptor, action.all === true)
+    }
     if (ctx?.grace) {
       // The runner's socket just closed. Give its re-dial the grace window
       // instead of sending on a dead socket (60 s op timeout) or launching a
       // second XCTest session on top of a live one.
-      if (action.type === "ios_unlock") { await ctx.grace.settled; ctx = this.contexts.get(canonical) }
-      else {
-        const ensured = await this.ensureRunner(udidFromContextId(canonical)!)
-        if (!ensured.ok) return { success: false, error: ensured.error }
-        ctx = this.contexts.get(canonical)
-      }
+      await ctx.grace.settled
+      if (callerExpired()) return { success: false, error: EXPIRED }
+      ctx = this.contexts.get(canonical)
     }
     if (!ctx && action.type === "ios_unlock") {
       return { success: false, error: "ios unlock requires a connected resident runner. It cannot launch a runner on a locked phone. Unlock the phone once, run 'interceptor ios tree' to connect, then retry unlock or --probe while the runner remains resident." }
@@ -569,6 +593,7 @@ export class IosManager {
       // Seamless: auto-connect the agent on demand (no manual enable).
       const udid = udidFromContextId(canonical)!
       const ensured = await this.ensureRunner(udid)
+      if (callerExpired()) return { success: false, error: EXPIRED }
       if (!ensured.ok) return { success: false, error: ensured.error }
       ctx = this.contexts.get(canonical)
     }
@@ -590,7 +615,6 @@ export class IosManager {
         case "ios_stream": return await this.verbStream(ctx, action)
         case "ios_frame": return this.verbFrame(ctx, action)
         case "ios_gesture": return await this.verbGesture(ctx, action)
-        case "ios_apps": return this.verbApps(ctx)
         case "ios_app": return await this.verbApp(ctx, action)
         case "ios_fgdebug":
           return ctx.channel instanceof RunnerChannel
@@ -675,6 +699,7 @@ export class IosManager {
     if (!descriptor) return { success: false, error: `device not found — plug the iPhone in, unlock it, and tap "Trust This Computer", then re-run 'interceptor ios install'` }
     if (descriptor.wayIn === "unsupported") return { success: false, error: `'${descriptor.name}' is not ready: ${missingSetup(descriptor)}` }
 
+    if (callerExpired()) return { success: false, error: EXPIRED }
     const res = await installRunnerApp(udid, getInstalled(udid)?.bundleId, true)
     if (!res.ok) return { success: false, error: res.error }
     markInstalled(udid, undefined, res.bundleId)
@@ -767,6 +792,7 @@ export class IosManager {
     }
 
     if (built.kind !== "simulator") {
+      if (callerExpired()) return { success: false, error: EXPIRED }
       const installed = await installRunnerApp(udid, built.bundleId, true)
       if (!installed.ok) return { success: false, error: installed.error ?? "could not install the Xcode-built InterceptorRunner" }
       setAppleAccount({ teamId: built.teamId, kind: built.kind, profilePath: built.profilePath, expiresAt: built.expiresAt })
@@ -861,6 +887,7 @@ export class IosManager {
         // and the testmanagerd DTX handshake. No root helper is on the product path.
         this.deps.emit("ios_tunnel_userspace", { udid })
       }
+      if (callerExpired()) return { ok: false, error: EXPIRED }
       await testmanagerd.launchRunner(udid, { bundleId: this.runnerBundleId(udid), env })
       const channel = await this.awaitRunner(udid, token, this.registerTimeoutMs, Boolean(env.INTERCEPTOR_DEVICE_SECRET))
       return { ok: true, channel, tunnel: "native", dialBack, token }
@@ -906,7 +933,8 @@ export class IosManager {
     const inflight = this.ensuring.get(contextId)
     if (inflight) {
       // Reuse a live session. If an older launch failed, try the fresh setup build.
-      return setupXctestrun ? inflight.then(r => r.ok ? r : this.ensureRunner(udid, setupXctestrun)) : inflight
+      return inflight.then(r => !r.ok && (setupXctestrun || r.error === EXPIRED) && !callerExpired()
+        ? this.ensureRunner(udid, setupXctestrun) : r)
     }
     const p = this.ensureRunnerInner(udid, contextId, setupXctestrun).finally(() => this.ensuring.delete(contextId))
     this.ensuring.set(contextId, p)
@@ -914,28 +942,32 @@ export class IosManager {
   }
 
   private async ensureRunnerInner(udid: string, contextId: string, setupXctestrun?: string): Promise<{ ok: boolean; error?: string; contextId?: string }> {
+    if (callerExpired()) return { ok: false, error: EXPIRED }
     const existing = this.contexts.get(contextId)
     if (existing?.grace) {
       // Let the runner's own re-dial win before launching a second session.
       if (await existing.grace.settled) return { ok: true, contextId }
     } else if (existing) {
       try { await existing.channel.status(); return { ok: true, contextId } }
-      catch { await this.teardownContext(existing); this.contexts.delete(contextId) }
+      catch {
+        if (callerExpired()) return { ok: false, error: EXPIRED }
+        await this.teardownContext(existing)
+        this.contexts.delete(contextId)
+      }
     }
-    // Tolerate transient devicectl gaps for a device we've already installed onto:
-    // synthesize a descriptor and let the launch surface a real error if it's gone.
-    let descriptor = await this.resolveDescriptor(udid)
-    if (!descriptor && knownInstalledUdids().includes(udid.toUpperCase())) {
-      // Physical-device UDIDs are canonically upper-case; carry that form so a
-      // synthesized descriptor still matches devicectl (`ios apps`, install).
-      const canonical = udid.toUpperCase()
-      descriptor = describeIosDevice({ udid: canonical, name: aliasForUdid(canonical) ?? canonical, kind: "device", paired: true, developerMode: true })
-    }
+    const descriptor = await this.resolveKnownDevice(udid)
     if (!descriptor) return { ok: false, error: this.withDeviceStartHint(udid, "device not found — plug it in and unlock it (interceptor ios devices)") }
     if (descriptor.wayIn === "unsupported") return { ok: false, error: `'${descriptor.name}' is not ready: ${missingSetup(descriptor)}` }
 
     const procs: Bun.Subprocess[] = []
+    if (callerExpired()) return { ok: false, error: EXPIRED }
+    if (descriptor.kind === "device" && await this.lockState(descriptor.udid) === true) {
+      return { ok: false, error: "the phone is locked. Unlock it and try again. Nothing was sent." }
+    }
+    if (this.contexts.has(contextId)) return { ok: true, contextId }
+    if (callerExpired()) return { ok: false, error: EXPIRED }
     const brought = await this.launchRunner(descriptor, procs, setupXctestrun)
+    if (!brought.ok && brought.error === EXPIRED) return brought
     if (!brought.ok) { for (const p of procs) killChild(p); return { ok: false, error: descriptor.kind === "simulator" ? brought.error : this.withDeviceStartHint(udid, brought.error) } }
     const ctx: IosDeviceContext = {
       descriptor, channel: brought.channel, registry: new IosRefRegistry(),
@@ -1018,7 +1050,9 @@ export class IosManager {
     const unreachable = await this.dialBackUnreachable(dialBack)
     if (unreachable) return { ok: false, error: unreachable }
 
+    if (callerExpired()) return { ok: false, error: EXPIRED }
     if (descriptor.kind === "simulator") await runAsync("/usr/bin/xcrun", ["simctl", "boot", udid])
+    if (callerExpired()) return { ok: false, error: EXPIRED }
     const destination = descriptor.kind === "simulator" ? `platform=iOS Simulator,id=${udid}` : `id=${udid}`
     const proc = spawnLongLived("/usr/bin/xcrun", ["xcodebuild", "test-without-building", "-xctestrun", prepared, "-destination", destination], undefined, { stderr: "pipe", stdout: "pipe" })
     procs.push(proc)
@@ -1106,6 +1140,7 @@ export class IosManager {
       : typeof action.udid === "string" ? action.udid
         : typeof action.device === "string" ? action.device : undefined
     const contextId = await this.canonicalContextId(ref)
+    if (callerExpired()) return { success: false, error: EXPIRED }
     if (!contextId) return { success: false, error: "ios disable: specify a device (--on <name>) — see interceptor ios devices" }
     const ctx = this.contexts.get(contextId)
     if (!ctx) return { success: false, error: `ios context '${contextId}' not found` }
@@ -1113,9 +1148,15 @@ export class IosManager {
     // the quit goes unanswered) it hears the quit on its next registration.
     if (ctx.launchedBy === "device" && ctx.channel instanceof RunnerChannel) {
       const told = !ctx.grace && await Promise.race([
-        ctx.channel.rawOp(IOS_RUNNER_OPS.quit).then(() => true, () => false), Bun.sleep(2_000).then(() => false),
+        ctx.channel.rawOp(IOS_RUNNER_OPS.quit).then(() => true, (error) =>
+          error?.message === "expired before it ran; nothing was done" ? "expired" : false),
+        Bun.sleep(2_000).then(() => false),
       ])
-      if (!told) this.quitRequested.add(iosUdidSlug(ctx.descriptor.udid))
+      if (told === "expired") return { success: false, error: EXPIRED }
+      if (!told) {
+        if (callerExpired()) return { success: false, error: EXPIRED }
+        this.quitRequested.add(iosUdidSlug(ctx.descriptor.udid))
+      }
     }
     await this.teardownContext(ctx)
     this.contexts.delete(contextId)
@@ -1216,7 +1257,7 @@ export class IosManager {
     if (!query) return { success: false, error: "ios find requires a query (or --label)" }
     const root = await this.refreshTree(ctx)
     ctx.registry.clear()
-    formatWdaTree(root, ctx.registry, { filter: "full" })
+    formatWdaTree(root, ctx.registry, { filter: "full", maxChars: Infinity })
     const role = typeof action.role === "string" ? action.role : undefined
     return { success: true, data: findInTree(ctx.registry, query, role) }
   }
@@ -1246,15 +1287,39 @@ export class IosManager {
     return { success: true, data: via === "native-element" ? { via, ref: action.ref } : { via, tapped: pt } }
   }
 
+  private typeBundle(ctx: IosDeviceContext, action: Record<string, unknown>): string | undefined {
+    if (typeof action.ref !== "string") return undefined
+    const element = ctx.registry.resolve(action.ref)
+    if (!element) throw new Error("the ref is stale. Run ios tree again.")
+    const expected = element.target?.bundleId
+    if (expected && action.bundleId && action.bundleId !== expected) {
+      throw new Error("--bundle conflicts with the app that owns this ref. Run ios tree again.")
+    }
+    return action.x === undefined && action.y === undefined ? expected : undefined
+  }
+
+  // Ref assignments can change while the vault waits for approval.
+  async bindTypeBundle(contextId: string | undefined, action: Record<string, unknown>): Promise<() => Promise<void>> {
+    const id = await this.canonicalContextId(contextId)
+    const check = async () => {
+      const ctx = id && this.contexts.get(id)
+      if (!ctx) throw new Error("Cannot verify the iPhone ref. Run ios tree again.")
+      this.typeBundle(ctx, action)
+    }
+    await check()
+    return check
+  }
+
   private async verbType(ctx: IosDeviceContext, action: { [k: string]: unknown }): Promise<IosResult> {
     const text = typeof action.text === "string" ? action.text : undefined
     if (text === undefined) return { success: false, error: "ios type requires text" }
+    const expectedBundleId = this.typeBundle(ctx, action)
     if (action.ref !== undefined || (typeof action.x === "number" && typeof action.y === "number")) {
       const pt = this.resolvePoint(ctx, action)
       if ("error" in pt) return { success: false, error: `ios type ${pt.error}` }
       await this.tapTarget(ctx, action, pt)
     }
-    await ctx.channel.sendKeys(text, typeof action.bundleId === "string" ? action.bundleId : undefined)
+    await ctx.channel.sendKeys(text, typeof action.bundleId === "string" ? action.bundleId : undefined, expectedBundleId)
     return { success: true, data: { typed: text.length } }
   }
 
@@ -1366,7 +1431,7 @@ export class IosManager {
   private async verbScreenshot(ctx: IosDeviceContext, action: { [k: string]: unknown }): Promise<IosResult> {
     const b64 = await ctx.channel.screenshot()
     const maxLongEdge = Number(action.targetMaxLongEdge) > 0 ? Number(action.targetMaxLongEdge) : 1568
-    const { dataUrl, format } = resizePngToBudget(b64, maxLongEdge)
+    const { dataUrl, format } = resizePngToBudget(b64, maxLongEdge, action.format === "png" ? "png" : "jpeg")
     return { success: true, data: { dataUrl, format } }
   }
 
@@ -1439,13 +1504,23 @@ export class IosManager {
     return { success: true, data: (data && typeof data === "object") ? data as Record<string, unknown> : { fingers: (action.fingers as unknown[]).length } }
   }
 
-  private async verbApps(ctx: IosDeviceContext): Promise<IosResult> {
-    if (ctx.descriptor.kind === "device") {
-      const apps = await listDeviceApps(ctx.descriptor.udid)
-      if (apps) return { success: true, data: apps }
+  private async verbApps(descriptor: IosDeviceDescriptor, all: boolean): Promise<IosResult> {
+    if (descriptor.kind === "device") {
+      const apps = await listDeviceApps(descriptor.udid, all)
+      if (apps && (!all || Array.isArray(apps))) return { success: true, data: apps }
     } else {
-      const result = await runAsync("/usr/bin/xcrun", ["simctl", "listapps", ctx.descriptor.udid])
-      try { if (result.ok) return { success: true, data: JSON.parse(result.stdout) } } catch {}
+      const result = await runAsync("/usr/bin/xcrun", ["simctl", "listapps", descriptor.udid])
+      if (result.ok && !all) {
+        try { return { success: true, data: JSON.parse(result.stdout) } } catch {}
+      } else if (result.ok) {
+        const plist = await runAsync("/usr/bin/plutil", ["-convert", "json", "-o", "-", "--", "-"], { input: result.stdout })
+        try {
+          const apps = JSON.parse(plist.stdout) as Record<string, { CFBundleDisplayName?: string; CFBundleName?: string }>
+          return { success: true, data: Object.entries(apps).map(([bundleIdentifier, app]) => ({
+            ...app, name: app.CFBundleDisplayName ?? app.CFBundleName ?? bundleIdentifier, bundleIdentifier,
+          })) }
+        } catch {}
+      }
     }
     return { success: false, error: "could not list installed apps (xcrun devicectl/simctl unavailable for this device kind)" }
   }
@@ -1472,6 +1547,15 @@ export class IosManager {
     } catch {
       return { x: 200, y: 400 }
     }
+  }
+
+  // Discovery can briefly miss an installed phone. Let the direct operation
+  // check it using the case-sensitive UDID expected by devicectl.
+  private async resolveKnownDevice(udid: string): Promise<IosDeviceDescriptor | undefined> {
+    const descriptor = await this.resolveDescriptor(udid)
+    const canonical = udid.toUpperCase()
+    if (descriptor || !knownInstalledUdids().includes(canonical)) return descriptor
+    return describeIosDevice({ udid: canonical, name: aliasForUdid(canonical) ?? canonical, kind: "device", paired: true, developerMode: true })
   }
 
   private async resolveDescriptor(udid: string): Promise<IosDeviceDescriptor | undefined> {

@@ -4,6 +4,7 @@
 
 import { IPC_PORT, IS_WIN, SOCKET_PATH, WS_PORT, LOCK_PATH, MAX_UPLOAD_FRAME_BYTES } from "../shared/platform"
 import { readDefaultContext } from "../shared/user-config"
+import { iosHostTimeMs } from "../shared/ios-clock"
 import {readLockFile} from '../daemon/lifecycle'
 import {isSecretBearing} from '../daemon/redact'
 import { callDesktopProvider } from "../daemon/desktop-provider"
@@ -150,6 +151,11 @@ const ACTION_TIMEOUT_OVERRIDES_MS: Record<string, number> = {
 const SCREENSHOT_TIMEOUT_MS = 175_000
 
 export function pickTimeoutForAction(action: Action): number {
+  if (action.type === "tab_create") {
+    const wait = typeof action.timeout === "number" && Number.isFinite(action.timeout) ? action.timeout : 0
+    // Give the CLI time to print tab-list guidance before the 180 s daemon and extension deadlines.
+    return Math.min(175_000, Math.max(INTERCEPTOR_TIMEOUT_MS, 30_000, wait + 5_000))
+  }
   const overlayDeadline=desktopOverlayDeadline(action)
   if(overlayDeadline)return Math.max(INTERCEPTOR_TIMEOUT_MS,overlayDeadline+5_000)
   if(action.type==='desktop_vm'&&!desktopVmActionError(action))return Math.max(INTERCEPTOR_TIMEOUT_MS,DESKTOP_VM_DEADLINE_MS+5_000)
@@ -231,6 +237,7 @@ export function isGenericBrowserAction(actionType: string): boolean {
 // out, "Ensure Chrome/Brave is open" is provably the wrong hint (issue #161) —
 // the usual culprit is an oversized/slow response, not a dead extension.
 export function timeoutMessageConnected(actionType: string, ms: number): string {
+  if (actionType === "tab_create") return timeoutMessage(actionType, ms)
   const seconds = Math.round(ms / 1000)
   const base = `timeout: no response for '${actionType}' after ${seconds}s. ` +
     `A browser context is connected, so the extension is reachable — this is usually an oversized or slow response, not a dead extension.`
@@ -301,6 +308,9 @@ export function withRequestId(message: string, shortId: string): string {
 
 export function timeoutMessage(actionType: string, ms: number): string {
   const seconds = Math.round(ms / 1000)
+  if (actionType === "tab_create") {
+    return `timeout: no response for 'tab_create' after ${seconds}s. The tab may still open. Run 'interceptor tab list' before opening again.`
+  }
   if (actionType === "daemon_shutdown") {
     return `timeout: the daemon did not acknowledge shutdown within ${seconds}s.`
   }
@@ -320,7 +330,8 @@ export function timeoutMessage(actionType: string, ms: number): string {
     return `timeout: no response for '${actionType}' after ${seconds}s. The web-inspector session did not reply. A session ends when its page navigates, and on iOS 27 Safari some page targets never answer Runtime.evaluate; run 'interceptor ios web status', then re-attach from 'interceptor ios web targets'.`
   }
   if (actionType.startsWith("ios_")) {
-    return `timeout: no response for '${actionType}' after ${seconds}s. The InterceptorRunner may be busy with a slow XCUITest snapshot, or a runner built before 1.0.15 is waiting up to 60 s for a busy app to idle (run 'interceptor ios refresh'); confirm the device is unlocked and 'interceptor ios status' shows it connected.`
+    const input = /^ios_(app|automation|click|drag|eval|gesture|keys|press|scroll|type|unlock)$/.test(actionType)
+    return `timeout: no response for '${actionType}' after ${seconds}s. Check the InterceptorRunner connection with 'interceptor ios status' and confirm the phone is unlocked.${input ? " The outcome is unknown. Check the screen before retrying." : ""}`
   }
   if (actionType === "file_upload" || actionType === "file_upload_chunk") {
     return `timeout: no response for '${actionType}' after ${seconds}s. The daemon may have rejected an oversized upload frame (check 'interceptor status' and the daemon log for "oversized socket frame"), or the tab/content script isn't reachable — large files are chunked automatically, so this usually means the target tab changed. Retry after 'interceptor state'.`
@@ -380,6 +391,13 @@ export function withGroup(action: Action): Action {
   if (globalGroupSoft) scoped.groupSoft = true
   if (globalGroupColor && scoped.groupColor === undefined) scoped.groupColor = globalGroupColor
   return scoped
+}
+
+function withIosDeadline(action: Action, timeoutMs: number): Action {
+  if (!action.type.startsWith("ios_")) return action
+  const hostTime = iosHostTimeMs()
+  return { ...action, deadlineMs: Date.now() + timeoutMs,
+    monotonicDeadlineMs: hostTime === undefined ? undefined : hostTime + timeoutMs }
 }
 
 // The default context the person saved with
@@ -457,6 +475,7 @@ export async function sendCommand(rawAction: Action, tabId?: number, contextId?:
     }
 
     const timeoutMs = pickTimeoutForAction(action)
+    const outbound = withIosDeadline(action, timeoutMs)
     const timer = setTimeout(() => {
       if (!resolved) {
         resolved = true
@@ -479,7 +498,7 @@ export async function sendCommand(rawAction: Action, tabId?: number, contextId?:
     const socketHandlers: Bun.SocketHandler<undefined> = {
       open(socket: Bun.Socket<undefined>) {
         socketRef = socket
-        const payload = JSON.stringify({ id, action, ...(vaultToken !== undefined && { vaultToken }), ...(tabId !== undefined && { tabId }), ...(contextId !== undefined && { contextId }), ...defaultContextField(contextId) })
+        const payload = JSON.stringify({ id, action: outbound, ...(vaultToken !== undefined && { vaultToken }), ...(tabId !== undefined && { tabId }), ...(contextId !== undefined && { contextId }), ...defaultContextField(contextId) })
         const encoded = Buffer.from(payload, "utf-8")
         const header = Buffer.alloc(4)
         header.writeUInt32LE(encoded.byteLength, 0)
@@ -539,13 +558,22 @@ export function sendCommandWs(rawAction: Action, tabId?: number, contextId?: str
     trace(`[${shortId}] →ws ${action.type}\n`)
 
     const timeoutMs = pickTimeoutForAction(action)
+    const outbound = withIosDeadline(action, timeoutMs)
+    let expired = false
     const timer = setTimeout(() => {
+      if (action.type.startsWith("ios_")) {
+        expired = true
+        reject(new Error(withRequestId(timeoutMessage(action.type, timeoutMs), shortId)))
+        try { ws.close() } catch {}
+        return
+      }
       // Same context-awareness as the socket path: a live context at timeout
       // means the extension is reachable and payload size is the likely cause.
       if (isGenericBrowserAction(action.type)) {
         void probeContextCount().then((count) => {
           reject(new Error(withRequestId(count && count > 0
             ? timeoutMessageConnected(action.type, timeoutMs)
+            : action.type === "tab_create" ? timeoutMessage(action.type, timeoutMs)
             : `timeout: no response for '${action.type}' after ${timeoutMs / 1000}s via WebSocket.`, shortId)))
         })
       } else {
@@ -555,7 +583,8 @@ export function sendCommandWs(rawAction: Action, tabId?: number, contextId?: str
 
     const ws = new WebSocket(`ws://localhost:${WS_PORT}`)
     ws.onopen = () => {
-      ws.send(JSON.stringify({ id, action, ...(tabId !== undefined && { tabId }), ...(contextId !== undefined && { contextId }), ...defaultContextField(contextId) }))
+      if (expired) return
+      ws.send(JSON.stringify({ id, action: outbound, ...(tabId !== undefined && { tabId }), ...(contextId !== undefined && { contextId }), ...defaultContextField(contextId) }))
     }
     ws.onmessage = (event) => {
       clearTimeout(timer)

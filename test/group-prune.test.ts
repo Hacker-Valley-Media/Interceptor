@@ -321,6 +321,124 @@ describe("the prune run", () => {
     expect(calls.some((c) => c.startsWith("press:") || c.startsWith("showMenu:"))).toBe(false)
   })
 
+  test("a failed delete cannot authorize a confirmation", async () => {
+    const { send: base, calls } = fakeBridge({ trees: [ONE_CHIP, ONE_CHIP, MENU, ONE_CHIP + "\n" + CONFIRM, ONE_CHIP] })
+    const send: typeof base = async (a, t, c) => a.ref === "e23166"
+      ? { id: "x", result: { success: false, error: "refused" } } : base(a, t, c)
+    const r = await runGroupPrune({ dryRun: false, allowFrontmost: false }, send, MAC)
+    expect(r.error).toContain("dialog is already open")
+    expect(calls.filter(c => c.startsWith("press:"))).toEqual([])
+  })
+
+  test("a dialog-free delete never authorizes an unrelated confirmation", async () => {
+    const next = '  [e12] button " interceptor-lane2 group - Closed"'
+    const both = ONE_CHIP + "\n" + next
+    for (const intervening of [[], [both]]) {
+      const { send: base, calls } = fakeBridge({ trees: [both, both, MENU, ...intervening, (intervening.length ? both : next) + "\n" + CONFIRM, next] })
+      const send: typeof base = async (a, t, c) => a.ref === "e10" && calls.includes("press:e23166")
+        ? { id: "x", result: { success: false, error: "menu refused" } } : base(a, t, c)
+      const r = await runGroupPrune({ dryRun: false, allowFrontmost: false }, send, MAC)
+      expect(r.error).toContain("dialog is already open")
+      expect(calls.filter(c => c.startsWith("press:"))).toEqual(["press:e23166"])
+    }
+  })
+
+  describe("pruning across two windows", () => {
+    const target = '  [e100] window "Target"\n' + ONE_CHIP.replaceAll("  [", "    [")
+    const other = '  [e814] window "New Tab - Brave - BunAndBear"'
+    const both = target + "\n" + other
+    const menu = target + "\n" + MENU
+    const opts = { dryRun: false, allowFrontmost: false, labels: ["lane1"] }
+    const actions = (calls: string[]) => calls.filter(c => !c.startsWith("tree:"))
+
+    test("a confirmation visible during the menu poll stops even the menu press", async () => {
+      const { send, calls } = fakeBridge({ windows: 2, trees: [
+        both, both, menu + "\n" + CONFIRM_MAC, target + "\n" + CONFIRM_MAC, both,
+      ] })
+      const r = await runGroupPrune(opts, send, MAC)
+      expect(actions(calls)).toEqual(["showMenu:e10"])
+      expect(r.error).toContain("dialog is already open")
+    })
+
+    test("a confirmation that appears in the other window after the press is left alone", async () => {
+      for (const dialog of [CONFIRM_MAC, CONFIRM_MAC.replace('button "Cancel"', 'button "Close"')]) {
+        const { send, calls } = fakeBridge({ windows: 2, trees: [
+          both, both, menu + "\n" + other, target + "\n" + dialog, both,
+        ] })
+        const r = await runGroupPrune(opts, send, MAC)
+        expect(actions(calls)).toEqual(["showMenu:e10", "press:e23166"])
+        expect(r.error).toContain("dialog is already open")
+      }
+    })
+
+    test("no Cancel for a different window even if the same chip is there", async () => {
+      const cancel = other + '\n    [e12] button " interceptor-lane1 group - Closed"\n    [e20] sheet "Delete Tab Group?"\n      [e2148] button "Cancel"'
+      const { send, calls } = fakeBridge({ windows: 2, trees: [
+        both, both, menu + "\n" + other, target + "\n" + cancel, both,
+      ] })
+      const r = await runGroupPrune(opts, send, MAC)
+      expect(actions(calls)).toEqual(["showMenu:e10", "press:e23166"])
+      expect(r.success).toBe(false)
+    })
+
+    test("an early poll showing the dialog title alone stops the run", async () => {
+      const dialog = both + '\n    [e20] sheet "Delete Tab Group?"'
+      const { send, calls } = fakeBridge({ windows: 2, trees: [both, both, dialog, menu + "\n" + other, both] })
+      const r = await runGroupPrune(opts, send, MAC)
+      expect(actions(calls)).toEqual(["showMenu:e10"])
+      expect(r.success).toBe(false)
+    })
+
+    test("an unowned confirmation cannot use a matching chip in another window", async () => {
+      const { send, calls } = fakeBridge({ windows: 2, trees: [
+        both, both, menu + "\n" + other, both + "\n" + CONFIRM, both,
+      ] })
+      const r = await runGroupPrune(opts, send, MAC)
+      expect(actions(calls)).toEqual(["showMenu:e10", "press:e23166"])
+      expect(r.success).toBe(false)
+    })
+
+    test("a copy of the chip in the other window cannot authorize the selected window's sheet", async () => {
+      const ask = '  [e100] window "Target"\n    [e20] sheet "Delete Tab Group?"\n      [e21] button "Delete Group"'
+      const copy = other + '\n    [e12] button " interceptor-lane1 group - Closed"'
+      const { send, calls } = fakeBridge({ windows: 2, trees: [both, both, menu + "\n" + other, ask + "\n" + copy, copy] })
+      const r = await runGroupPrune(opts, send, MAC)
+      expect(actions(calls)).toEqual(["showMenu:e10", "press:e23166"])
+      expect(r.success).toBe(false)
+    })
+
+    test("a missing window inventory cannot authorize a flat confirmation", async () => {
+      const { send: base, calls } = fakeBridge({ trees: [ONE_CHIP, ONE_CHIP, MENU, ONE_CHIP + "\n" + CONFIRM, CHIP_GONE] })
+      const send: typeof base = async (a, t, c) => a.type === "desktop_windows"
+        ? { id: "x", result: { success: false, error: "no inventory" } } : base(a, t, c)
+      const r = await runGroupPrune(opts, send, MAC)
+      expect(actions(calls)).toEqual([])
+      expect(r.success).toBe(false)
+    })
+
+    test("a menu in the other window is neither pressed nor cancelled", async () => {
+      for (const items of [MENU, MENU.replace("Delete group", "Close group")]) {
+        const { send, calls } = fakeBridge({ windows: 2, trees: [both, both, both + "\n" + items, both] })
+        const r = await runGroupPrune(opts, send, MAC)
+        expect(actions(calls)).toEqual(["showMenu:e10"])
+        expect(r.success).toBe(false)
+      }
+    })
+
+    test("the selected window can confirm its own delete and leave the other label alone", async () => {
+      const second = other + '\n    [e12] button " interceptor-lane2 group - Closed"'
+      const initial = target + "\n" + second
+      const ask = target + '\n    [e20] sheet "Delete Tab Group?"\n      [e21] button "Delete Group"\n      [e22] button "Cancel"'
+      const { send, calls } = fakeBridge({ windows: 2, trees: [
+        initial, initial, menu + "\n" + second, ask + "\n" + second, second, second,
+      ] })
+      const r = await runGroupPrune(opts, send, MAC)
+      expect(actions(calls)).toEqual(["showMenu:e10", "press:e23166", "press:e21"])
+      expect(r.success).toBe(true)
+      expect(r.data).toMatchObject({ deleted: 1, browsers: [{ deleted: ["interceptor-lane1"] }] })
+    })
+  })
+
   test("a confirmation that cannot be pressed is cancelled and reported", async () => {
     // Both attempts reach the confirmation, and both presses are refused.
     const ask = [ONE_CHIP, `${ONE_CHIP}\n${MENU}`, `${ONE_CHIP}\n${CONFIRM}`]
@@ -449,6 +567,16 @@ describe("on Windows and Linux", () => {
   const deleted = () => [ONE_CHIP, ONE_CHIP, `${ONE_CHIP}\n${MENU}`, CHIP_GONE, CHIP_GONE]
 
   for (const host of [WINDOWS, LINUX]) {
+    test(`${host.platform}: changing refs in a single window keep the original confirmation flow`, async () => {
+      const chip = '[e100] window "Target"\n' + ONE_CHIP
+      const menu = chip.replace("e100", "e101") + "\n" + MENU
+      const ask = chip.replace("e100", "e102") + "\n" + CONFIRM
+      const { send, calls } = fakeBridge({ windows: 1, trees: [chip, chip, menu, ask, CHIP_GONE, CHIP_GONE] })
+      const r = await runGroupPrune({ dryRun: false, allowFrontmost: false }, send, host)
+      expect(calls.filter(c => c.startsWith("press:"))).toEqual(["press:e23166", "press:e42"])
+      expect(r.success).toBe(true)
+    })
+
     test(`${host.platform}: the same run through the desktop provider, with a background right-click for the menu`, async () => {
       const { send, calls, namespaces } = fakeBridge({ trees: deleted(), apps: ROWS, frontmost: { pid: 8 } })
       const r = await runGroupPrune({ dryRun: false, allowFrontmost: false }, send, host)

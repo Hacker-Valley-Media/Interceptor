@@ -38,6 +38,11 @@ export const IOS_DEV_STREAM_ACTION_TYPES = new Set<string>([
 
 export type IosDevResult = { success: boolean; error?: string; data?: unknown }
 
+export function parseIosLocationCoordinate(value: unknown): number {
+  if (typeof value === "number") return value
+  return typeof value === "string" && value.trim() ? Number(value) : NaN
+}
+
 // ── stable error codes + guidance ─────────────────────────────────────────────
 
 export type IosDevErrorCode =

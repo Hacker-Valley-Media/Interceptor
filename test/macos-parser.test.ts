@@ -525,10 +525,25 @@ describe("macos flags before the positional", () => {
     same(["click", "--app", "Finder", "85,200", "--window", "7"], ["click", "85,200", "--window", "7", "--app", "Finder"])
     same(["type", "--app", "Notes", "constructor"], ["type", "constructor", "--app", "Notes"])
     expect(parse("type", "--app", "Notes", "e5", "hi")).toEqual({ type: "macos_type", ref: "e5", text: "hi", app: "Notes" })
+    expect(parse("type", "--app", "Notes", "e5", "--window", "7", "hi"))
+      .toEqual({ type: "macos_type", ref: "e5", text: "hi", app: "Notes", window: 7 })
     expect(parse("scroll", "--app", "Finder", "up", "3")).toMatchObject({ direction: "up", amount: 3, app: "Finder" })
   })
 
-  // Each line is a command and what 2.1.25 parsed it to. None of these may change.
+  test("a target flag cannot replace missing text, height or y", () => {
+    expect(() => parse("type", "e5", "--app", "Notes")).toThrow("text")
+    expect(parse("resize", "e5", "--width", "800")).toStrictEqual({ type: "macos_resize", ref: "e5", width: 800, height: undefined })
+    expect(parse("move", "e5", "--x", "100")).toStrictEqual({ type: "macos_move", ref: "e5", x: 100, y: 0 })
+    expect(parse("resize", "e5", "800", "600")).toStrictEqual({ type: "macos_resize", ref: "e5", width: 800, height: 600 })
+    expect(parse("move", "e5", "-40", "70")).toStrictEqual({ type: "macos_move", ref: "e5", x: -40, y: 70 })
+  })
+
+  test("geometry requires a ref before any flags", () => {
+    expect(() => parse("resize", "--app", "Finder", "e5", "--width", "5", "--height", "6")).toThrow("ref")
+    expect(() => parse("move", "--x", "1", "--y", "2", "e5")).toThrow("ref")
+  })
+
+  // Preserve the remaining 2.1.25 compatibility cases.
   test("a malformed flag, a flag the Mac path does not take, and every positional-first command parse as before", () => {
     const unchanged: [string[], Record<string, unknown>][] = [
       // A bad target value must not turn into input with no target.
@@ -588,7 +603,6 @@ describe("macos flags before the positional", () => {
       [["scroll", "--app", "Finder", "e9"], { type: "macos_scroll", direction: "down", amount: 300, app: "Finder" }],
       // An argument after a flag, an empty argument, a number that is not one: the parsers read by position, so untouched.
       [["type", "--window", "7", "e5", ""], { type: "macos_type", text: "--window", window: 7 }],
-      [["type", "--app", "Notes", "e5", "--window", "7", "hi"], { type: "macos_type", text: "--app", app: "Notes", window: 7 }],
       [["scroll", "--app", "Notes", "up", "--ref", "e5", "3"], { type: "macos_scroll", direction: "down", amount: 300, ref: "e5", app: "Notes" }],
       [["scroll", "--app", "Notes", "up", "x"], { type: "macos_scroll", direction: "down", amount: 300, app: "Notes" }],
       [["type", "--app", "Notes", "hello", "world"], { type: "macos_type", text: "--app", app: "Notes" }],
@@ -621,21 +635,16 @@ describe("macos flags before the positional", () => {
       [["find", "--app=x"], { type: "macos_find", query: "--app=x" }],
       // A positional first: untouched, including the odd ones.
       [["type", "e5", "--background-only"], { type: "macos_type", ref: "e5", text: "--background-only" }],
-      [["type", "e5", "--app", "Notes"], { type: "macos_type", ref: "e5", text: "--app", app: "Notes" }],
       [["type", "hello", "--app", "Notes", "--per-char"], { type: "macos_type", text: "hello", perChar: true, app: "Notes" }],
       [["type", "e5", "--secret", "pw"], { type: "macos_type", secret: "pw", ref: "e5" }],
       [["click", "e5", "--app", "Finder"], { type: "macos_click", ref: "e5", double: false, right: false, app: "Finder" }],
       [["open", "Messages"], { type: "macos_compound", sub: "open", app: "Messages", filter: "interactive", depth: 10, activate: false }],
       [["open", "Calculator", "--app", "Notes"], { type: "macos_compound", sub: "open", app: "Calculator", filter: "interactive", depth: 10, activate: false }],
-      [["resize", "e5", "--width", "800"], { type: "macos_resize", ref: "e5", width: 800, height: 800 }],
-      [["move", "e5", "--x", "100"], { type: "macos_move", ref: "e5", x: 100, y: 100 }],
       // Verbs left on their older grammar: a leading flag is still not accepted.
       [["act", "--app", "Finder", "e5"], { type: "macos_compound", sub: "act", ref: "--app", text: "Finder", app: "Finder" }],
       [["action", "--app", "Finder", "e5"], { type: "macos_action", ref: "--app", action: "Finder" }],
       [["value", "e5", "--pid", "42"], { type: "macos_value", ref: "e5", value: "--pid" }],
       [["text", "--selection", "e5"], { type: "macos_text", ref: "--selection", mode: "selection" }],
-      [["resize", "--app", "Finder", "e5", "--width", "5", "--height", "6"], { type: "macos_resize", ref: "--app", width: 5, height: 6, app: "Finder" }],
-      [["move", "--x", "1", "--y", "2", "e5"], { type: "macos_move", ref: "--x", x: 1, y: 2 }],
     ]
     for (const [args, was] of unchanged) expect([args.join(" "), parse(...args)]).toEqual([args.join(" "), was])
     expect(parse("inspect", "--app", "Finder", "e5")).toMatchObject({ sub: "inspect", app: "Finder" })

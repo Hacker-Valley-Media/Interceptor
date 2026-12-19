@@ -327,6 +327,57 @@ describe.skipIf(process.platform !== "darwin")("useDeviceXCTest", () => {
 })
 
 describe("review fixes", () => {
+  test("the named helper alone receives quit and an expiry refusal never queues a retry", async () => {
+    const { m } = manager()
+    const first = fakeWs(), work = fakeWs()
+    const other = UDID.slice(0, -1) + "2"
+    const a = m.registerRunner(first, { udid: UDID, launchedBy: "device", ...freshProof() })
+    const b = m.registerRunner(work, { udid: other, launchedBy: "device", ...freshProof(other) })
+    work.send = (msg) => {
+      work.sent.push(msg)
+      m.handleRunnerMessage(work, { id: JSON.parse(msg).id, result: { success: false, error: "expired before it ran; nothing was done" } })
+    }
+    const result = await m.handle({ type: "ios_disable", udid: other, contextId: other, deadlineMs: Date.now() + 5000 })
+    expect(first.sent).toHaveLength(0)
+    expect(work.sent.map(s => JSON.parse(s).op)).toEqual(["quit"])
+    expect(result.success).toBe(false)
+    expect(m.quitRequested.size).toBe(0)
+    expect(m.contexts.has(a.contextId)).toBe(true)
+    expect(m.contexts.has(b.contextId)).toBe(true)
+  })
+
+  test("a health check abandoned during enable cannot tear down the current runner", async () => {
+    const { m } = manager()
+    const socket = { readyState: 1 }
+    const ack = m.registerRunner(fakeWs(), { udid: UDID, launchedBy: "device", ...freshProof() })
+    const ctx = m.contexts.get(ack.contextId)
+    m.pickDeviceUdid = async () => UDID
+    ctx.channel.status = async () => { socket.readyState = 0; throw new Error("caller left") }
+    const result = await m.handle({ type: "ios_enable" }, socket)
+    expect(m.contexts.get(ack.contextId)).toBe(ctx)
+    expect(result.success).toBe(false)
+    expect(result.error).toContain("nothing was sent")
+  })
+
+  test("an abandoned disable leaves the runner connected without a pending quit", async () => {
+    for (const when of ["discovery", "delivery"]) {
+      const { m } = manager()
+      const socket = { readyState: 1 }
+      const ws = fakeWs()
+      const ack = m.registerRunner(ws, { udid: UDID, launchedBy: "device", ...freshProof() })
+      m.canonicalContextId = async () => {
+        if (when === "discovery") socket.readyState = 0
+        return ack.contextId
+      }
+      if (when === "delivery") ws.send = () => { socket.readyState = 0; throw new Error("disconnected") }
+      const result = await m.handle({ type: "ios_disable" }, socket)
+      expect(result.success).toBe(false)
+      expect(ws.sent).toEqual([])
+      expect(m.quitRequested.size).toBe(0)
+      expect(m.contexts.has(ack.contextId)).toBe(true)
+    }
+  })
+
   test("ios disable during the re-dial window tells the runner to quit on its next registration", async () => {
     const { m } = manager()
     m.deviceGraceMs = 5_000

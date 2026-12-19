@@ -160,14 +160,14 @@ export function helpForCommand(cmd: string, sub?: string): string | null {
 // Tier 2 (`help --all`): the exhaustive per-flag dump, filtered to installed surfaces.
 
 const MAP_HEADER = `interceptor: ${process.platform === "darwin" ? "drive a real browser, macOS, and iPhone" : "drive a real browser and supported desktop apps"}
-  All installed commands are listed below. Read trees and text, then act on element refs.
+  Start with 'interceptor open <url>'. Add --text-only for facts. Stop once answered.
   interceptor help <command>     Usage, flags and results
   interceptor help --all         Full command reference
   interceptor manifest           Machine-readable command list (JSON)
   interceptor skills adopt       Install playbooks for your AI runtime`
 
 const MAP_BROWSER = `BROWSER — a signed-in Chrome/Brave profile, background tabs by default:
-  Compound   open <url> · read [ref] · act <ref> ["text"] · inspect     one-call open / read / act / debug
+  Compound   open <url> for refs → act <ref> ["text"] clicks or types and shows changes · read [ref] · inspect
   Read text  text (visible innerText) · text --markdown (keeps headings/tables) · html <ref> (raw markup)
   Structure  tree (a11y refs) · find "<q>" (current-page text + elements) · state · diff · read --viewport (only what is on screen)
   Web        websearch "<q>" (configured default provider → managed background tab + page read)
@@ -196,7 +196,7 @@ const MAP_MACOS = `MACOS — native apps via the accessibility tree, background-
   Trust      macos trust     permission status + Accessibility/Screen/Microphone prompts`
 
 const MAP_IOS = `iOS — automate a physical iPhone over WiFi (on-device XCUITest runner, no cable once paired):
-  Drive      ios tree · find · inspect       on-screen elements + refs (auto-connects on first verb)
+  Drive      ios read · tree · find · inspect    on-screen text or a JSON tree with refs (auto-connects on first verb)
   Input      ios click · type · keys · scroll · drag · press · gesture   trusted XCUITest input (gesture = multi-touch)
   Apps       ios screenshot · stream · frame · apps · app launch|activate|terminate · devices · name
   Setup      ios install | login | setup     one-time: put the InterceptorRunner on the phone
@@ -926,7 +926,7 @@ const HELP_IOS = `  iOS — automate your iPhone (Xcode-signed device runner):
   interceptor ios install [<device>]         Reinstall a runner previously signed by setup
   interceptor ios devices                     Phones with the agent (+ names)
   interceptor ios name <device> <alias>       Rename a phone (then use --on <alias>)
-  interceptor ios tree|find|inspect [--on <name>]                   On-screen elements (auto-connects)
+  interceptor ios tree|find|inspect|read [--on <name>]              read shows on-screen text, tree returns JSON (auto-connects)
   interceptor ios scroll [up|down|left|right] [--x N --y N] | ios scroll [<ref>] [--dir up|down|left|right]
   interceptor ios click|type|keys|drag|press [--on <name>]   Trusted XCUITest input
   interceptor ios gesture <finger> [<finger>...] [--hold ms]        Multi-touch: x,y[@ms][>x,y@ms...] per finger
@@ -941,7 +941,8 @@ const HELP_IOS = `  iOS — automate your iPhone (Xcode-signed device runner):
   interceptor ios audit [--app <bundle>]                            Structured accessibility issues (iOS 17+)
   interceptor ios authorization reset <bundle> <resource>           Reset one permission (destructive)
   interceptor ios voiceover status|enable|disable|next|previous|in|out|speech  iOS 27+ only
-  interceptor ios apps [--on <name>]                                Installed apps
+  interceptor ios apps [--on <name>]                                Apps built on this Mac, as JSON
+  interceptor ios apps --all [--json] [--on <name>]                 Find bundle IDs for all installed apps. --json returns full records.
   interceptor ios app launch|activate|terminate <bundle-id> [--on <name>]   App lifecycle
   interceptor ios status                                            Live device contexts and the runner's dial-back address (dialBack, dialBackVia). dialBackReachable checks whether this Mac's own listener answers.
   interceptor ios discover                                          Phones this Mac can see

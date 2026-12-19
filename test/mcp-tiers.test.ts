@@ -3,6 +3,21 @@ import { describe, expect, test } from "bun:test"
 import { classify, gate, parseAllow } from "../cli/mcp/tiers"
 
 describe("classify — tier by (surface, verb, sub-verb)", () => {
+  test("iOS writes follow the actual operands, including options before the operation", () => {
+    for (const [verb, ...args] of [
+      ["screenshot", "--out", "file"], ["frame", "--out=file"], ["screen", "--out=dir"],
+      ["stream", "start", "--out=dir"], ["web", "screenshot", "--out=file"],
+      ["springboard", "wallpaper", "--out=file"], ["shot", "--on", "phone", "--", "file"],
+      ["crash", "pull", "log"], ["fs", "--app", "ls", "pull", "a", "b"],
+      ["fs", "--app", "ls", "push", "a", "b"], ["location", "--on", "phone", "set", "1", "2"],
+    ]) expect(classify("ios", verb, args).tier).toBe("destructive")
+    for (const [verb, ...args] of [["screenshot"], ["shot", "--on", "phone"], ["crash", "list"], ["fs", "--app", "a", "ls"], ["notify", "observe", "a"]]) {
+      expect(classify("ios", verb, args).tier).toBe("read")
+    }
+    expect(classify("ios", "notify", ["--on", "observe", "post", "a"]).tier).toBe("mutate")
+    expect(classify("ios", "web", ["eval", "--out=file"]).tier).toBe("exec")
+  })
+
   test("task verification is arbitrary exec even with reordered flags", () => {
     for (const surface of ["browser", "local"] as const) {
       for (const op of ["verify", "complete", "unknown"]) {

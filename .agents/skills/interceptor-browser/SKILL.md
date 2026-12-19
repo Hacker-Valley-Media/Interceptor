@@ -55,7 +55,7 @@ interceptor read                          # current state
 interceptor inspect                       # tree + text + network in one read
 ```
 
-- `act` on the same page prints what changed and no tree; refs from your last read still work unless it lists them as removed. `--tree` adds the tree (after a navigation it prints anyway); `--until "<text>"` waits after the action.
+- If `act` printed the fact you need, stop. `act` on the same page prints what changed and no tree; refs from your last read still work unless it lists them as removed. `--tree` adds the tree (after a navigation it prints anyway); `--until "<text>"` waits after the action. Type refs without brackets.
 - Wait for a condition, never a fixed time: `wait --text|--gone|--url "<t>"`, `--selector <css> [--count N]`, `--gone-selector <css>` (10 s default). No `sleep` or `setTimeout` inside `eval`.
 - One call for structured data: `table`, `links`, `forms`, `query <css>`, `attr <ref> <name>`, before any `eval` scraper. `read --viewport` lists only what is on screen.
 - `find "<q>"` searches the current page and never navigates (`--text-only`, `--elements-only`, `--role`). It finds controls on a page you have not read yet. `websearch "<q>"` searches the browser's default provider (not always Google) in a background tab.
@@ -68,7 +68,13 @@ interceptor inspect                       # tree + text + network in one read
 
 More verbs, one line each (anything else: `interceptor help <verb>`):
 
-- `scroll up|down|top|bottom` moves the window. `scroll <ref>` brings the element into view, including inside panels.
+- `scroll up|down|top|bottom` moves the window. `scroll <ref>` brings the element into view, including inside panels. For a nested panel, replace e9 with the ref from `query`.
+
+```bash
+interceptor query "#panel #details"
+interceptor scroll e9
+```
+
 - `net log [--filter <text>] [--since 30s] [--limit N]` and `net headers [--filter <text>]` read past requests. `override "<url glob>" key=value` changes matching requests (`override clear`). Only when asked, `headers add <name> <value> --domain <host>` covers that host and subdomains. Omitting the domain affects every site. Either kind stays, across browser restarts, until `headers clear`.
 - `eval "<js>"` prints the value (`--main` for page globals). `info` prints title and URL.
 - `act <ref> "text" --append` adds to a field; without it the field is cleared first.

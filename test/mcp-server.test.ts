@@ -39,6 +39,41 @@ describe("buildServer", () => {
     }
   })
 
+  test("iOS screenshot destinations require allowance and confirmation even through MCP", async () => {
+    const previous = process.env.INTERCEPTOR_MCP_ALLOW
+    const spawn = spyOn(Bun, "spawn").mockImplementation(() => ({
+      stdout: new Response("{}").body, stderr: new Response("").body, exited: Promise.resolve(0),
+    }) as ReturnType<typeof Bun.spawn>)
+    try {
+      for (const allow of ["", "destructive"]) {
+        process.env.INTERCEPTOR_MCP_ALLOW = allow
+        const server = buildServer("darwin")
+        const client = new Client({ name: "screenshot-policy", version: "1" })
+        const [a, b] = InMemoryTransport.createLinkedPair()
+        try {
+          await server.connect(a); await client.connect(b)
+          const read = (args: string[]) => client.callTool({ name: "interceptor_read", arguments: { surface: "ios", verb: "screenshot", args } })
+          assert.notEqual((await read([])).isError, true)
+          for (const args of [["--out", "fixture.jpg"], ["--out=fixture.jpg"]]) {
+            const before = spawn.mock.calls.length
+            assert.equal((await read(args)).isError, true)
+            assert.equal(spawn.mock.calls.length, before)
+            for (const confirm of [false, true]) {
+              const permitted = allow === "destructive" && confirm
+              const result = await client.callTool({ name: "interceptor_ios", arguments: { verb: "screenshot", args, confirm } })
+              assert.equal(result.isError === true, !permitted)
+              assert.equal(spawn.mock.calls.length - before, Number(permitted))
+            }
+          }
+        } finally { await client.close(); await server.close() }
+      }
+    } finally {
+      if (previous === undefined) delete process.env.INTERCEPTOR_MCP_ALLOW
+      else process.env.INTERCEPTOR_MCP_ALLOW = previous
+      spawn.mockRestore()
+    }
+  })
+
   test("local installations require operator allowance and explicit confirmation", async () => {
     const previousAllow = process.env.INTERCEPTOR_MCP_ALLOW
     const spawn = spyOn(Bun, "spawn").mockImplementation(() => ({

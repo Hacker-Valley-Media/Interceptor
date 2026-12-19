@@ -3,6 +3,7 @@ import { join, resolve } from "node:path"
 import { tmpdir } from "node:os"
 import { IosManager, RUNNER_RECONNECT_GRACE_MS } from "../daemon/ios/manager"
 import { RunnerChannel } from "../daemon/ios/channel"
+import { timeoutMessage } from "../cli/transport"
 import { captureShell } from "./helpers/shell-capture"
 
 /**
@@ -75,6 +76,21 @@ function lastJson(out: string): any {
 }
 
 describe("launchRunner validates identity before spawning and reports an early exit", () => {
+  test("cold physical starts check CoreDevice first and only a confirmed lock prevents launch", async () => {
+    for (const state of [true, false, undefined]) {
+      const s = liveSession()
+      s.manager.contexts.clear()
+      const steps: string[] = []
+      s.manager.resolveDescriptor = () => s.ctx.descriptor
+      s.manager.lockState = async (udid: string) => { expect(udid).toBe("TEST-GRACE"); steps.push("lock"); return state }
+      s.manager.launchRunner = async () => { steps.push("launch"); return { ok: false, error: "fixture" } }
+      const result = await s.manager.executeVerb("ios:test-grace", { type: "ios_tree" })
+      expect(steps).toEqual(state ? ["lock"] : ["lock", "launch"])
+      if (state) expect(result.error).toMatch(/the phone is locked.*Nothing was sent/)
+      s.manager.shutdown()
+    }
+  })
+
   test("an unsigned staged runner fails at once, names setup, and spawns nothing", async () => {
     const { code, out, err } = await launchIn("identity")
     expect(code, err).toBe(0)
@@ -180,6 +196,68 @@ function liveSession(graceMs = RUNNER_RECONNECT_GRACE_MS) {
 }
 
 describe("a dropped runner socket is held for the runner's re-dial", () => {
+  test("a rollback between CLI and daemon cannot revive an expired request", async () => {
+    const s = liveSession()
+    // The original wall deadline now looks a second away, but the Mac timer expired.
+    const p = s.manager.executeVerb("ios:test-grace", {
+      type: "ios_press", button: "home", deadlineMs: Date.now() + 1000, monotonicDeadlineMs: 0,
+    })
+    await Bun.sleep(0)
+    if (s.ws1.sent[0]) s.manager.handleRunnerMessage(s.ws1, { id: JSON.parse(s.ws1.sent[0]).id, result: { success: true } })
+    expect((await p).error).toContain("nothing was sent")
+    expect(s.ws1.sent).toHaveLength(0)
+  })
+
+  test("a late rebind drops expired input and lets a concurrent caller through", async () => {
+    const s = liveSession()
+    s.manager.handleRunnerClose(s.ws1)
+    const action = { type: "ios_app", op: "activate", bundleId: "test.fixture" }
+    const expired = s.manager.executeVerb("ios:test-grace", { ...action, deadlineMs: Date.now() + 15 })
+    const live = s.manager.executeVerb("ios:test-grace", { ...action, bundleId: "test.live", deadlineMs: Date.now() + 2000 })
+    await Bun.sleep(25)
+    const ws = fakeWs()
+    expect(s.manager.registerRunner(ws, { udid: "TEST-GRACE", token: "tok-1" }).ok).toBe(true)
+    await Bun.sleep(0)
+    const sent = ws.sent.map(raw => JSON.parse(raw))
+    for (const { id } of sent) s.manager.handleRunnerMessage(ws, { id, result: { success: true } })
+    expect(sent.map(op => op.bundleId)).toEqual(["test.live"])
+    expect((await expired).error).toContain("the phone's helper was reconnecting; nothing was sent")
+    expect((await live).success).toBe(true)
+  })
+
+  test("a caller leaving between tap and keys prevents the second dispatch", async () => {
+    const s = liveSession()
+    const socket = { readyState: 1 }
+    const result = s.manager.executeVerb("ios:test-grace", { type: "ios_type", x: 1, y: 2, text: "test" }, socket)
+    await Bun.sleep(0)
+    socket.readyState = 0
+    s.manager.handleRunnerMessage(s.ws1, { id: JSON.parse(s.ws1.sent[0]).id, result: { success: true } })
+    await Bun.sleep(0)
+    if (s.ws1.sent[1]) s.manager.handleRunnerMessage(s.ws1, { id: JSON.parse(s.ws1.sent[1]).id, result: { success: true } })
+    expect((await result).success).toBe(false)
+    expect(s.ws1.sent).toHaveLength(1)
+  })
+
+  test("a cold start abandoned during the lock check never launches XCTest", async () => {
+    const s = liveSession()
+    s.manager.contexts.clear()
+    const socket = { readyState: 1 }
+    s.manager.resolveDescriptor = () => s.ctx.descriptor
+    s.manager.lockState = async () => { socket.readyState = 0; return false }
+    s.manager.launchRunner = () => { throw Error("late launch") }
+    const r = await s.manager.executeVerb("ios:test-grace", { type: "ios_tree" }, socket)
+    expect(r.error).toContain("nothing was sent")
+    expect(s.ws1.sent).toHaveLength(0)
+  })
+
+  test("timeouts advise status and distinguish uncertain input from a read", () => {
+    for (const verb of ["ios_app", "ios_automation", "ios_click", "ios_type", "ios_eval", "ios_tree"]) {
+      const message = timeoutMessage(verb, 60000)
+      expect(message).toContain("ios status")
+      expect(message).not.toContain("ios refresh")
+      expect(message.includes("outcome is unknown")).toBe(verb !== "ios_tree")
+    }
+  })
   test("close starts a grace window: process alive, status connecting, no ios_disabled", async () => {
     const s = liveSession()
     s.manager.handleRunnerClose(s.ws1)

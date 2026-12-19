@@ -2,6 +2,9 @@
  * cli/format.ts — output formatting helpers
  */
 
+import { normalizeRefArg } from "./parse"
+import type { DaemonResult } from "./transport"
+
 // Replace CSP-blocked-eval errors with an actionable structured message and
 // strip the leaked chrome-extension://<id> URL. Sites with strict CSPs that
 // block unsafe-eval (LinkedIn, github.com, banking portals, most SaaS
@@ -50,7 +53,24 @@ export function rewriteChromeMessagingError(raw: string | undefined): string | u
   return `${out.replace(/[.\s]+$/, "")}. Run 'interceptor read' for the current page state before retrying.`
 }
 
-/** Every error string shown to an agent passes through here once. */
+// A CDP selector can travel in ref. Only correct a page refusal naming that same target.
+export function explainInvalidRef(result: DaemonResult, ref: unknown): boolean {
+  const raw = result.error
+  if (result.success || typeof ref !== "string" || typeof raw !== "string") return false
+  const label = /^stale element \[(.+)\] \u2014 (?:run interceptor state to refresh|it is no longer in the DOM, so nothing was [a-z -]+\. Run 'interceptor read' for fresh refs\.)$/s.exec(raw)?.[1]
+  if (label !== ref || /^(?:e\d+(?:_\d+)?|-?\d+)$/.test(normalizeRefArg(label))) return false
+  result.error = `'${label}' is not an element ref. Copy a ref from the tree without brackets (e5). ` +
+    'Use role:name where supported. Find a ref with interceptor find "<text>" or interceptor query "<css>".'
+  const diagnostics = (result.data as { diagnostics?: { reason?: unknown; suggestion?: unknown } } | undefined)?.diagnostics
+  if (diagnostics?.reason === raw) {
+    diagnostics.reason = result.error
+    if (diagnostics.suggestion === "try: interceptor click --trusted " + ref) {
+      diagnostics.suggestion = 'try: interceptor find "<text>"'
+    }
+  }
+  return true
+}
+
 export function humanizeError(raw: string | undefined): string | undefined {
   return rewriteChromeMessagingError(rewriteCspEvalError(raw))
 }
@@ -87,7 +107,7 @@ export function formatFind(data: {
 }): string {
   const lines: string[] = []
   if (data.text) {
-    lines.push(`TEXT (${data.text.returned}/${data.text.total}${data.text.truncated ? ", truncated" : ""})`)
+    lines.push(`TEXT (${data.text.returned}/${data.text.total}${data.text.truncated ? ", truncated, raise --limit N" : ""})`)
     for (const match of data.text.matches) {
       const frame = match.frameId !== undefined ? ` frame=${match.frameId}` : ""
       lines.push(`- [${match.start}]${frame} ${match.snippet}`)
@@ -96,12 +116,13 @@ export function formatFind(data: {
   }
   if (data.elements) {
     if (lines.length) lines.push("")
-    lines.push(`ELEMENTS (${data.elements.returned}/${data.elements.total}${data.elements.truncated ? ", truncated" : ""})`)
+    lines.push(`ELEMENTS (${data.elements.returned}/${data.elements.total}${data.elements.truncated ? ", truncated, raise --limit N" : ""})`)
     for (const match of data.elements.matches) {
       const frame = match.frameId !== undefined ? ` frame=${match.frameId}` : ""
       lines.push(`- [${match.refId}] ${match.role} \"${match.name}\" score=${match.score}${frame}`)
     }
     if (data.elements.returned === 0) lines.push("- no matches")
+    if (data.text?.total && data.elements.total === 0) lines.push('Get a ref with interceptor query "<css>".')
   }
   const opaque = data.frames?.filter(frame => frame.opaque) || []
   if (opaque.length) {

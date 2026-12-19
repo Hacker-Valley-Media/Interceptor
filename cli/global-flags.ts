@@ -82,13 +82,29 @@ export function buildFilteredArgs(args: string[]): string[] {
   // never enter code, text, or the native macos/ios grammars.
   let terminated = false
   let frameValue = false
-  return filtered.filter(arg => {
+  const result = filtered.filter((arg, index) => {
     if (terminated) return true
     if (arg === "--") { terminated = true; return true }
     if (frameValue) { frameValue = false; return false }
-    if (arg === "--frame") { frameValue = true; return false }
+    if (arg === "--frame") {
+      const value = filtered[index + 1]
+      if (args[commandIndex] === "ios" && (!value || value.startsWith("--"))) throw new Error("--frame requires a frame ID")
+      frameValue = true
+      return false
+    }
     return !arg.startsWith("--frame=")
   })
+  // Removing a forwarded global flag would make --arg consume the next option (possibly --on).
+  if (result[0] === "ios" && result[1] === "spawn") {
+    for (let i = commandIndex + 1; i < optionEnd; i++) {
+      if (args[i] !== "--arg") continue
+      const value = args[++i]
+      if (skipIndices.has(i) || value === "--json" || value === "--frame" || value?.startsWith("--frame=")) {
+        throw new Error(`Use --arg=${value} to forward a global flag to the app`)
+      }
+    }
+  }
+  return result
 }
 
 export function parseFrameFlag(args: string[]): number | undefined {

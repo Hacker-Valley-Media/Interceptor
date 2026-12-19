@@ -39,7 +39,7 @@ function runIosHelp(...args: string[]): { exitCode: number; stdout: string; stde
 }
 
 describe("interceptor ios <sub> --help never dispatches", () => {
-  for (const sub of ["setup", "refresh", "install", "unlock", "type", "keys", "tree"]) {
+  for (const sub of ["setup", "refresh", "install", "unlock", "type", "keys", "tree", "read"]) {
     test(`ios ${sub} --help prints usage and exits 0`, () => {
       const r = runIosHelp(sub, "--help")
       expect(r.exitCode, r.stderr).toBe(0)

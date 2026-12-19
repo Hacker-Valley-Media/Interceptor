@@ -252,11 +252,8 @@ export async function parseMetaCommand(filtered: string[], jsonMode = false, con
       const sub = filtered[1]
       if (sub === "inject") {
         const cssIdx = filtered.indexOf("--css")
-        const css = cssIdx !== -1 ? filtered.slice(cssIdx + 1).join(" ") : undefined
-        if (!css) {
-          console.error("style inject requires --css <rules>")
-          return null
-        }
+        const css = cssIdx !== -1 ? filtered[cssIdx + 1] : undefined
+        if (!css?.trim() || css.startsWith("--")) throw new Error("style inject requires --css <rules>")
         const frameIdsIdx = filtered.indexOf("--frame-ids")
         const frameIds = frameIdsIdx !== -1
           ? filtered[frameIdsIdx + 1]?.split(",").map((s: string) => parseInt(s.trim(), 10)).filter((n: number) => Number.isFinite(n))
@@ -269,10 +266,7 @@ export async function parseMetaCommand(filtered: string[], jsonMode = false, con
       }
       if (sub === "remove") {
         const handle = filtered[2]
-        if (!handle) {
-          console.error("style remove requires a handle")
-          return null
-        }
+        if (!handle?.trim() || handle.startsWith("--")) throw new Error("style remove requires a handle")
         return { type: "style_remove", handle }
       }
       return { type: "style_get", ...parseElementTarget(filtered[1]), property: filtered[2] }

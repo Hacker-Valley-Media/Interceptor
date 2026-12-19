@@ -25,6 +25,14 @@ describe("daemon ↔ CLI integration", () => {
           const lock=JSON.parse(readFileSync(root+'/interceptor.lock','utf8'));
           const status=await captureSubprocess([process.execPath,'run','cli/index.ts','--json','status'],{env:environment,timeoutMs:15000});
           const contexts=await captureSubprocess([process.execPath,'run','cli/index.ts','--json','contexts'],{env:environment,timeoutMs:15000});
+          await new Promise((resolve,reject)=>{
+            const ws=new WebSocket('ws://127.0.0.1:'+environment.INTERCEPTOR_WS_PORT);
+            const timer=setTimeout(()=>reject(Error("refused runner was not disconnected")),2500);
+            let refused=false;
+            ws.onopen=()=>ws.send(JSON.stringify({type:"ios",token:"invalid"}));
+            ws.onmessage=e=>{const ack=JSON.parse(e.data);refused=ack.type==="ios"&&ack.ok===false};
+            ws.onclose=()=>{clearTimeout(timer);refused?resolve():reject(Error("missing runner refusal"))};
+          });
           writeFileSync(${JSON.stringify(output)},JSON.stringify({status,contexts,pid:daemon.pid,lockPID:lock.pid,pidFile:readFileSync(root+'/interceptor.pid','utf8'),socketPresent:process.platform==='win32'||existsSync(root+'/interceptor.sock'),transport:process.platform==='win32'?'tcp:127.0.0.1:'+environment.INTERCEPTOR_IPC_PORT:'unix:'+root+'/interceptor.sock'}));
         }finally{daemon.kill('SIGTERM');await daemon.exited;}
       `

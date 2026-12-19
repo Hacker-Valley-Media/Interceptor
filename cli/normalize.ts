@@ -127,6 +127,7 @@ const VALUE_FLAGS_BY_CMD: Record<string, string[]> = {
   upgrade: [], init: [], research: RESEARCH, extensions: [], contexts: [],
   skills: SKILLS, daemon: DAEMON, manifest: [],
   keepawake: POWER, idle: POWER,
+  browser: ["--host", "--browser"],
   verify: ["--app", "--ax-text", "--contains", "--count", "--file", "--gone", "--min-bytes", "--modified-within", "--selector", "--text", "--timeout", "--url", "--window-title"],
   run: [],
 }
@@ -179,6 +180,7 @@ const BOOLEAN_FLAGS_BY_CMD: Record<string, string[]> = {
   upgrade: ["--full"], init: ["--explain", "--verbose"], research: RESEARCH_BOOL, extensions: ["--remove"], contexts: ["--clear", "--verbose"],
   skills: SKILLS_BOOL, daemon: [], manifest: [],
   keepawake: POWER_BOOL, idle: POWER_BOOL,
+  browser: [],
   verify: [], run: ["--full", "--keep-going"],
 }
 
@@ -243,12 +245,15 @@ export function flagBundleHint(tok: string): string {
   return ` That one argument holds several flags, because the shell passed them as a single word (zsh does not split an unquoted $VAR). Split them: write \${=VAR} in zsh (interceptor \${=IC} tabs), or use a shell function such as ic() { interceptor --context <id> "$@"; }.`
 }
 
-function rejectUnknownFlag(cmd: string, tok: string): void {
+function rejectUnknownFlag(cmd: string, tok: string, sub?: string): void {
   const lax = process.env.INTERCEPTOR_LAX_FLAGS === "1"
   let extra = ""
   // The trap issue #212 documents verbatim. `screenshot --out <path>` exists
   //; the rest of the screenshot family writes with --save.
   const name = tok.includes("=") ? tok.slice(0, tok.indexOf("=")) : tok
+  if (cmd === "monitor" && sub === "export" && name === "--full") {
+    extra = " (--full belongs to run. For a replayable plan use monitor export <id> --plan)"
+  }
   if (name === "--out" && (cmd === "canvas" || cmd === "capture" || cmd === "ocr")) {
     extra = " (--out belongs to 'save', 'net log' and 'screenshot'; 'screenshot --out <path>' or '--save' writes an image to disk)"
   }
@@ -293,7 +298,7 @@ export function normalizeArgsSplit(filtered: string[]): NormalizedArgs {
       const eq = tok.indexOf("=")
       const name = eq > 2 ? tok.slice(0, eq) : tok
       if (!vf.has(name) && !bf.has(name) && !GLOBAL_BOOLEAN_FLAGS.has(name)) {
-        rejectUnknownFlag(cmd, tok)
+        rejectUnknownFlag(cmd, tok, positionals[0])
         // lax mode falls through: keep today's bare-flag behavior.
       }
       if (eq > 2) {

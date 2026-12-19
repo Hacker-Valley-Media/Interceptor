@@ -839,7 +839,22 @@ export function parseMacosCommand(filtered: string[], extensionPrefixes?: Set<st
       }
       if (physicalValues && (physicalValues.length > 2 || (physicalValues.length === 2 && !/^e\d+$/.test(physicalValues[0])))) throw new Error("physical type accepts text or ref plus text")
       // --per-char: one character per key event (the old path) for an app that drops chunked text.
-      const typeValues = physicalValues ?? filtered.slice(2).filter(value => value !== "--per-char")
+      const typeValues = physicalValues ?? []
+      if (!physicalValues) {
+        // flagsLast handles leading macOS targets. A ref can also precede
+        // its target flags. Keep unrecognized flag-looking text literal.
+        for (let i = 2; i < filtered.length; i++) {
+          const word = filtered[i]
+          if (word === "--per-char" || (desktop && word === "--background-only")) continue
+          const target = TARGET_FLAGS.has(word) && (desktop || REF.test(typeValues[0]))
+          if (target || (desktop && (word === "--window-title" || word === "--window-bounds"))) {
+            i++
+            continue
+          }
+          typeValues.push(word)
+        }
+        if (typeValues.length === 1 && REF.test(typeValues[0]) && filtered.length > 3) throw new Error("type requires text after a ref")
+      }
       const refOrText = typeValues[0]
       if (!refOrText) { if (desktop) throw new Error("type requires text or ref + text"); console.error("error: interceptor macos type requires text or ref + text"); process.exit(1) }
       const action: Action = /^e\d+$/.test(refOrText) && (desktop ? typeValues[1] !== undefined : !!typeValues[1])
@@ -892,45 +907,33 @@ export function parseMacosCommand(filtered: string[], extensionPrefixes?: Set<st
       return action
     }
 
-    case "resize": {
-      const ref = filtered[2]
-      if (!ref) { console.error("error: interceptor macos resize requires a ref"); process.exit(1) }
-      const values = desktop ? collectPositionals(filtered, 3, new Set(["--width", "--height", "--app", "--pid"])) : []
-      const width = desktop
-        ? flagInt(filtered, "--width", true) ?? flagInt(values[0] === undefined ? [] : ["--width", values[0]], "--width", true)
-        : flagInt(filtered, "--width") || parseInt(filtered[3]) || undefined
-      const height = desktop
-        ? flagInt(filtered, "--height", true) ?? flagInt(values[1] === undefined ? [] : ["--height", values[1]], "--height", true)
-        : flagInt(filtered, "--height") || parseInt(filtered[4]) || undefined
-      if (desktop && values.length > 2) throw new Error("resize accepts only width and height positionals")
-      // : parser parity with click/type/keys/scroll/drag — forward
-      // --app and --pid so the bridge can use them for ref qualification.
-      const action: Action = { type: "macos_resize", ref, width, height }
-      const resizeApp = flagVal(filtered, "--app")
-      const resizePid = flagInt(filtered, "--pid", desktop)
-      if (desktop && filtered.includes("--app") && (!resizeApp || resizeApp.startsWith("--"))) throw new Error("--app requires a target application")
-      if (resizeApp) action.app = resizeApp
-      if (resizePid !== undefined) action.pid = resizePid
-      return action
-    }
-
+    case "resize":
     case "move": {
       const ref = filtered[2]
-      if (!ref) { console.error("error: interceptor macos move requires a ref"); process.exit(1) }
-      const values = desktop ? collectPositionals(filtered, 3, new Set(["--x", "--y", "--app", "--pid"])) : []
-      const x = desktop
-        ? flagInt(filtered, "--x", true) ?? flagInt(values[0] === undefined ? [] : ["--x", values[0]], "--x", true) ?? 0
-        : flagInt(filtered, "--x") || parseInt(filtered[3]) || 0
-      const y = desktop
-        ? flagInt(filtered, "--y", true) ?? flagInt(values[1] === undefined ? [] : ["--y", values[1]], "--y", true) ?? 0
-        : flagInt(filtered, "--y") || parseInt(filtered[4]) || 0
-      if (desktop && values.length > 2) throw new Error("move accepts only x and y positionals")
-      const action: Action = { type: "macos_move", ref, x, y }
-      const moveApp = flagVal(filtered, "--app")
-      const movePid = flagInt(filtered, "--pid", desktop)
-      if (desktop && filtered.includes("--app") && (!moveApp || moveApp.startsWith("--"))) throw new Error("--app requires a target application")
-      if (moveApp) action.app = moveApp
-      if (movePid !== undefined) action.pid = movePid
+      if (!ref || !REF.test(ref)) throw new Error(`${sub} requires a ref like e1 before flags`)
+      const dimensions = sub === "move" ? ["--x", "--y"] : ["--width", "--height"]
+      const [, ...values] = compoundPositionals(filtered, new Set([...dimensions, "--app", "--pid", "--window"]))
+      if (values.length > 2) throw new Error(`${sub} accepts only two positionals after the ref`)
+      const positionalsFirst = values.every((value, i) => filtered[3 + i] === value)
+      const namedCount = dimensions.filter(flag => filtered.includes(flag)).length
+      if (!positionalsFirst && (namedCount === 2 || (!desktop && namedCount + values.length > 2))) {
+        throw new Error(`${sub} has extra coordinates after the dimension flags`)
+      }
+      const [first, second] = dimensions.map((flag, i) => {
+        const named = flagInt(filtered, flag, true)
+        const positional = values[i] === undefined ? undefined : flagInt([flag, values[i]], flag, true)
+        // Legacy macOS uses a leading positional in place of a later zero flag.
+        return !desktop && positionalsFirst && positional !== undefined ? named || positional : named ?? positional
+      })
+      const action: Action = sub === "move"
+        ? { type: "macos_move", ref, x: first ?? 0, y: second ?? 0 }
+        : { type: "macos_resize", ref, width: first, height: second }
+      const app = flagVal(filtered, "--app")
+      const pid = flagInt(filtered, "--pid", desktop)
+      if (filtered.includes("--app") && !app) throw new Error("--app requires a target application")
+      if (app) action.app = app
+      if (pid !== undefined) action.pid = pid
+      withWindow(action, filtered, desktop)
       return action
     }
 
@@ -1413,8 +1416,9 @@ export function parseMacosCommand(filtered: string[], extensionPrefixes?: Set<st
     // format keys consumed by the Swift handler.
     case "monitor": {
       const op = filtered[2] || "status"
-      if(desktop){
-        const values=new Set(['--sid','--app','--apps','--include','--exclude','--frames','--frame-format','--frame-quality','--frame-max-long-edge','--watch-path','--watch-paths','--log-predicate','--speech-mode','--video-max-mb','--frame-budget','--frame-disk-cap','--frame-pixel-scale','--scroll-coalesce-ms','--ax-coalesce-ms','--exclude-app','--instruction','--limit','--task','--mode','--retention-policy','--guard-policy','--verifier-policy'])
+      let positionalSid: string | undefined
+      const values=new Set(['--sid','--app','--apps','--include','--exclude','--frames','--frame-format','--frame-quality','--frame-max-long-edge','--watch-path','--watch-paths','--log-predicate','--speech-mode','--video-max-mb','--frame-budget','--frame-disk-cap','--frame-pixel-scale','--scroll-coalesce-ms','--ax-coalesce-ms','--exclude-app','--instruction','--limit','--task','--mode','--retention-policy','--guard-policy','--verifier-policy'])
+      if (desktop) {
         const switches=new Set(['--all-apps','--vision-text','--tap','--include-system-apps','--json','--plan','--raw']),repeatable=new Set(['--apps','--include','--exclude','--watch-paths','--exclude-app']),seen=new Set<string>(),positions:string[]=[]
         for(let i=3;i<filtered.length;i++){
           const key=filtered[i]
@@ -1425,10 +1429,13 @@ export function parseMacosCommand(filtered: string[], extensionPrefixes?: Set<st
           else if(key==='--video'&&filtered[i+1]&&!filtered[i+1].startsWith('--')){if(!/^\d+$/.test(filtered[++i]))throw new Error('--video requires an integer fps')}
         }
         if(positions.length>(op==='export'&&!seen.has('--sid')?1:0))throw new Error('monitor accepts a positional session identifier only for export')
+        positionalSid = positions[0]
         if([...['--json','--plan','--raw']].filter(key=>seen.has(key)).length>1)throw new Error('monitor export requires one output format')
         if(op==='tail'&&seen.has('--plan'))throw new Error('monitor tail has no --plan; use monitor export <sid> --plan')
         if(seen.has('--raw')&&!['tail','export'].includes(op))throw new Error('--raw applies to monitor tail and export')
         if(['--mode','--retention-policy','--guard-policy','--verifier-policy'].some(key=>seen.has(key))&&!seen.has('--task'))throw new Error('monitor task policy/mode options require --task')
+      } else if (op === "export") {
+        positionalSid = collectPositionals(filtered, 3, values)[0]
       }
       const sid = flagVal(filtered, "--sid")
       if (filtered.includes("--sid") && (!sid || sid.startsWith("--") || filtered.filter(value => value === "--sid").length !== 1)) {
@@ -1493,13 +1500,14 @@ export function parseMacosCommand(filtered: string[], extensionPrefixes?: Set<st
       const action: Action = {
         type: "macos_monitor",
         sub: op,
-        sid: sid ?? (op === "export" ? filtered[3] : undefined),
+        sid: sid ?? positionalSid,
         instruction: flagVal(filtered, "--instruction"),
         format: filtered.includes("--json") || filtered.includes("--raw") ? "json" : filtered.includes("--plan") ? "plan" : "timeline",
         raw: filtered.includes("--raw"),
         limit: flagInt(filtered, "--limit", true),
       }
       const taskRef = flagVal(filtered, "--task")
+      if (op === "export" && !action.sid && !taskRef) throw new Error("monitor export requires a session ID")
       if (taskRef) {
         action.taskRef = taskRef
         if (op === "start" && !action.instruction) action.instruction = taskRef
@@ -1854,6 +1862,10 @@ export function parseMacosCommand(filtered: string[], extensionPrefixes?: Set<st
         console.error("error: interceptor macos vm requires a subcommand: create | adopt | clone | install | pull | list | get | inspect | start | stop | pause | resume | delete | reset | snapshot | restore | exec | cp | share | mount | port-forward | screenshot | type | click | keys | read-ax | console | logs | trust | tcc")
         process.exit(1)
       }
+      // Guest argv must be opaque even to the shared VM option readers.
+      const separator = vmSub === "exec" ? filtered.indexOf("--", 4) : -1
+      const guest = separator < 0 ? undefined : filtered.slice(separator + 1)
+      if (separator >= 0) filtered = filtered.slice(0, separator)
       const stateDir = flagVal(filtered, "--state-dir")
       const base: Action = { type: `macos_vm_${vmSub.replace(/-/g, "_")}`, sub: vmSub }
       if (stateDir) base.stateDir = stateDir
@@ -2014,9 +2026,7 @@ export function parseMacosCommand(filtered: string[], extensionPrefixes?: Set<st
           const name = filtered[3]
           if (!name) { console.error("error: interceptor macos vm exec requires <name> <cmd> [args...]"); process.exit(1) }
           base.name = name
-          // Everything after the name and -- separator is the command argv
-          const sepIdx = filtered.indexOf("--", 4)
-          const argv = sepIdx >= 0 ? filtered.slice(sepIdx + 1) : filtered.slice(4).filter(a => !a.startsWith("--"))
+          const argv = guest ?? collectPositionals(filtered, 4, new Set(["--state-dir", "--user", "--workdir", "--timeout", "--env"]))
           if (argv.length === 0) { console.error("error: interceptor macos vm exec requires a command"); process.exit(1) }
           base.command = argv
           if (strArg("--user")) base.user = strArg("--user")
@@ -2478,7 +2488,9 @@ export function parseMacosCommand(filtered: string[], extensionPrefixes?: Set<st
     }
 
     case "translate": {
-      if(desktop)compoundPositionals(filtered,new Set(['--from','--to','--sample','--json']))
+      const flags = new Set(["--from", "--to", "--sample", "--json"])
+      const values = desktop ? compoundPositionals(filtered, flags)
+        : filtered.slice(2).filter((word, i, args) => !flags.has(word) && !flags.has(args[i - 1]))
       const verb = filtered[2]
       if (!verb) { console.error("error: translate requires a verb (status|languages|availability|prepare|text|batch|file|stop)"); process.exit(1) }
       const action: Action = { type: "macos_translate", sub: verb }
@@ -2486,10 +2498,9 @@ export function parseMacosCommand(filtered: string[], extensionPrefixes?: Set<st
       const to = flagVal(filtered, "--to"); if (to) action.to = to
       const sample = flagVal(filtered, "--sample"); if (sample) action.sample = sample
       const json = flagVal(filtered, "--json"); if (json) action.json = json
-      if (verb === "text") action.input = filtered[3]
-      else if (verb === "file") action.path = filtered[3]
+      if (verb === "text") action.input = values[1]
+      else if (verb === "file") action.path = values[1]
       if(desktop){
-        const values=compoundPositionals(filtered,new Set(['--from','--to','--sample','--json']))
         if(values.length!==(['text','file'].includes(verb)?2:1))throw new Error('translation command has missing or extra positional fields')
         const error=desktopLanguageActionError(desktopAction(action));if(error)throw new Error(error)
       }
@@ -3020,7 +3031,8 @@ function collectMulti(args: string[], flag: string): string[] {
 //   - every flag is one this verb takes, has a well-formed value, and is said once
 //     (the first of two wins in the parsers, and a dropped `--pid bad` would
 //     turn a refused command into input with no target);
-//   - the arguments are exactly the verb's, none empty, all before any later flag;
+//   - the arguments are exactly the verb's, none empty. Only type also takes
+//     flags between its ref and text;
 //   - input still names where it goes: an app, a process, or a ref.
 // Maps, not objects: `type constructor` must not find Object's own members.
 // A value passes only if the code that reads it later takes it as written: a
@@ -3072,6 +3084,10 @@ function flagsLast(args: string[]): string[] {
   }
   if (!takeFlags(spec.equals === true) || !flags.length) return args
   const plain: string[] = []
+  if (args[1] === "type" && REF.test(args[i])) {
+    plain.push(args[i++])
+    if (!takeFlags(false)) return args
+  }
   while (i < args.length && !args[i].startsWith("--")) plain.push(args[i++])
   if (!takeFlags(false) || i < args.length) return args
   if (plain.includes("") || !spec.shape(plain)) return args
