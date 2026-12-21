@@ -128,7 +128,11 @@ final class SpeechDomain: DomainHandler, @unchecked Sendable {
             let inputNode = engine.inputNode
             do { if let device = requestAction.value["device"] as? String { try AudioDomain.selectInputDevice(inputNode, requested: device) } }
             catch { retireListening(generation: generation, error: "speech device selection failed: \(error.localizedDescription)"); return }
-            let recordingFormat = inputNode.outputFormat(forBus: 0)
+            // The microphone's own format. After selectInputDevice, outputFormat still reports the
+            // previous device's sample rate: a 44.1 kHz device on a Mac whose default input runs at
+            // 48 kHz then delivered no audio, and the reinstall below raised an exception that
+            // ended the helper app. For the default microphone the two formats are the same.
+            let recordingFormat = inputNode.inputFormat(forBus: 0)
             guard recordingFormat.sampleRate.isFinite, recordingFormat.sampleRate > 0, recordingFormat.sampleRate <= 1_000_000, recordingFormat.channelCount > 0, recordingFormat.channelCount <= 64 else { retireListening(generation: generation, error: "speech microphone has no bounded PCM format"); return }
             let tap: AVAudioNodeTapBlock = { [weak self] buffer, _ in
                 guard let self else { return }
@@ -158,7 +162,7 @@ final class SpeechDomain: DomainHandler, @unchecked Sendable {
                 inputNode.removeTap(onBus: 0)
                 do { if let device = requestAction.value["device"] as? String { try AudioDomain.selectInputDevice(inputNode, requested: device) } }
                 catch { self.retireListening(generation: generation, error: changed); return }
-                let format = inputNode.outputFormat(forBus: 0)
+                let format = inputNode.inputFormat(forBus: 0)
                 guard format.sampleRate == recordingFormat.sampleRate, format.channelCount == recordingFormat.channelCount, format.commonFormat == recordingFormat.commonFormat else { self.retireListening(generation: generation, error: changed); return }
                 inputNode.installTap(onBus: 0, bufferSize: 1024, format: format, block: tap)
                 do { engine.prepare(); try engine.start(); Platform.log("speech engine restarted after a configuration change on the same input (\(restarts.value.count))") } catch { self.retireListening(generation: generation, error: changed) }

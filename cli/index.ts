@@ -108,6 +108,8 @@ const MCP_CMDS = new Set(["mcp"])
 // Verify (D12) and run (D13). Both start the daemon themselves only when a step needs it.
 const VERIFY_CMDS = new Set(["verify"])
 const RUN_CMDS = new Set(["run"])
+// The voice loop: hold the talk key, speak, and the person's own agent acts through Interceptor.
+const LIVE_CMDS = new Set(["live"])
 
 // Commands that don't require a daemon connection (or, in init's case,
 // bootstrap it themselves rather than relying on the pre-dispatch auto-spawn).
@@ -124,7 +126,7 @@ const ALL_KNOWN_CMDS = new Set<string>([
   ...COMPOUND_CMDS, ...OVERRIDE_CMDS, ...MACOS_CMDS, ...DESKTOP_CMDS, ...IOS_CMDS,
   ...UPDATE_CMDS, ...UPGRADE_CMDS, ...INIT_CMDS, ...RESEARCH_CMDS, ...EXTENSIONS_CMDS,
   ...SKILLS_CMDS, ...MANIFEST_CMDS, ...DIAGNOSE_CMDS, ...MCP_CMDS, ...DAEMON_CMDS,
-  ...POWER_CMDS, ...DELEGATE_CMDS, ...BROWSER_CMDS, ...VERIFY_CMDS, ...RUN_CMDS,
+  ...POWER_CMDS, ...DELEGATE_CMDS, ...BROWSER_CMDS, ...VERIFY_CMDS, ...RUN_CMDS, ...LIVE_CMDS,
   "help", "contexts",
 ])
 
@@ -411,6 +413,12 @@ async function main() {
     const { runMcpCommand } = await import("./commands/mcp")
     await runMcpCommand(filtered, { jsonMode })
     return
+  }
+
+  if (LIVE_CMDS.has(cmd)) {
+    // Loaded on demand: the harness adapters are only needed by this one command.
+    const { runLiveCommand } = await import("./commands/live")
+    process.exit(await runLiveCommand(filtered, { jsonMode }))
   }
 
   if (UPGRADE_CMDS.has(cmd)) {

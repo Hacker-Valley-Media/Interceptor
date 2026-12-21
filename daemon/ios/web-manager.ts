@@ -529,7 +529,7 @@ export class IosWebManager {
       // Status and screenshot can run without a session, but must honor one when supplied.
       const bySession = (action.type === "ios_web_status" || action.type === "ios_web_screenshot")
         && (action.sessionId !== undefined || action.session !== undefined)
-      const resolved = bySession ? this.resolveSession(action, outerContextId) : await this.resolveDevice(action, outerContextId)
+      const resolved = bySession ? this.resolveSession(action, outerContextId, action.type === "ios_web_status") : await this.resolveDevice(action, outerContextId)
       if (callerExpired()) return { success: false, error: EXPIRED }
       if ("error" in resolved) return resolved.error
       return await this.handleLifecycleAction(action, resolved.state)
@@ -561,6 +561,8 @@ export class IosWebManager {
   private resolveSession(
     action: { [k: string]: unknown },
     outerContextId?: string,
+    /** Status reports on a session whose page has closed; everything else needs a live one. */
+    includeClosed = false,
   ): { state: DeviceState; session: WebSession } | { error: IosWebResult } {
     const sessionId = firstString(action.sessionId) ?? firstString(action.session)
     if ([action.sessionId, action.session].some(id => id !== undefined && id !== sessionId)) {
@@ -584,7 +586,7 @@ export class IosWebManager {
       const wanted = sessionId ?? state.defaultSessionId
       if (!wanted) continue
       const session = state.sessions.get(wanted)
-      if (!session || session.isClosed) continue
+      if (!session || (session.isClosed && !includeClosed)) continue
       if (match) return { error: webError("session_not_found", "Multiple web sessions. Select a device with --on or a session with --session.") }
       match = { state, session }
     }

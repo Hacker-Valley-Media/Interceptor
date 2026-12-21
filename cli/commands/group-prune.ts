@@ -359,6 +359,10 @@ async function pruneApp(
   const allowFlat = windows.success && Array.isArray(windows.data) && windows.data.length <= 1
   const openDialog = `a "Delete tab group?" dialog is already open in ${app}; nothing more was deleted`
   if (CONFIRM_RE.test(first.tree)) { report.skipped = openDialog; return report }
+  // Windows and Linux hand out new refs on every read, so a window cannot be told from
+  // another across two reads there. The checks that compare windows are for the Mac; on the
+  // others every window counts as the same one, which is how this worked before the checks.
+  const windowOf = (tree: string, ref: string, keepRef: boolean) => host.platform === "darwin" ? pruneWindow(tree, ref, allowFlat, keepRef) : ""
   // Each delete re-reads the tree: refs are short-lived and the bar reflows.
   let lastPressed: { title: string; window: string } | undefined
   // A confirmation takes a round of its own, hence the factor of two.
@@ -373,7 +377,7 @@ async function pruneApp(
     if (CONFIRM_RE.test(before.tree)) {
       const tree = before.tree
       const confirm = findDeleteConfirmation(tree)
-      const owns = (ref: string) => pending && pruneWindow(tree, ref, allowFlat, !!pending.window) === pending.window
+      const owns = (ref: string) => pending && windowOf(tree, ref, !!pending.window) === pending.window
       // Only the first tree after a successful press can show our dialog.
       // If the closed chip is already gone, the delete needed no confirmation.
       if (!pending || (!confirm.deleteRef && !confirm.cancelRef) ||
@@ -397,7 +401,7 @@ async function pruneApp(
     const next = selectPrunable(parseSavedGroupChips(before.tree), brands, openTitles, opts.labels)
       .find((c) => (attempts.get(c.title) ?? 0) < MAX_ATTEMPTS)
     if (!next) break
-    const window = pruneWindow(before.tree, next.ref, allowFlat, host.platform === "darwin")
+    const window = windowOf(before.tree, next.ref, true)
     if (window === undefined) {
       report.skipped = `could not identify the window for ${next.title} in ${app}`
       break
@@ -423,7 +427,7 @@ async function pruneApp(
       if (CONFIRM_RE.test(tree)) { report.skipped = openDialog; break rounds }
       menu = findSavedGroupMenu(tree)
       const actionRef = menu.deleteRef ?? menu.menuRef
-      if (actionRef && pruneWindow(tree, actionRef, allowFlat, !!window) !== window) {
+      if (actionRef && windowOf(tree, actionRef, !!window) !== window) {
         report.skipped = `could not match the saved group menu to the window for ${next.title} in ${app}`
         break rounds
       }

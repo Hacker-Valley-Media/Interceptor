@@ -61,6 +61,10 @@ const ACTION_TIMEOUT_OVERRIDES_MS: Record<string, number> = {
   // before returning a truthful `checking` result. Leave transport headroom.
   macos_update: 20_000,
   macos_listen: 60_000,
+  // live: `next` is a long-poll of up to 25 s and `feed` transcribes a file of up to 60 s.
+  // speak: `say --wait` returns when the sentence has been spoken.
+  macos_live: 100_000,
+  macos_speak: 150_000,
   macos_vad: 60_000,
   // monitor start/stop can do non-trivial setup/teardown (AX
   // attach across many apps under --all-apps, frame/video/speech engines,

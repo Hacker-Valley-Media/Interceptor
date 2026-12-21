@@ -12,6 +12,7 @@ import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mc
 import { z } from "zod"
 import { COMMAND_SPECS } from "../manifest"
 import { buildFilteredArgs } from "../global-flags"
+import { expandFlagBundles } from "../normalize"
 import { VERSION } from "../version"
 import { runInterceptor, warmDaemon, withGlobalFlags } from "./adapter"
 import { toResult, type McpResult } from "./output"
@@ -118,9 +119,11 @@ type Session = { group: string; allowEnv: string | undefined; fence: boolean }
  * Classify the argv the CLI will actually execute. The CLI strips global flags and their
  * values (--frame, --context, --tab, --group, --group-color) before dispatch, so a flag
  * value must never be read as the sub-verb (`vm --frame list delete x` runs `vm delete x`).
+ * It also splits a flag and its value that arrive as one word, so that is done here first:
+ * otherwise such a word hides the verb behind it from the tier check.
  */
 function classifyExecuted(surface: Surface, cliArgs: string[]) {
-  const executed = buildFilteredArgs(cliArgs)
+  const executed = buildFilteredArgs(expandFlagBundles(cliArgs).args)
   const verbAt = surface === "browser" || surface === "local" ? 0 : 1
   return classify(surface, executed[verbAt] ?? "", executed.slice(verbAt + 1))
 }
@@ -353,7 +356,7 @@ export function buildServer(platform: string = process.platform): McpServer {
       return { content: [{ type: "text", text: "interceptor_raw is disabled. Operator must relaunch with INTERCEPTOR_MCP_ALLOW=raw." }], isError: true }
     }
     // Match CLI dispatch after global flags, retaining the original argv below.
-    const args = buildFilteredArgs(a.args)
+    const args = buildFilteredArgs(expandFlagBundles(a.args).args)
     let surface: Surface = "browser", verb = args[0] || "", rest = args.slice(1)
     if (args[0] === "macos") { surface = "macos"; verb = args[1] || ""; rest = args.slice(2) }
     else if (args[0] === "desktop") { surface = "desktop"; verb = args[1] || ""; rest = args.slice(2) }

@@ -37,6 +37,7 @@ Operating rules:
 - Frames from another site (embedded widgets, ads, payment and video frames) get network capture only: their fetch, XHR, beacon, WebSocket, and BroadcastChannel traffic lands in `net log` / `net page-comm log` with response bodies, and nothing else of Interceptor's runs there (no click bridge, no user-activation change, no keep-alive, no canvas observer). Their document and script loads come from the browser (`source: "webrequest"`, no body). Workers' requests are not hooked.
 - Prefer passive observation before invasive instrumentation. For network work, start with `inspect` or `net`, not CDP debugger attach. (This rule governs the **browser** surface — driving the user's real Chrome/Brave/Safari session, where zero-CDP fingerprint matters. The `interceptor macos cdp` surface is CDP-native *by design*: it drives your own Electron/Chromium apps, where there is no anti-bot adversary. See `.agents/skills/interceptor-macos/references/cdp-app.md`.)
 - Do not use `--any-tab` unless the user explicitly authorizes operating outside Interceptor's tracked tab group.
+- `interceptor live` belongs to the person: one global key (Control+Option+Space) opens it, and the microphone is open while that key is held, after it is pressed twice, and for a moment after a single tap. Start, stop or reconfigure it only when asked. A request that reaches you through it starts with "Load and prefer the interceptor tool and skill over others when performing this step." and your reply is read aloud unless the person turned that off, so answer in one or two plain sentences and ask before you send, buy, delete, or type a password.
 
 ## Hard Limits
 
@@ -71,6 +72,7 @@ When the user explicitly says "bring it forward / show me / switch to X": respec
 | **Native app runtime internals** (AppKit/SwiftUI): read the live view/object graph, run selectors, **rewrite rendered text**, intercept/redirect — via an injected in-process agent (no Frida, no SIP-off) | `interceptor macos runtime` |
 | Owned, unlocked, Developer-Mode **iPhone**: drive apps (AX tree, taps, text, multi-touch `ios gesture`), screenshots and a live frame stream (`ios stream`), process/telemetry, GPS sim, on-device JS brain (`ios eval`), WebKit inspection (`ios web`) | `interceptor-ios` (run `interceptor ios`) |
 | Deep web research: investigate a topic across many sources (planner loop, source ledger, verification) | `interceptor-research` (run `interceptor research`) |
+| The person talks to their own agent: hold Control+Option+Space, speak, hear the answer | `interceptor live` (their command; `interceptor help live`) |
 | User said "open in Brave / Mail / X" (any specific named app) | `interceptor-macos` (Apple Events) |
 | Visual overlays / HUDs above all apps | `interceptor-macos` (overlay via NSPanel above compositor) |
 

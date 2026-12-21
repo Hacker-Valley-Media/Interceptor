@@ -257,10 +257,10 @@ function renderAttach(data: unknown): string | undefined {
 }
 
 function renderStatus(data: unknown): string | undefined {
-  const d = data as { sessionId?: string; session?: null; transport?: string; envelopeMode?: string; setupVariant?: string; nativeLaneAvailable?: boolean }
+  const d = data as { sessionId?: string; session?: null; transport?: string; envelopeMode?: string; setupVariant?: string; nativeLaneAvailable?: boolean; closed?: boolean }
   if (d?.session === null) return `no web session on ${(d as { deviceContextId?: string }).deviceContextId ?? "device"} — native lane: ${d.nativeLaneAvailable ? "available" : "unavailable"}`
   if (!d?.sessionId) return undefined
-  return `session ${d.sessionId}\n  transport: ${d.transport}  envelope: ${d.envelopeMode}  setup: ${d.setupVariant}\n  native lane: ${d.nativeLaneAvailable ? "available" : "unavailable"}`
+  return `session ${d.sessionId}${d.closed ? " (closed; attach again)" : ""}\n  transport: ${d.transport}  envelope: ${d.envelopeMode}  setup: ${d.setupVariant}\n  native lane: ${d.nativeLaneAvailable ? "available" : "unavailable"}`
 }
 
 function renderExplain(data: unknown): string | undefined {
