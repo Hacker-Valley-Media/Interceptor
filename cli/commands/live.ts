@@ -456,7 +456,8 @@ async function runLoop(parsed: Parsed, jsonMode: boolean): Promise<number> {
     // loop is not polling yet (an agent still starting), nothing would return: leave anyway.
     void cleanUp().finally(() => process.exit(0))
   }
-  process.on("SIGINT", () => { if (turn && session) session.cancel(); else quit() })
+  // Ctrl-C stops the request in flight, also one still being transcribed, or quits when there is none.
+  process.on("SIGINT", () => { if (turn && session) { stopAll(); session.cancel() } else quit() })
   process.on("SIGTERM", quit)
   process.on("SIGHUP", quit)
 

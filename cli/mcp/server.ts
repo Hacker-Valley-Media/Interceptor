@@ -12,6 +12,7 @@ import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mc
 import { z } from "zod"
 import { COMMAND_SPECS } from "../manifest"
 import { buildFilteredArgs } from "../global-flags"
+import { expandFlagBundles } from "../normalize"
 import { VERSION } from "../version"
 import { runInterceptor, warmDaemon, withGlobalFlags } from "./adapter"
 import { toResult, type McpResult } from "./output"
@@ -118,9 +119,11 @@ type Session = { group: string; allowEnv: string | undefined; fence: boolean }
  * Classify the argv the CLI will actually execute. The CLI strips global flags and their
  * values (--frame, --context, --tab, --group, --group-color) before dispatch, so a flag
  * value must never be read as the sub-verb (`vm --frame list delete x` runs `vm delete x`).
+ * It also splits a flag and its value that arrive as one word, so that is done here first:
+ * otherwise such a word hides the verb behind it from the tier check.
  */
 function classifyExecuted(surface: Surface, cliArgs: string[]) {
-  const executed = buildFilteredArgs(cliArgs)
+  const executed = buildFilteredArgs(expandFlagBundles(cliArgs).args)
   const verbAt = surface === "browser" || surface === "local" ? 0 : 1
   return classify(surface, executed[verbAt] ?? "", executed.slice(verbAt + 1))
 }
