@@ -287,6 +287,11 @@ abstract class OpenSession implements Session {
     this.turn = undefined
   }
 
+  /** A request is in flight and has not been stopped. Nothing is approved outside one. */
+  protected get answering(): boolean {
+    return !!this.turn && !this.turn.cancelled
+  }
+
   /** Forget a turn that has ended, unless a newer one has already taken its place. */
   protected drop(turn: Turn) {
     if (this.turn === turn) this.turn = undefined
@@ -394,7 +399,7 @@ class CodexSession extends OpenSession {
 
   private onRequest(method: string, params: any): unknown {
     if (method === "item/commandExecution/requestApproval") {
-      const ok = allowRequest({ kind: "execute", command: params?.command })
+      const ok = this.answering && allowRequest({ kind: "execute", command: params?.command })
       if (!ok) this.turn?.refused.push(firstLine(Array.isArray(params?.command) ? params.command.join(" ") : params?.command))
       return { decision: ok ? "accept" : "decline" }
     }
@@ -513,7 +518,7 @@ class AcpSession extends OpenSession {
     if (method === "session/request_permission") {
       const call = params?.toolCall ?? {}
       const command = acpCommand(call.rawInput)
-      const ok = allowRequest({ kind: call.kind, command, title: acpTitle(call) })
+      const ok = this.answering && allowRequest({ kind: call.kind, command, title: acpTitle(call) })
       if (!ok) this.turn?.refused.push(firstLine(command ? (Array.isArray(command) ? command.join(" ") : command) : call.title ?? call.kind ?? "an action"))
       return acpOutcome(params?.options, ok)
     }

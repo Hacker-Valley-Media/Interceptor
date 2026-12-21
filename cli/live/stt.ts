@@ -74,15 +74,16 @@ export function systemLanguage(): string {
 const WHISPER_LIMIT_MS = 90_000
 
 /** Run Whisper on one recording. An empty string means it heard nothing or did not run. */
-export async function whisperHear(stt: Extract<Stt, { engine: "whisper" }>, wav: string, vocab: string[]): Promise<{ text: string; ms: number; error?: string }> {
+export async function whisperHear(stt: Extract<Stt, { engine: "whisper" }>, wav: string, vocab: string[], stop?: AbortSignal): Promise<{ text: string; ms: number; error?: string }> {
   const started = performance.now()
-  const proc = Bun.spawn([stt.bin, ...whisperArgs(stt.model, wav, vocab, systemLanguage())], { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: WHISPER_LIMIT_MS, killSignal: "SIGKILL" })
+  const proc = Bun.spawn([stt.bin, ...whisperArgs(stt.model, wav, vocab, systemLanguage())], { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: WHISPER_LIMIT_MS, killSignal: "SIGKILL", ...(stop ? { signal: stop } : {}) })
   const reading = [new Response(proc.stdout).text(), new Response(proc.stderr).text()]
   const code = await proc.exited
   // Once the process is gone its output is complete, or something else is holding the pipe
   // open: do not wait on that.
   const [out, err] = await Promise.all(reading.map(text => Promise.race([text, Bun.sleep(500).then(() => "")])))
   const ms = Math.round(performance.now() - started)
+  if (stop?.aborted) return { text: "", ms, error: "stopped" }
   if (proc.signalCode) return { text: "", ms, error: `whisper-cli did not finish in ${WHISPER_LIMIT_MS / 1000} s` }
   if (code !== 0) return { text: "", ms, error: err.trim().split("\n").pop()?.slice(0, 200) || `whisper-cli exit ${code}` }
   return { text: cleanWhisper(out), ms }

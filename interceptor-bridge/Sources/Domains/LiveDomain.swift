@@ -450,7 +450,7 @@ final class LiveDomain: DomainHandler, @unchecked Sendable {
             completion(WireFormat.error("live harnesses must be a list of {id, label}")); return
         }
         // The pill's close button was pressed while this start was on its way: do not come up.
-        lock.lock(); let closed = closedByUser && opening; lock.unlock()
+        lock.lock(); let closed = closedByUser && opening, stopsAtAsk = stopCount; lock.unlock()
         if closed { completion(WireFormat.failure("cancelled", "Interceptor Live was closed before it started")); return }
         let loop = (action["pid"] as? NSNumber)?.int32Value ?? 0
         let speaks = action["speak"] as? Bool ?? true
@@ -470,7 +470,8 @@ final class LiveDomain: DomainHandler, @unchecked Sendable {
                 // time one is answered. And one loop at a time: a second one is refused while
                 // the first is still the process that started live.
                 lock.lock()
-                let closedNow = closedByUser && opening
+                // `interceptor live stop` while a permission prompt was up: that start is over.
+                let closedNow = (closedByUser && opening) || (!active && stopCount != stopsAtAsk)
                 let other = active && loopPid > 1 && loopPid != loop && Self.processStart(loopPid) == loopStarted ? loopPid : 0
                 lock.unlock()
                 if closedNow { completion(WireFormat.failure("cancelled", "Interceptor Live was closed before it started")); return }

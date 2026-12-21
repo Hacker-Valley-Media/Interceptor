@@ -63,6 +63,8 @@ const EXEC: TierMap = {
   // through this gate; MCP callers use interceptor_browser steps instead,
   // which gates every step.
   "browser:run": "exec", "local:run": "exec",
+  // `live` starts the person's own coding agent, which runs what its model asks.
+  "browser:live": "exec", "local:live": "exec", "macos:live": "exec",
   "macos:script": "exec", "macos:intent": "exec", "macos:container": "exec",
   // issue #244: sudo runs an arbitrary command as root; reveal prints a secret
   // to a human and is refused for model callers anyway (INTERCEPTOR_MCP).

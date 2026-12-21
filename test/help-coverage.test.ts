@@ -92,6 +92,8 @@ describe("help coverage", () => {
     // entry point. Everything else must have a page.
     test(`help ${name}`, () => {
       const page = helpForCommand(name)
+      // The voice loop exists on a Mac only: elsewhere it is not a command and has no page.
+      if (name === "live" && process.platform !== "darwin") { expect(page).toBeNull(); return }
       expect(page, `no help page for '${name}'`).not.toBeNull()
       expect(page).toContain(`interceptor ${name}`)
     })

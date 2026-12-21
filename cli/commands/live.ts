@@ -159,6 +159,8 @@ async function useHarness(parsed: Parsed, jsonMode: boolean): Promise<number> {
     if (path && !existsSync(path)) throw new Error(`${path} does not exist`)
     const probe = readLiveConfig()
     if (path) (probe.harnesses ??= {})[id] = { ...probe.harnesses?.[id], path }
+    // An empty value clears a saved path, also one that no longer exists.
+    else if (path === "" && probe.harnesses?.[id]) delete probe.harnesses[id].path
     if (!findHarness(harness, probe)) throw new Error(`${harness.label} is not installed (looked for ${harness.bins.join(", ")} on PATH); pass --path <binary> if it lives elsewhere`)
   } else if (parsed.values["--model"] !== undefined || parsed.values["--args"] !== undefined || parsed.values["--path"] !== undefined) {
     throw new Error("--model, --args and --path belong to a harness: interceptor live use <id> --model <m>")
@@ -449,6 +451,7 @@ async function runLoop(parsed: Parsed, jsonMode: boolean): Promise<number> {
   const quit = () => {
     if (quitting) return
     quitting = true
+    transcribing?.abort()
     // Stopping the helper makes the poll in flight return, which ends the loop below. If the
     // loop is not polling yet (an agent still starting), nothing would return: leave anyway.
     void cleanUp().finally(() => process.exit(0))
@@ -461,6 +464,9 @@ async function runLoop(parsed: Parsed, jsonMode: boolean): Promise<number> {
   // a request runs, so a tap is seen during transcription and before a reply is spoken too.
   let stops = 0
   let runs = 0
+  /** The transcription in flight, so a stop ends it instead of waiting for it. */
+  let transcribing: AbortController | undefined
+  const stopAll = () => { stops++; transcribing?.abort() }
   const run = (heard: string, audio?: string) => {
     const current = session!, label = found.harness.label
     const previous = turn, mine = ++runs, born = stops
@@ -469,15 +475,17 @@ async function runLoop(parsed: Parsed, jsonMode: boolean): Promise<number> {
     const running: Promise<void> = (async () => {
       // The request before this one is being stopped. Waiting for that here, and not in the
       // event loop, means a tap that comes meanwhile is read at once.
+      // The recording is this request and nothing else: gone once read, or once the request is.
+      const discard = () => { if (audio?.includes("/interceptor-live/hold-")) rmSync(audio, { force: true }) }
       if (previous) await previous
-      if (mine !== runs) return // a newer request replaced this one while it waited
-      if (halted()) { say("stopped", { event: "stopped" }); await state("idle", "Stopped"); return }
+      if (mine !== runs) { discard(); return } // a newer request replaced this one while it waited
+      if (halted()) { discard(); say("stopped", { event: "stopped" }); await state("idle", "Stopped"); return }
       let text = heard
       if (audio && stt.engine === "whisper") {
-        const written = await whisperHear(stt, audio, vocab)
-        // Read once, then gone: the recording is this request and nothing else.
-        if (audio.includes("/interceptor-live/hold-")) rmSync(audio, { force: true })
-        if (written.error) say(`note: Whisper did not run (${written.error}); using the Mac's recognizer for this request`)
+        const stop = transcribing = new AbortController()
+        const written = await whisperHear(stt, audio, vocab, stop.signal).finally(() => { if (transcribing === stop) transcribing = undefined; discard() })
+        if (written.error === "stopped") { /* said below */ }
+        else if (written.error) say(`note: Whisper did not run (${written.error}); using the Mac's recognizer for this request`)
         else text = written.text
       }
       if (mine !== runs) return
@@ -571,7 +579,7 @@ async function runLoop(parsed: Parsed, jsonMode: boolean): Promise<number> {
           break
         }
         case "tap":
-          stops++
+          stopAll()
           if (turn && session) session.cancel()
           void bridge({ type: "macos_speak", sub: "stop" }).catch(() => {})
           break
@@ -593,7 +601,7 @@ async function runLoop(parsed: Parsed, jsonMode: boolean): Promise<number> {
             break
           }
           // Whatever was on its way to the old agent stops here.
-          stops++
+          stopAll()
           if (turn && session) { session.cancel(); await turn }
           // The old agent is closed and forgotten before the new one starts. If the new one
           // does not come up there is no agent, and a request says so.
