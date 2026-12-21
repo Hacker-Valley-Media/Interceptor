@@ -204,6 +204,21 @@ describe("IosWebManager device resolution", () => {
     }
   })
 
+  test("status for a named session whose page has closed says closed; acting on it still finds no live session", async () => {
+    const { mgr } = twoPhones()
+    for (const state of (mgr as any).devices.values()) {
+      const session = state.sessions.get("iws_first")
+      if (session) session.targetClosed = true
+    }
+    const status = await mgr.handle({ type: "ios_web_status", sessionId: "iws_first" })
+    expect(status.success).toBe(true)
+    expect(JSON.stringify(status.data)).toContain('"closed":true')
+    for (const type of ["ios_web_click", "ios_web_screenshot"]) {
+      expect(await mgr.handle({ type, ref: "w1", sessionId: "iws_first" }), type)
+        .toMatchObject({ success: false, data: { code: "session_not_found" } })
+    }
+  })
+
   test("unknown and conflicting routes never fall back to a different phone", async () => {
     const { mgr, first, work } = twoPhones()
     for (const [context, fields] of [

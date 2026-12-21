@@ -134,6 +134,14 @@ for dep in $(otool -L "$APP_BINARY" | awk '$1 ~ /^@rpath\/.*\.dylib$/ { print $1
   echo "==> Embedded $(basename "$dep")"
 done
 
+# The brand files the status pill of `interceptor live` uses (logo, Montserrat, Raleway):
+# the same ones the CLI's branded windows embed.
+if [ -d "$PROJECT_DIR/assets/brand" ]; then
+  mkdir -p "$APP_DIR/Contents/Resources/brand"
+  cp "$PROJECT_DIR/assets/brand/"*.ttf "$PROJECT_DIR/assets/brand/"*.png "$APP_DIR/Contents/Resources/brand/"
+  echo "==> Copied brand files into Contents/Resources/brand"
+fi
+
 # Copy bundled Core ML models into the .app's Resources directory.
 # We put them under Contents/Resources/ (rather than letting SwiftPM
 # generate a nested resource bundle) because nested SwiftPM bundles lack

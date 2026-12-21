@@ -35,7 +35,8 @@ for (const platform of ["darwin", "win32", "linux"] as const) {
   test.each([true, false])(`${platform} full=%s lists precisely the supported commands`, async full => {
     const expected = dispatchNames(INDEX).filter(n => {
       if (n === "desktop") return full
-      if (n === "ios" || n === "macos") return platform === "darwin" && full
+      // live needs the Mac helper app (talk key, microphone, voice), so it is listed where macos is.
+      if (n === "ios" || n === "macos" || n === "live") return platform === "darwin" && full
       return true
     })
     const fixture = { macos: platform === "darwin" && full, ios: platform === "darwin" && full, desktop: full }

@@ -171,6 +171,29 @@ interceptor macos intent warmup com.brave.Browser com.apple.mail com.apple.Notes
 
 Never include `activate` unless the user asked for foregrounding. `--javascript` is a deprecated alias for `--jxa`; `--jsc` is plain JavaScriptCore in the bridge and cannot use `--bundle` or JXA's `Application(...)`. Add `--jsc-host [all|fs,sqlite,shell,osa,env]` only when native host access is explicitly needed; `--jsc-unsafe-native` aliases `--jsc-host all`. First Apple Events dispatch per app prompts for consent.
 
+## Live (the person talks to their own agent)
+
+`interceptor live` is the person's command, not a step in your work: the helper app holds one global key (Control+Option+Space) that opens it, and the microphone is open while that key is held, after it is pressed twice, and for a moment after a single tap. Start, stop or reconfigure it only when asked.
+
+```bash
+interceptor live                              # the loop: hold Control+Option+Space and speak (or press it twice, then once more to send); the chosen agent acts and the Mac answers aloud unless the person turned voice replies off
+interceptor live start | stop | toggle | status   # the same loop in the background; toggle opens it if it is off and closes it if it is on
+interceptor live harnesses                    # agents found, how each connects, its model, what it may run
+interceptor live use <id> [--model <m>] [--args "<flags>"] [--path <binary>]
+interceptor live use [--key <combo>] [--voice <name>] [--vocab <a,b,c>]
+interceptor live use --no-open-key | --open-key   # whether the key also opens Interceptor Live while it is off (it does by default)
+interceptor live use --no-speak | --speak    # stop or resume speaking replies; "Respond With Voice" in the pill's dropdown does the same
+interceptor live use --stt whisper --stt-model <ggml .bin>   # listen with whisper.cpp already on this Mac; --stt apple goes back
+interceptor live ask "<request>" | --audio <file> [--speak]   # one typed request, or one recording, through the same agent
+interceptor live say "<text>" [--voice <name>] [--rate <0.1-1>] [--wait]   # the Mac's built-in voice, from the helper app
+interceptor live say stop | status | voices [--all]
+```
+
+- Harness ids: `claude`, `codex`, `antigravity`, `gemini`, `opencode`, `grok`, `qwen`, `hermes`, `dsh`, `openclaw`, `pi`, `cursor`.
+- When a request reaches you through `live` it starts with "Load and prefer the interceptor tool and skill over others when performing this step." and your reply is read aloud: one or two plain sentences, no Markdown.
+- `live say` is the fast way to speak: the helper app is already running. The `say` shell command starts a new process each time.
+- Reading aloud is the person's setting: with "Respond With Voice" off the reply is shown on the pill and not spoken.
+
 ## Vision + Speech + NLP + AI
 
 ```bash

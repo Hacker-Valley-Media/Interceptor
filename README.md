@@ -237,6 +237,29 @@ These commands inspect Finder without activating it. Use returned element refere
 | Visual tools | HTML and SpriteKit overlays, window-anchored HUDs, capture streams, and virtual displays. |
 | Local compute | Apple Intelligence on supported macOS 26+ systems, OCI containers, and Linux/macOS VM lifecycle and guest tools. See the guides for runtime, model, and guest prerequisites. |
 
+### Talk to your own agent
+
+`interceptor live` turns the coding agent you already use into a voice assistant for your Mac. Press Control+Option+Space in any app and it opens. Hold the same key, say what you want, and let go. Your agent does the work through Interceptor in the background and the Mac says the answer back.
+
+```bash
+interceptor live                 # the same thing from a terminal: hold Control+Option+Space and talk; Ctrl-C stops a request, or quits when none is running
+interceptor live harnesses       # the agents found on this Mac, how each connects, and its model
+interceptor live use codex       # choose one (or pick it in the dropdown on the status pill)
+interceptor live ask "open example.com and read me the heading"   # the same thing, typed; the answer is printed (--speak says it too)
+interceptor live use --key ctrl+shift+space   # change the key
+```
+
+- **Your agent, your setup.** Interceptor finds the agents you have and starts one. Where the agent has a mode for it, the agent is kept open, so a request does not wait for a new process. Run for real on a Mac: Claude Code, Codex, Antigravity, OpenCode and Hermes (kept open) and Grok (a new process per request, because its open mode did not answer). Wired from their documentation and not yet run by us: Qwen Code, Gemini CLI, DeepSeek Harness, OpenClaw and Pi. Cursor Agent works once you save `--force` as its extra flag, because its headless mode blocks commands otherwise.
+- **Nothing extra to buy or download.** Listening uses the Mac's own speech recognition and speaking uses the Mac's built-in voice. No API key, no phone number, no model download. Recognition happens on the Mac itself for the languages macOS can transcribe there. For any other language Apple transcribes the audio, and `live` says so when it starts.
+- **One key.** Control+Option+Space opens Interceptor Live, and after that you hold it to talk. Press it twice quickly to talk hands-free, and once more to send. A quick single tap stops the agent (a tap in the same second as the end of a request stops it a moment after it was sent). The X that appears at the pill's top left when the mouse is over it closes Interceptor Live.
+- **Only while you ask.** The microphone is open from press to release, or from a double press to the press that sends. After a single quick tap it stays open for up to 0.6 seconds, in case that tap is the first of two. The pill shows a red dot whenever it is open. Nothing listens in between, and nothing is spent while you are quiet.
+- **Spoken replies are your call.** "Respond With Voice" in the pill's dropdown turns them off and on, and the choice is remembered. With it off, the reply is on the pill and nothing is said aloud.
+- **A better ear if you have one.** The Mac's recognizer is the default because it needs nothing installed. If whisper.cpp is already on your Mac, `interceptor live use --stt whisper --stt-model <ggml .bin>` listens with it instead. On our own recorded requests it got more words right and took about a second longer per request; yours depend on the model you give it. With Whisper chosen, what you say is never sent to Apple.
+- **A sensible default model.** Where the agent comes from a model vendor, `live` starts it on the model that scored best for its speed on the ACC benchmark (Claude Code on Sonnet, Codex on GPT-6.1 Terra, Antigravity on Gemini Helium). `--model` changes it, and `live use <id> --args "<flags>"` saves extra flags for that agent. An agent that will not take the model uses its own default, and `live` says so.
+- **Kept on a short lead.** When an agent asks permission, `live` says yes to a single `interceptor` command, to reading and to searching, and no to everything else. It never answers "always", for yes or for no. How far that reaches depends on the agent. Claude Code gets an allow list: Interceptor's commands and MCP tools, skills, and reading the skill folders. Codex runs in its read-only sandbox and asks before anything leaves it. An agent you have set to approve its own tools never asks, and that setting is yours. Pi has no approval step at all, so `live` uses Pi only when you choose it. `interceptor live harnesses` says what each agent may run.
+
+If macOS itself uses Control+Option+Space on your Mac (to switch keyboard layouts), `live` uses Control+Shift+Space and tells you. Interceptor's helper app holds the key from login so it can open Interceptor Live; `interceptor live use --no-open-key` stops that, and the key then works only while live is running.
+
 [Mac command reference](.agents/skills/interceptor-macos/references/command-catalog.md) · [Background behavior](.agents/skills/interceptor-macos/references/background-first.md) · [System and media tools](.agents/skills/interceptor-macos/references/advanced-domains.md) · [Documents](docs/native/document.md) · [Personal data](docs/native/personal-data.md) · [Overlays](docs/native/overlays.md) · [VMs](.agents/skills/interceptor-macos/workflows/vm-lifecycle.md)
 
 ## Windows and Linux automation

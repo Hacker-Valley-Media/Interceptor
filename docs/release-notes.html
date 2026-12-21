@@ -27,6 +27,39 @@
 </head>
 <body>
 <main>
+  <section data-sparkle-version="2.1.33">
+    <h2>Interceptor 2.1.33</h2>
+    <time datetime="2026-12-21">December 21, 2026</time>
+    <h3>Talk to your own agent</h3>
+    <ul>
+      <li><code>interceptor live</code> turns the coding agent you already use into a voice assistant for your Mac. Press Control+Option+Space in any app and it opens. Hold the same key, say what you want, and let go. Your agent does the work through Interceptor in the background and the Mac says the answer back in a sentence or two.</li>
+      <li>Press the key twice quickly and you can let go: it keeps listening while you talk, and one more press sends. Holding the key still works the same as before.</li>
+      <li>It works with the agent you have. <code>interceptor live harnesses</code> lists the ones on your Mac. <code>live</code> picks one by itself. Where the agent has a mode for it, the agent is started once and kept open, so a request does not wait for a new process. Run for real: Claude Code, Codex, Antigravity, OpenCode and Hermes. Wired from their documentation and not yet run by us: Qwen Code, Gemini CLI, DeepSeek Harness, OpenClaw and Pi.</li>
+      <li>Nothing extra to buy or download. Listening uses the Mac's own speech recognition and speaking uses the Mac's built-in voice. Recognition happens on the Mac itself for the languages macOS can transcribe there. For any other language Apple transcribes the audio, and <code>live</code> says so when it starts.</li>
+      <li>The microphone is open only from a press to its release, or from a double press to the press that sends. After a single quick tap it stays open for up to 0.6 seconds, in case that tap is the first of two. The pill shows a red dot whenever it is open.</li>
+      <li>A small pill at the top of the screen shows what is happening (listening, thinking, the command being run, the reply) and has a dropdown to switch agents. It never takes focus. A quick tap of the key stops the agent and the voice. A tap that comes in the same second as the end of a request can reach the agent a moment after the request does: the request is then stopped, not answered. Move the mouse over the pill and an X appears at its top left: click it to close Interceptor Live.</li>
+      <li>Where an agent comes from a model vendor, <code>live</code> starts it on the model that scored best for its speed on the ACC benchmark: Claude Code on Sonnet, Codex on GPT-6.1 Terra, Antigravity on Gemini Helium, Grok on grok-4.7. <code>--model</code> changes it. <code>interceptor live use &lt;id&gt; --args "&lt;flags&gt;"</code> saves extra flags for an agent.</li>
+      <li>When an agent asks permission, <code>live</code> says yes to a single <code>interceptor</code> command, to reading and to searching, and no to everything else. It never answers "always", for yes or for no. How far that reaches depends on the agent. Claude Code gets an allow list: Interceptor's commands and MCP tools, skills, and reading the skill folders. Codex runs in its read-only sandbox and asks before anything leaves it. An agent you have set to approve its own tools never asks, and that setting is yours. Pi has no approval step at all, so <code>live</code> uses Pi only when you choose it.</li>
+      <li>The key is yours to change: <code>interceptor live use --key ctrl+shift+space</code>. If macOS uses Control+Option+Space on your Mac to switch keyboard layouts, <code>live</code> uses Control+Shift+Space by itself and says so.</li>
+      <li>The key is held by Interceptor's helper app from login, which is how it can open Interceptor Live when nothing is running. If you would rather it did not take the key until you start live yourself, run <code>interceptor live use --no-open-key</code>.</li>
+      <li>"Respond With Voice" in the pill's dropdown turns spoken replies off and on, and the choice is remembered. <code>interceptor live use --no-speak</code> and <code>--speak</code> do the same from a terminal.</li>
+      <li>If whisper.cpp is already on your Mac, <code>interceptor live use --stt whisper --stt-model &lt;ggml .bin&gt;</code> listens with it instead of the Mac's recognizer. On our own recorded requests it got more words right and took about a second longer per request. With Whisper chosen, what you say is never sent to Apple. Nothing is downloaded or bundled.</li>
+      <li><code>interceptor live ask "&lt;request&gt;"</code> sends one typed request through the same agent and prints the answer; <code>--speak</code> says it too. <code>interceptor live ask --audio &lt;file&gt;</code> sends a recording instead.</li>
+      <li><code>interceptor live say "&lt;text&gt;"</code> speaks in the Mac's built-in voice from the helper app, which is already running, so it starts speaking at once. The <code>say</code> shell command starts a new process each time.</li>
+    </ul>
+    <h3>Fixed</h3>
+    <ul>
+      <li><code>interceptor macos listen start --device &lt;id&gt;</code> no longer ends the helper app when that microphone runs at a different sample rate from the Mac's default input. It also hears that microphone now: before, it received no audio from it.</li>
+    </ul>
+    <h3>Not in this release</h3>
+    <ul>
+      <li><code>live</code> is for the Mac with the Full package. There is no wake word, no voice away from the Mac, and no <code>live</code> on Windows or Linux yet.</li>
+      <li>Grok's own open mode did not answer in testing (Grok 1.0.116), so <code>live</code> starts a new Grok process per request, which is slower. Cursor's headless mode blocks commands unless you save <code>--force</code> as an extra flag.</li>
+      <li>The Mac's on-device recognizer is the weaker listener: on one person's recorded requests it got about one word in five wrong, where Whisper got far fewer. Use the Whisper option if you have it.</li>
+      <li>On a busy Mac an agent can take from several seconds to over a minute to start. The pill says "Starting…" until it is ready.</li>
+      <li>Hermes, stopped while one of its own commands is still running, can answer the next request with "Queued for the next turn" instead of doing it. Wait for the command to end, or close Interceptor Live with the X and open it again.</li>
+    </ul>
+  </section>
   <section data-sparkle-version="2.1.32">
     <h2>Interceptor 2.1.32</h2>
     <time datetime="2026-12-18">December 18, 2026</time>

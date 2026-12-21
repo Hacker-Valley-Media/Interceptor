@@ -567,6 +567,17 @@ describe("on Windows and Linux", () => {
   const deleted = () => [ONE_CHIP, ONE_CHIP, `${ONE_CHIP}\n${MENU}`, CHIP_GONE, CHIP_GONE]
 
   for (const host of [WINDOWS, LINUX]) {
+    test(`${host.platform}: with two browser windows and refs that change on every read, the group is still deleted`, async () => {
+      const two = (first: string, second: string, rest: string) => `[${first}] window "Target"\n` + rest + `\n[${second}] window "Other"`
+      const { send, calls } = fakeBridge({ windows: 2, trees: [
+        two("e100", "e900", ONE_CHIP), two("e100", "e900", ONE_CHIP), two("e101", "e901", ONE_CHIP + "\n" + MENU),
+        two("e102", "e902", ONE_CHIP + "\n" + CONFIRM), two("e103", "e903", CHIP_GONE), two("e104", "e904", CHIP_GONE),
+      ] })
+      const r = await runGroupPrune({ dryRun: false, allowFrontmost: false }, send, host)
+      expect(calls.filter(c => c.startsWith("press:"))).toEqual(["press:e23166", "press:e42"])
+      expect(r.success).toBe(true)
+    })
+
     test(`${host.platform}: changing refs in a single window keep the original confirmation flow`, async () => {
       const chip = '[e100] window "Target"\n' + ONE_CHIP
       const menu = chip.replace("e100", "e101") + "\n" + MENU

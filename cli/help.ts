@@ -66,6 +66,8 @@ const COMMAND_HELP: Record<string, string> = {
 // "  interceptor <cmd> ". User types `interceptor <cmd> --help` (or `-h`) and
 // gets exactly the slice for that command.
 export function helpForCommand(cmd: string, sub?: string): string | null {
+  // The voice loop exists on a Mac only: elsewhere it is not a command, so it has no page.
+  if (cmd === "live" && process.platform !== "darwin") return null
   if ((cmd === "desktop" || cmd === "macos") && sub === "stream") return [
     `interceptor ${cmd} stream start [--app <name> | --window <native-id> | --display <native-id>]`,
     `interceptor ${cmd} stream record start [--sid <sid>] --media [--record-audio none|system]`,
@@ -171,14 +173,14 @@ const MAP_BROWSER = `BROWSER — a signed-in Chrome/Brave profile, background ta
   Read text  text (visible innerText) · text --markdown (keeps headings/tables) · html <ref> (raw markup)
   Structure  tree (a11y refs) · find "<q>" (current-page text + elements) · state · diff · read --viewport (only what is on screen)
   Web        websearch "<q>" (configured default provider → managed background tab + page read)
-  Extract    table · links · images · forms · query <css> · exists · count · attr · style      structured JSON; query returns at most 20 plus count/returned/truncated
+  Extract    table · links · images · forms · query <css> · exists · count · attr · style  structured JSON; query returns at most 20 plus count/returned/truncated
   Act        act <ref> · click · type · select · focus · hover · drag · dblclick · rightclick · check · keys · scroll
   Navigate   navigate <url> · back · forward · scroll · wait --text|--gone|--url "<t>" · wait --selector <css> · wait <ms> · wait-stable
   Check      verify --text|--url|--selector … (page) · verify --file <path>${process.platform === "darwin" ? ` · verify --app <name> --ax-text "<t>"` : ""}   passed / failed / unverifiable, exit 0/1/2
              run -   many commands in one call, one per line; 'expect <verify flags>' lines check results; stops at the first failure
   Tabs       tabs · tab new|close|switch · window · frames · session · group (per-agent isolation) · contexts
   Network    net (passive log → HAR/pcapng) · headers · override (rewrite requests) · sse
-  Capture    screenshot [--element <ref>] · canvas · ocr · save --out <path> <expr>  (page bytes straight to disk) · eval <js> [--main]
+  Capture    screenshot [--element <ref>] · canvas · ocr · save --out <path> <expr> (page bytes straight to disk) · eval <js> [--main]
   Data       cookies · storage · history · bookmarks · downloads · clipboard · clear
   Record     monitor (record → replay) · scene (canvas / rich editors) · batch (many actions, one call) · brand`
 
@@ -803,6 +805,19 @@ macOS Bridge (full install only):
   interceptor macos nlp similar "<word1>" "<word2>"
   interceptor macos ai status|prompt "<prompt>"
 
+  Talk to your own agent (voice):
+  interceptor live                           Hold Control+Option+Space and speak, or press it twice to talk hands-free: your agent does it through Interceptor and answers aloud
+  interceptor live start|stop|toggle|status  Run the loop in the background, stop it, flip it, or see whether it is on
+  interceptor live harnesses                 Agents found on this Mac, how each connects, its model and what it may run
+  interceptor live use <id> [--model <m>] [--args "<flags>"] [--path <binary>]   Choose the agent; save its model and extra flags
+  interceptor live use [--key <combo>] [--voice <name>] [--vocab <a,b,c>]     Save the key, the voice, and names to listen for
+  interceptor live use --no-open-key | --open-key   Stop or resume the key opening Interceptor Live while it is off (it opens it by default)
+  interceptor live use --no-speak | --speak  Stop or resume speaking replies; "Respond With Voice" on the pill does the same
+  interceptor live use --stt whisper --stt-model <ggml .bin>   Listen with whisper.cpp already on this Mac (slower, and audio is never sent to Apple); --stt apple goes back
+  interceptor live ask "<request>" | --audio <file> [--speak]   One typed request, or one recording, through the same agent
+  interceptor live say "<text>" [--voice <name>] [--rate <0.1-1>] [--wait]   Speak in the Mac's built-in voice; say stop|status|voices [--all]
+  interceptor live --harness <id> --model <m> --args "<flags>" --key <combo> --stt apple|whisper --no-speak --no-pill --no-warm --cwd <dir> --device <mic id>
+
   Recording & Replay:
   interceptor macos monitor start [--instruction "<intent>"]
                                   [--task "<task|taskId>"] [--mode human-observe|human-teach|agent-record|mixed]
@@ -937,7 +952,7 @@ const HELP_IOS = `  iOS — automate your iPhone (Xcode-signed device runner):
   interceptor ios capabilities [--on <name>]                        Native operations and OS availability
   interceptor ios element <ref> tap|double-tap|two-finger-tap|reveal | swipe <direction> | pinch <scale> | rotate <radians> | slider <0..1> | picker <value> [--velocity N]
   interceptor ios key <key> [--modifiers command,shift]             Single key; modifiers on physical iOS 27+
-  interceptor ios device open <url> [--app <bundle>] | appearance light|dark|unspecified | orientation portrait|portrait-upside-down|landscape-left|landscape-right | location <lat> <lon>|clear | siri "text" | present
+  interceptor ios device open <url> [--app <bundle>] (a bare host or host:port gets https://; write an app link as scheme://…) | appearance light|dark|unspecified | orientation portrait|portrait-upside-down|landscape-left|landscape-right | location <lat> <lon>|clear | siri "text" | present
   interceptor ios audit [--app <bundle>]                            Structured accessibility issues (iOS 17+)
   interceptor ios authorization reset <bundle> <resource>           Reset one permission (destructive)
   interceptor ios voiceover status|enable|disable|next|previous|in|out|speech  iOS 27+ only

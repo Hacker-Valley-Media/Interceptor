@@ -25,6 +25,7 @@ Use this as the routing skill before loading a surface-specific skill.
 | Open or control a named app | `interceptor-desktop` | <!-- os:win32,linux -->
 | Backgrounded, occluded, minimized, or cross-Space app capture | `interceptor-macos` | <!-- os:darwin -->
 | Deep web research: investigate a topic across many sources with breadth + verification | `interceptor-research` |
+| The person wants to talk to their agent by voice (hold a key, speak, hear the answer) | `interceptor live`, which is theirs to start: see `interceptor help live` | <!-- os:darwin -->
 | Owned physical iPhone, app automation, runner state and device services | `interceptor-ios` | <!-- os:darwin -->
 | Capabilities added by an installed extension (operator-supplied) | run `interceptor extensions list`, then load the extension's own skill (`interceptor-ext-<name>`) |
 
