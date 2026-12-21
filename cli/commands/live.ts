@@ -560,8 +560,9 @@ async function runLoop(parsed: Parsed, jsonMode: boolean): Promise<number> {
       }
       switch (event.event) {
         case "utterance": {
-          // A new request stops the one in flight. Not awaited here: see run().
-          if (turn && session) session.cancel()
+          // A new request stops the one in flight, also while it is still being transcribed.
+          // Not awaited here: see run().
+          if (turn && session) { transcribing?.abort(); session.cancel() }
           const text: string = event.text ?? ""
           const audio: string | undefined = stt.engine === "whisper" && typeof event.audio === "string" ? event.audio : undefined
           // Said to one agent, it is not handed to another: the dropdown changed before it arrived.

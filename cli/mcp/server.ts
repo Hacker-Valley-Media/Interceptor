@@ -356,7 +356,7 @@ export function buildServer(platform: string = process.platform): McpServer {
       return { content: [{ type: "text", text: "interceptor_raw is disabled. Operator must relaunch with INTERCEPTOR_MCP_ALLOW=raw." }], isError: true }
     }
     // Match CLI dispatch after global flags, retaining the original argv below.
-    const args = buildFilteredArgs(a.args)
+    const args = buildFilteredArgs(expandFlagBundles(a.args).args)
     let surface: Surface = "browser", verb = args[0] || "", rest = args.slice(1)
     if (args[0] === "macos") { surface = "macos"; verb = args[1] || ""; rest = args.slice(2) }
     else if (args[0] === "desktop") { surface = "desktop"; verb = args[1] || ""; rest = args.slice(2) }
