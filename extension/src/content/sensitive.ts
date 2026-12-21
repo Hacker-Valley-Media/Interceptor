@@ -77,7 +77,8 @@ export function textBoxVisible(box: Element): boolean {
 /** Mask before truncation, including snapshots that may outlive the value. */
 export function safeValue(el: Element): string {
   if (isReadOnlyTextBox(el) && !textBoxVisible(el)) return ""
-  const value = (el as HTMLInputElement).value || ""
+  const raw = (el as { value?: unknown }).value
+  const value = raw === undefined || raw === null ? "" : String(raw)
   const sensitive = isSensitive(el)
   return value && sensitive ? SECURE_MASK : value
 }

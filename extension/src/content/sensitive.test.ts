@@ -205,3 +205,14 @@ test("a type change on a public help wrapper keeps its label readable", async ()
     expect(safeText(wrapper)).toBe("Public help label")
   } finally { observer.disconnect() }
 })
+
+test("numeric element values coerce to strings so .slice() never throws", () => {
+  document.body.innerHTML = '<meter id="m" tabindex="0" value="0.5"></meter><meter id="m0" tabindex="0" value="0"></meter><progress id="p" tabindex="0" value="42" max="100"></progress>'
+  const meter = document.getElementById("m")!
+  const zeroMeter = document.getElementById("m0")!
+  const progress = document.getElementById("p")!
+  expect(typeof safeValue(meter)).toBe("string")
+  expect(safeValue(meter).slice(0, 40)).toBe("0.5")
+  expect(safeValue(zeroMeter).slice(0, 40)).toBe("0")
+  expect(safeValue(progress).slice(0, 40)).toBe("42")
+})
