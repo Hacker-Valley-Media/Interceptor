@@ -318,6 +318,8 @@ export async function resolveSecret(vault: Vault, name: string, target: SecretTa
   if (!targetAllowed(meta.targets, target)) {
     throw new SecretError("target_denied", `secret '${name}' is not allowed for ${describeTarget(target)} (targets: ${meta.targets.join(", ")})`)
   }
+  const policy = (m: SecretMeta) => JSON.stringify([m.kind, m.gate, m.targets, m.createdAt, m.updatedAt])
+  const checked = policy(meta)
   let gated = false
   // reveal is always gated, whatever the secret's own gate says.
   const needsGate = opts.alwaysGate || target.kind === "reveal" || (meta.gate !== "none" && !isUnlocked(name))
@@ -329,14 +331,6 @@ export async function resolveSecret(vault: Vault, name: string, target: SecretTa
     })
     if (!res.ok) throw new SecretError("gate_denied", res.error || `release of '${name}' was not approved`)
     gated = true
-    // The prompt can stay open for minutes. Work from the policy as it is now,
-    // so a change made meanwhile is honored and not written back over.
-    const approved = JSON.stringify([meta.kind, meta.gate, meta.targets, meta.createdAt, meta.updatedAt])
-    file = loadMeta(opts.metaPath)
-    meta = file.secrets[name]
-    if (!meta || JSON.stringify([meta.kind, meta.gate, meta.targets, meta.createdAt, meta.updatedAt]) !== approved) {
-      throw new SecretError("gate_denied", `secret '${name}' changed while approval was pending; nothing was released`)
-    }
   }
   let value: string | null
   await opts.beforeRead?.()
@@ -348,13 +342,14 @@ export async function resolveSecret(vault: Vault, name: string, target: SecretTa
     try { value = await freshTotpCode(value, opts.clock, opts.afterWait) }
     catch (err) { throw err instanceof SecretError ? err : new SecretError("invalid_totp", (err as Error).message) }
   }
+  // The prompt can stay open for minutes. Release only under the policy that
+  // was checked, and never write a stale copy back over a newer one.
   file = loadMeta(opts.metaPath)
-  if (file.secrets[name]) {
-    meta = file.secrets[name]
-    meta.lastReleasedAt = Date.now()
-    meta.releases = (meta.releases ?? 0) + 1
-    saveMeta(file, opts.metaPath)
-  }
+  meta = file.secrets[name]
+  if (!meta || policy(meta) !== checked) throw new SecretError("gate_denied", `secret '${name}' changed while its release was pending; nothing was released`)
+  meta.lastReleasedAt = Date.now()
+  meta.releases = (meta.releases ?? 0) + 1
+  saveMeta(file, opts.metaPath)
   return { value, meta, gated }
 }
 

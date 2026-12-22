@@ -827,14 +827,15 @@ async function deliverWithSecret(id: string, action: Record<string, unknown>, re
   }
   catch (err) { reply({ success: false, error: (err as Error).message,code:(err as {code?:string}).code }); return }
 
-  const beforeRead=macDialogBinding?.beforeRead??nativeBinding?.beforeRead??iosBeforeRead
+  // A prompt can stay open while the page navigates or another app comes forward.
   const sameTarget = async () => {
     const now = await targetForAction(action, actionType, request)
     if (now.kind !== target.kind || now.id !== target.id) throw new secrets.SecretError("target_denied", `the destination changed from ${secrets.describeTarget(target)} to ${secrets.describeTarget(now)}; nothing was typed`)
   }
+  const recheck=macDialogBinding?.beforeRead??nativeBinding?.beforeRead??iosBeforeRead??sameTarget
   let value: string
   try {
-    const res = await secrets.resolveSecret(await activeVault(), name, target, { gate: gateViaBridge, session, beforeRead, afterWait: beforeRead ?? sameTarget })
+    const res = await secrets.resolveSecret(await activeVault(), name, target, { gate: gateViaBridge, session, beforeRead: recheck, afterWait: recheck })
     value = res.value
     emitEvent("secret_release", { requestId: id, name, target: secrets.describeTarget(target), action: actionType, outcome: "released", gated: res.gated })
   } catch (err) {
