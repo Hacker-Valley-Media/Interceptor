@@ -810,6 +810,7 @@ macOS Bridge (full install only):
   interceptor live start|stop|toggle|status  Run the loop in the background, stop it, flip it, or see whether it is on
   interceptor live harnesses                 Agents found on this Mac, how each connects, its model and what it may run
   interceptor live use <id> [--model <m>] [--args "<flags>"] [--path <binary>]   Choose the agent; save its model and extra flags
+  interceptor live use <id> --path ""          Forget a saved binary path and look on PATH again
   interceptor live use [--key <combo>] [--voice <name>] [--vocab <a,b,c>]     Save the key, the voice, and names to listen for
   interceptor live use --no-open-key | --open-key   Stop or resume the key opening Interceptor Live while it is off (it opens it by default)
   interceptor live use --no-speak | --speak  Stop or resume speaking replies; "Respond With Voice" on the pill does the same

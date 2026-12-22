@@ -14,7 +14,7 @@ import { sendCommand, type Action } from "../transport"
 import { bridgePreflightFailure } from "./macos"
 import {
   HARNESSES, buildPrompt, chooseHarness, findHarness, harnessById, installedHarnesses, liveHome, modelFor,
-  readLiveConfig, saveLiveConfig, speakable, splitArgs, type Found, type HarnessKind, type LiveConfig,
+  isExecutableFile, notInstalled, readLiveConfig, saveLiveConfig, speakable, splitArgs, type Found, type HarnessKind, type LiveConfig,
 } from "../live/harnesses"
 import { closeAllSessions, openSession, type Session } from "../live/sessions"
 import { resolveStt, whisperHear } from "../live/stt"
@@ -157,11 +157,12 @@ async function useHarness(parsed: Parsed, jsonMode: boolean): Promise<number> {
     if (!harness) throw new Error(`no harness named ${id}; choose one of: ${HARNESSES.map(h => h.id).join(", ")}`)
     const path = parsed.values["--path"]
     if (path && !existsSync(path)) throw new Error(`${path} does not exist`)
+    if (path && !isExecutableFile(path)) throw new Error(`${path} is not an executable file`)
     const probe = readLiveConfig()
     if (path) (probe.harnesses ??= {})[id] = { ...probe.harnesses?.[id], path }
     // An empty value clears a saved path, also one that no longer exists.
     else if (path === "" && probe.harnesses?.[id]) delete probe.harnesses[id].path
-    if (!findHarness(harness, probe)) throw new Error(`${harness.label} is not installed (looked for ${harness.bins.join(", ")} on PATH); pass --path <binary> if it lives elsewhere`)
+    if (!findHarness(harness, probe)) throw new Error(probe.harnesses?.[id]?.path ? notInstalled(harness, probe) : `${notInstalled(harness, probe)}; pass --path <binary> if it lives elsewhere`)
   } else if (parsed.values["--model"] !== undefined || parsed.values["--args"] !== undefined || parsed.values["--path"] !== undefined) {
     throw new Error("--model, --args and --path belong to a harness: interceptor live use <id> --model <m>")
   }

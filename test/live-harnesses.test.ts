@@ -1,7 +1,7 @@
 // `interceptor live`: the harness table, detection, saved settings, the prompt, and the rule
 // that decides what an agent may run.
 import { describe, expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
@@ -64,6 +64,13 @@ describe("detection", () => {
     const real = process.execPath
     expect(findHarness(harnessById("pi")!, { harnesses: { pi: { path: real } } }, which([]))?.path).toBe(real)
     expect(findHarness(harnessById("pi")!, { harnesses: { pi: { path: "/no/such/pi" } } }, which(["pi"]))).toBeNull()
+  })
+
+  test("a stale saved path is named, with how to replace or clear it, instead of a PATH search", () => {
+    const live = { harness: "codex", harnesses: { codex: { path: "/no/such/codex" } } }
+    const choose = () => chooseHarness(undefined, live, which(["codex"]))
+    expect(choose).toThrow("saved path /no/such/codex is not an executable file")
+    expect(choose).toThrow('interceptor live use codex --path ""')
   })
 
   test("the model: command line, then saved, then the benchmark default, then none", () => {
@@ -370,6 +377,29 @@ describe("settings saved with live use", () => {
     const set = await use({}, "--voice", "Samantha", "--vocab", "Kubernetes, Qwen")
     expect(set.saved).toEqual({ live: { voice: "Samantha", vocab: ["Kubernetes", "Qwen"] } })
     expect((await use(set.saved, "--voice", "", "--vocab", "")).saved).toEqual({ live: {} })
+  })
+
+  test("a path that is a directory is refused and the saved path is kept", async () => {
+    const start = { live: { harness: "codex", harnesses: { codex: { path: process.execPath } } } }
+    const result = await use(start, "codex", "--path", tmpdir())
+    expect(result.code).toBe(1)
+    expect(result.errors.join("\n")).toContain("is not an executable file")
+    expect(result.saved).toEqual(start)
+  })
+
+  // Windows has no execute bit, and making a symlink there needs extra rights.
+  test.skipIf(process.platform === "win32")("a file that cannot be run is refused, and a symlink to one that can is accepted", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "live-path-")), plain = join(dir, "plain"), link = join(dir, "link")
+    writeFileSync(plain, "")
+    chmodSync(plain, 0o600)
+    const start = { live: { harness: "codex", harnesses: { codex: { path: process.execPath } } } }
+    const refused = await use(start, "codex", "--path", plain)
+    expect(refused.code).toBe(1)
+    expect(refused.saved).toEqual(start)
+    symlinkSync(process.execPath, link)
+    const accepted = await use(start, "codex", "--path", link)
+    expect(accepted.code).toBe(0)
+    expect(accepted.saved.live.harnesses.codex.path).toBe(link)
   })
 })
 

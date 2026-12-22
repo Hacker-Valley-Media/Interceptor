@@ -6,7 +6,7 @@
  * binary, a model flag and extra arguments. A voice request cannot wait for a new process
  * each time, so every harness that has an open-connection mode is started in it.
  */
-import { existsSync } from "node:fs"
+import { accessSync, constants, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { readUserConfig, writeUserConfig, userConfigPath } from "../../shared/user-config"
@@ -173,9 +173,25 @@ export function saveLiveConfig(change: (live: LiveConfig) => void, path = userCo
 
 export type Found = { harness: Harness; path: string; saved: SavedHarness }
 
+/** A file, or a link to one, that this user may run. */
+export function isExecutableFile(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK)
+    return statSync(path).isFile()
+  } catch { return false }
+}
+
+/** Why `findHarness` found nothing: a saved path is used instead of PATH, so it is named when there is one. */
+export function notInstalled(harness: Harness, live: LiveConfig): string {
+  const path = live.harnesses?.[harness.id]?.path
+  const use = `interceptor live use ${harness.id} --path`
+  if (path) return `${harness.label}'s saved path ${path} is not an executable file; replace it with: ${use} <binary>, or clear it with: ${use} ""`
+  return `${harness.label} is not installed (looked for ${harness.bins.join(", ")} on PATH)`
+}
+
 export function findHarness(harness: Harness, live: LiveConfig, which: (bin: string) => string | null = Bun.which): Found | null {
   const saved = live.harnesses?.[harness.id] ?? {}
-  if (saved.path) return existsSync(saved.path) ? { harness, path: saved.path, saved } : null
+  if (saved.path) return isExecutableFile(saved.path) ? { harness, path: saved.path, saved } : null
   for (const bin of harness.bins) {
     const path = which(bin)
     if (path) return { harness, path, saved }
@@ -198,7 +214,7 @@ export function chooseHarness(named: string | undefined, live: LiveConfig, which
     const harness = harnessById(id)
     if (!harness) throw new Error(`no harness named ${id}; choose one of: ${HARNESSES.map(h => h.id).join(", ")}`)
     const found = findHarness(harness, live, which)
-    if (!found) throw new Error(`${harness.label} is not installed (looked for ${harness.bins.join(", ")} on PATH); run interceptor live harnesses`)
+    if (!found) throw new Error(`${notInstalled(harness, live)}; run interceptor live harnesses`)
     return found
   }
   const installed = installedHarnesses(live, which)
