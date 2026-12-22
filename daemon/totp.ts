@@ -82,10 +82,18 @@ export function totpCode(p: TotpParams, nowMs: number): string {
   return String((mac.readUInt32BE(offset) & 0x7fffffff) % 10 ** p.digits).padStart(p.digits, "0")
 }
 
-/** The current code, or the next one when the current one is about to expire. */
-export async function freshTotpCode(stored: string, now: () => number = Date.now, sleep: (ms: number) => Promise<unknown> = Bun.sleep): Promise<string> {
+export type TotpClock = { now: () => number; sleep: (ms: number) => Promise<unknown> }
+
+/**
+ * The current code, or the next one when the current one is about to expire.
+ * `afterWait` runs only when it waited: the destination may have changed.
+ */
+export async function freshTotpCode(stored: string, clock: TotpClock = { now: Date.now, sleep: Bun.sleep }, afterWait?: () => Promise<void>): Promise<string> {
   const p = parseTotp(stored)
-  const life = p.period * 1000 - (now() % (p.period * 1000))
-  if (life < MIN_CODE_LIFE_MS) await sleep(life)
-  return totpCode(p, now())
+  const life = p.period * 1000 - (clock.now() % (p.period * 1000))
+  if (life < MIN_CODE_LIFE_MS) {
+    await clock.sleep(life)
+    await afterWait?.()
+  }
+  return totpCode(p, clock.now())
 }

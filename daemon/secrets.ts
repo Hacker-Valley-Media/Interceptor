@@ -20,7 +20,7 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import {nativeSecretExecutable} from '../shared/native-secret-target'
-import { canonicalTotp, freshTotpCode, isOtpauthUri } from "./totp"
+import { canonicalTotp, freshTotpCode, isOtpauthUri, type TotpClock } from "./totp"
 
 export type SecretGate = "none" | "touchid" | "biometry"
 
@@ -293,6 +293,9 @@ export type ResolveOptions = {
   alwaysGate?: boolean
   /** Revalidate a retained native target after approval, before any vault read. */
   beforeRead?: () => Promise<void>
+  /** Revalidate the destination after waiting out an expiring authenticator code. */
+  afterWait?: () => Promise<void>
+  clock?: TotpClock
 }
 
 export function gateReason(name: string, target: SecretTarget, session?: string): string {
@@ -309,8 +312,8 @@ export function gateReason(name: string, target: SecretTarget, session?: string)
  */
 export async function resolveSecret(vault: Vault, name: string, target: SecretTarget, opts: ResolveOptions): Promise<{ value: string; meta: SecretMeta; gated: boolean }> {
   assertName(name)
-  const file = loadMeta(opts.metaPath)
-  const meta = file.secrets[name]
+  let file = loadMeta(opts.metaPath)
+  let meta = file.secrets[name]
   if (!meta) throw new SecretError("not_found", `no secret named '${name}' (interceptor macos secret list)`)
   if (!targetAllowed(meta.targets, target)) {
     throw new SecretError("target_denied", `secret '${name}' is not allowed for ${describeTarget(target)} (targets: ${meta.targets.join(", ")})`)
@@ -326,17 +329,32 @@ export async function resolveSecret(vault: Vault, name: string, target: SecretTa
     })
     if (!res.ok) throw new SecretError("gate_denied", res.error || `release of '${name}' was not approved`)
     gated = true
+    // The prompt can stay open for minutes. Work from the policy as it is now,
+    // so a change made meanwhile is honored and not written back over.
+    const approved = JSON.stringify([meta.kind, meta.gate, meta.targets, meta.createdAt, meta.updatedAt])
+    file = loadMeta(opts.metaPath)
+    meta = file.secrets[name]
+    if (!meta || JSON.stringify([meta.kind, meta.gate, meta.targets, meta.createdAt, meta.updatedAt]) !== approved) {
+      throw new SecretError("gate_denied", `secret '${name}' changed while approval was pending; nothing was released`)
+    }
   }
   let value: string | null
   await opts.beforeRead?.()
   try { value = await vault.get(name) } catch (err) { throw new SecretError("vault_error", `keychain read failed for '${name}': ${(err as Error).message}`) }
   if (value === null) throw new SecretError("not_found", `secret '${name}' has metadata but no keychain item (re-register it)`)
-  if (meta.kind === "totp") {
-    try { value = await freshTotpCode(value) } catch (err) { throw new SecretError("invalid_totp", (err as Error).message) }
+  // Decided by the stored value, not by `kind`: a seed must never be delivered
+  // as a plain value, whatever the metadata file says.
+  if (isOtpauthUri(value)) {
+    try { value = await freshTotpCode(value, opts.clock, opts.afterWait) }
+    catch (err) { throw err instanceof SecretError ? err : new SecretError("invalid_totp", (err as Error).message) }
   }
-  meta.lastReleasedAt = Date.now()
-  meta.releases = (meta.releases ?? 0) + 1
-  saveMeta(file, opts.metaPath)
+  file = loadMeta(opts.metaPath)
+  if (file.secrets[name]) {
+    meta = file.secrets[name]
+    meta.lastReleasedAt = Date.now()
+    meta.releases = (meta.releases ?? 0) + 1
+    saveMeta(file, opts.metaPath)
+  }
   return { value, meta, gated }
 }
 

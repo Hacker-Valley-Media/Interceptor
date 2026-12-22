@@ -10,7 +10,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { parseMacosCommand } from "../cli/commands/macos"
-import { listSecrets, resolveSecret, storeSecret, type Vault } from "../daemon/secrets"
+import { SecretError, listSecrets, loadMeta, resolveSecret, saveMeta, storeSecret, type Vault } from "../daemon/secrets"
 import { canonicalTotp, freshTotpCode, parseTotp, totpCode } from "../daemon/totp"
 import { desktopSecretActionError, desktopSecretResultError } from "../shared/desktop-secret-validation"
 
@@ -70,10 +70,12 @@ describe("code generation", () => {
     let clock = 28_000
     const slept: number[] = []
     const sleep = async (ms: number) => { slept.push(ms); clock += ms }
-    expect(await freshTotpCode(stored, () => clock, sleep)).toBe(totpCode(parseTotp(stored), 30_000))
-    expect(slept).toEqual([2_000])
-    await freshTotpCode(stored, () => clock, sleep)
-    expect(slept).toEqual([2_000])
+    let rechecked = 0
+    const recheck = async () => { rechecked++ }
+    expect(await freshTotpCode(stored, { now: () => clock, sleep }, recheck)).toBe(totpCode(parseTotp(stored), 30_000))
+    expect([slept, rechecked]).toEqual([[2_000], 1])
+    await freshTotpCode(stored, { now: () => clock, sleep }, recheck)
+    expect([slept, rechecked]).toEqual([[2_000], 1])
   })
 
   test("bad input is refused without quoting it", () => {
@@ -114,6 +116,27 @@ describe("vault", () => {
   test("a refused gate releases no code", async () => {
     await storeSecret(vault, "gated-otp", key, { totp: true, gate: "touchid", targets: ["browser:example.com"], metaPath })
     await expect(resolveSecret(vault, "gated-otp", { kind: "browser", id: "example.com" }, { gate: async () => ({ ok: false }), metaPath })).rejects.toMatchObject({ code: "gate_denied" })
+  })
+
+  test("a policy change while the prompt is open refuses the release and is not written back over", async () => {
+    await storeSecret(vault, "raced", "first-value", { gate: "touchid", targets: ["browser:example.com"], metaPath })
+    const gate = async () => { await storeSecret(vault, "raced", key, { totp: true, gate: "touchid", targets: ["browser:example.org"], metaPath }); return { ok: true } }
+    await expect(resolveSecret(vault, "raced", { kind: "browser", id: "example.com" }, { gate, metaPath })).rejects.toMatchObject({ code: "gate_denied" })
+    expect(loadMeta(metaPath).secrets.raced).toMatchObject({ kind: "totp", targets: ["browser:example.org"] })
+  })
+
+  test("a stored seed is never released as a plain value, even if the metadata lost its kind", async () => {
+    const file = loadMeta(metaPath)
+    delete file.secrets["site-otp"].kind
+    saveMeta(file, metaPath)
+    const res = await resolveSecret(vault, "site-otp", { kind: "browser", id: "example.com" }, { gate: approve, metaPath })
+    expect(res.value).toMatch(/^\d{6}$/)
+  })
+
+  test("a destination that changed during the expiry wait gets no code", async () => {
+    const clock = { now: () => 29_000, sleep: async () => {} }
+    const afterWait = async () => { throw new SecretError("target_denied", "moved") }
+    await expect(resolveSecret(vault, "site-otp", { kind: "browser", id: "example.com" }, { gate: approve, metaPath, clock, afterWait })).rejects.toMatchObject({ code: "target_denied" })
   })
 
   test("an otpauth URI is a seed even without --totp; targets are required; a bad key stores nothing", async () => {
