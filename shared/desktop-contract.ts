@@ -1693,7 +1693,7 @@ export interface DesktopSecretAction {
 
 // Vault replies are daemon-owned. The Mac status retains its legacy native
 // authentication fields and explicit null error; foreign hosts use DesktopAuth.
-export type DesktopSecretKind = "totp"
+export type DesktopSecretKind = "totp" | "passkey"
 export interface DesktopSecretEntry {
   name: string
   kind?: DesktopSecretKind

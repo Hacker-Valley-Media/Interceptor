@@ -98,6 +98,8 @@ const DESTRUCTIVE_SUB: TierMap = {
   // macOS update install
   "macos:update:install": "destructive",
   // issue #244: vault deletion and filling the admin prompt.
+  // Adding a passkey adds a way into the account.
+  "browser:passkey:enroll": "destructive", "browser:passkey:save": "destructive",
   "macos:secret:rm": "destructive", "macos:authdialog:fill": "destructive",
   // iOS lifecycle / device-mutating
   "ios:app:terminate": "destructive",

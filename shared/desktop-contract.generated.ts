@@ -849,7 +849,8 @@ export const DESKTOP_CONTRACT_ALIASES = {
     "biometry"
   ],
   "DesktopSecretKind": [
-    "totp"
+    "totp",
+    "passkey"
   ],
   "DesktopLogQueryOperation": [
     "desktop_log_query"

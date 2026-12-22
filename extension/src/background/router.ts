@@ -1,3 +1,4 @@
+import { handlePasskeyActions } from "./capabilities/passkey"
 import { sendToContentScript, waitStable, waitCondition } from "./content-bridge"
 import { extensionOsInputSupport } from "./os-input-support"
 import { handleOsInputActions } from "./capabilities/os-input"
@@ -98,6 +99,7 @@ const PASSIVE_NET_ACTIONS = new Set([
   "page_comm_log", "page_comm_clear", "page_comm_enable", "page_comm_disable", "page_comm_status"
 ])
 const CDP_NETWORK_ACTIONS = new Set(["network_intercept", "network_log", "network_override"])
+const PASSKEY_ACTIONS = new Set(["passkey_check", "passkey_arm", "passkey_export", "passkey_disarm"])
 const MONITOR_ACTIONS = new Set(["monitor_start", "monitor_stop", "monitor_status", "monitor_pause", "monitor_resume"])
 const POWER_IDLE_ACTIONS = new Set(["keepawake", "idle_state"])
 const SCENE_ACTIONS = new Set([
@@ -116,6 +118,7 @@ export async function routeAction(
   if (action.type === "wait_stable") {
     return waitStable(tabId, (action.ms as number) || undefined, (action.timeout as number) || undefined, action.frameId as number | undefined)
   }
+  if (PASSKEY_ACTIONS.has(action.type)) return handlePasskeyActions(action, tabId)
   if (SCREENSHOT_ACTIONS.has(action.type)) return handleScreenshotActions(action, tabId)
   if (CAPTURE_STREAM_ACTIONS.has(action.type)) return handleCaptureStreamActions(action, tabId)
   if (CANVAS_ACTIONS.has(action.type)) return handleCanvasActions(action, tabId)

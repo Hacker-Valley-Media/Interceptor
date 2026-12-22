@@ -1778,6 +1778,8 @@ pub enum DesktopSecretGate {
 pub enum DesktopSecretKind {
     #[serde(rename = "totp")]
     V0,
+    #[serde(rename = "passkey")]
+    V1,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

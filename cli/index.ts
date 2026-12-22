@@ -38,6 +38,7 @@ import { parseMonitorCommand } from "./commands/monitor"
 import { parseSceneCommand } from "./commands/scene"
 import { parseSseCommand } from "./commands/sse"
 import { parseBrowserCommand } from "./commands/browser"
+import { parsePasskeyCommand } from "./commands/passkey"
 import { runCompoundCommand, webSearchQuery, webSearchTimeout } from "./commands/compound"
 import { runOverride } from "./commands/override"
 import { runMacosCommand } from "./commands/macos"
@@ -90,6 +91,7 @@ const DELEGATE_CMDS = new Set(["delegate"])
 const SCENE_CMDS = new Set(["scene"])
 const SSE_CMDS = new Set(["sse"])
 const BROWSER_CMDS = new Set(["browser"])
+const PASSKEY_CMDS = new Set(["passkey"])
 const COMPOUND_CMDS = new Set(["open", "read", "act", "inspect", "websearch", "search"])
 const OVERRIDE_CMDS = new Set(["override"])
 const MACOS_CMDS = new Set(["macos"])
@@ -126,7 +128,7 @@ const ALL_KNOWN_CMDS = new Set<string>([
   ...COMPOUND_CMDS, ...OVERRIDE_CMDS, ...MACOS_CMDS, ...DESKTOP_CMDS, ...IOS_CMDS,
   ...UPDATE_CMDS, ...UPGRADE_CMDS, ...INIT_CMDS, ...RESEARCH_CMDS, ...EXTENSIONS_CMDS,
   ...SKILLS_CMDS, ...MANIFEST_CMDS, ...DIAGNOSE_CMDS, ...MCP_CMDS, ...DAEMON_CMDS,
-  ...POWER_CMDS, ...DELEGATE_CMDS, ...BROWSER_CMDS, ...VERIFY_CMDS, ...RUN_CMDS, ...LIVE_CMDS,
+  ...POWER_CMDS, ...DELEGATE_CMDS, ...BROWSER_CMDS, ...PASSKEY_CMDS, ...VERIFY_CMDS, ...RUN_CMDS, ...LIVE_CMDS,
   "help", "contexts",
 ])
 
@@ -620,6 +622,7 @@ async function main() {
   else if (SCENE_CMDS.has(cmd))   action = await parseSceneCommand(filtered, jsonMode)
   else if (SSE_CMDS.has(cmd))     action = parseSseCommand(filtered)
   else if (BROWSER_CMDS.has(cmd)) action = parseBrowserCommand(filtered)
+  else if (PASSKEY_CMDS.has(cmd)) action = parsePasskeyCommand(filtered)
   else {
     // Unreachable: ALL_KNOWN_CMDS guard above rejects unknown commands
     // before this dispatch chain runs.
