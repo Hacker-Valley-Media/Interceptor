@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 try { GlobalRegistrator.register() } catch {}
 import { getOrAssignRef } from "../ref-registry"
+import { isSensitive } from "../sensitive"
 import { handleInputText, handleSelectOption } from "./type"
 
 afterEach(() => { document.body.innerHTML = "" })
@@ -95,4 +96,23 @@ test("page rejection or replacement is not reported as success", async () => {
   const next = fixture()
   next.el.addEventListener("change", () => next.el.remove())
   expect((await handleSelectOption({ type: "select_option", ref: next.ref, value: "ca" })).success).toBe(false)
+})
+
+test("a vault code spreads over one-digit boxes, stays masked, and ordinary typing does not spread", async () => {
+  const boxes = Array.from({ length: 6 }, () => `<input maxlength="1">`).join("")
+  document.body.innerHTML = `<form><input id="email"><input type="hidden">${boxes}</form><input maxlength="1">`
+  const inputs = Array.from(document.querySelectorAll<HTMLInputElement>('form input[maxlength="1"]'))
+  const seen: string[] = []
+  document.querySelector("form")!.addEventListener("input", (e) => { const t = e.target as HTMLInputElement; if (t.value) seen.push(t.value) })
+  const type = (el: Element, text: string, sensitive?: boolean) => handleInputText({ type: "input_text", ref: getOrAssignRef(el), text, clear: true, ...(sensitive ? { sensitive } : {}) })
+
+  expect(await type(inputs[0], "123456", true)).toMatchObject({ success: true, data: { boxes: 6 } })
+  expect(inputs.map((i) => i.value)).toEqual(["1", "2", "3", "4", "5", "6"])
+  expect(seen).toEqual(["1", "2", "3", "4", "5", "6"])
+  expect(inputs.every(isSensitive)).toBe(true)
+
+  for (const i of inputs) i.value = ""
+  expect((await type(inputs[1], "123456", true)).success).toBe(false)
+  expect(inputs.map((i) => i.value).join("")).toBe("")
+  expect((await type(inputs[0], "12")).data).not.toHaveProperty("boxes")
 })

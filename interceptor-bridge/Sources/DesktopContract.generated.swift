@@ -1050,6 +1050,10 @@ enum DesktopSecretGate: String, Codable {
     case v2 = "biometry"
 }
 
+enum DesktopSecretKind: String, Codable {
+    case v0 = "totp"
+}
+
 enum DesktopLogQueryOperation: String, Codable {
     case v0 = "desktop_log_query"
 }
@@ -17337,6 +17341,7 @@ struct DesktopSecretAction: Codable {
     let `sub`: DesktopSecretVerb
     let `name`: String?
     let `value`: String?
+    let `totp`: Bool?
     let `gate`: DesktopSecretGate?
     let `targets`: [String]?
     let `reuseSeconds`: Double?
@@ -17353,14 +17358,15 @@ extension DesktopSecretAction {
         case f1 = "sub"
         case f2 = "name"
         case f3 = "value"
-        case f4 = "gate"
-        case f5 = "targets"
-        case f6 = "reuseSeconds"
-        case f7 = "forSeconds"
-        case f8 = "stdin"
-        case f9 = "group"
-        case f10 = "groupColor"
-        case f11 = "groupSoft"
+        case f4 = "totp"
+        case f5 = "gate"
+        case f6 = "targets"
+        case f7 = "reuseSeconds"
+        case f8 = "forSeconds"
+        case f9 = "stdin"
+        case f10 = "group"
+        case f11 = "groupColor"
+        case f12 = "groupSoft"
     }
     init(from decoder: Decoder) throws {
         let keys = try decoder.container(keyedBy: DesktopContractCodingKey.self)
@@ -17372,14 +17378,15 @@ extension DesktopSecretAction {
         self.`sub` = try value.decode(DesktopSecretVerb.self, forKey: .f1)
         self.`name` = value.contains(.f2) ? try value.decode(String.self, forKey: .f2) : nil
         self.`value` = value.contains(.f3) ? try value.decode(String.self, forKey: .f3) : nil
-        self.`gate` = value.contains(.f4) ? try value.decode(DesktopSecretGate.self, forKey: .f4) : nil
-        self.`targets` = value.contains(.f5) ? try value.decode([String].self, forKey: .f5) : nil
-        self.`reuseSeconds` = value.contains(.f6) ? try value.decode(Double.self, forKey: .f6) : nil
-        self.`forSeconds` = value.contains(.f7) ? try value.decode(Double.self, forKey: .f7) : nil
-        self.`stdin` = value.contains(.f8) ? try value.decode(Bool.self, forKey: .f8) : nil
-        self.`group` = value.contains(.f9) ? try value.decode(String.self, forKey: .f9) : nil
-        self.`groupColor` = value.contains(.f10) ? try value.decode(String.self, forKey: .f10) : nil
-        self.`groupSoft` = value.contains(.f11) ? try value.decode(Bool.self, forKey: .f11) : nil
+        self.`totp` = value.contains(.f4) ? try value.decode(Bool.self, forKey: .f4) : nil
+        self.`gate` = value.contains(.f5) ? try value.decode(DesktopSecretGate.self, forKey: .f5) : nil
+        self.`targets` = value.contains(.f6) ? try value.decode([String].self, forKey: .f6) : nil
+        self.`reuseSeconds` = value.contains(.f7) ? try value.decode(Double.self, forKey: .f7) : nil
+        self.`forSeconds` = value.contains(.f8) ? try value.decode(Double.self, forKey: .f8) : nil
+        self.`stdin` = value.contains(.f9) ? try value.decode(Bool.self, forKey: .f9) : nil
+        self.`group` = value.contains(.f10) ? try value.decode(String.self, forKey: .f10) : nil
+        self.`groupColor` = value.contains(.f11) ? try value.decode(String.self, forKey: .f11) : nil
+        self.`groupSoft` = value.contains(.f12) ? try value.decode(Bool.self, forKey: .f12) : nil
     }
     func encode(to encoder: Encoder) throws {
         var value = encoder.container(keyedBy: CodingKeys.self)
@@ -17387,19 +17394,21 @@ extension DesktopSecretAction {
         try value.encode(self.`sub`, forKey: .f1)
         try value.encodeIfPresent(self.`name`, forKey: .f2)
         try value.encodeIfPresent(self.`value`, forKey: .f3)
-        try value.encodeIfPresent(self.`gate`, forKey: .f4)
-        try value.encodeIfPresent(self.`targets`, forKey: .f5)
-        try value.encodeIfPresent(self.`reuseSeconds`, forKey: .f6)
-        try value.encodeIfPresent(self.`forSeconds`, forKey: .f7)
-        try value.encodeIfPresent(self.`stdin`, forKey: .f8)
-        try value.encodeIfPresent(self.`group`, forKey: .f9)
-        try value.encodeIfPresent(self.`groupColor`, forKey: .f10)
-        try value.encodeIfPresent(self.`groupSoft`, forKey: .f11)
+        try value.encodeIfPresent(self.`totp`, forKey: .f4)
+        try value.encodeIfPresent(self.`gate`, forKey: .f5)
+        try value.encodeIfPresent(self.`targets`, forKey: .f6)
+        try value.encodeIfPresent(self.`reuseSeconds`, forKey: .f7)
+        try value.encodeIfPresent(self.`forSeconds`, forKey: .f8)
+        try value.encodeIfPresent(self.`stdin`, forKey: .f9)
+        try value.encodeIfPresent(self.`group`, forKey: .f10)
+        try value.encodeIfPresent(self.`groupColor`, forKey: .f11)
+        try value.encodeIfPresent(self.`groupSoft`, forKey: .f12)
     }
 }
 
 struct DesktopSecretEntry: Codable {
     let `name`: String
+    let `kind`: DesktopSecretKind?
     let `createdAt`: Double
     let `updatedAt`: Double?
     let `gate`: DesktopSecretGate
@@ -17413,14 +17422,15 @@ struct DesktopSecretEntry: Codable {
 extension DesktopSecretEntry {
     private enum CodingKeys: String, CodingKey {
         case f0 = "name"
-        case f1 = "createdAt"
-        case f2 = "updatedAt"
-        case f3 = "gate"
-        case f4 = "reuseSeconds"
-        case f5 = "targets"
-        case f6 = "lastReleasedAt"
-        case f7 = "releases"
-        case f8 = "unlocked"
+        case f1 = "kind"
+        case f2 = "createdAt"
+        case f3 = "updatedAt"
+        case f4 = "gate"
+        case f5 = "reuseSeconds"
+        case f6 = "targets"
+        case f7 = "lastReleasedAt"
+        case f8 = "releases"
+        case f9 = "unlocked"
     }
     init(from decoder: Decoder) throws {
         let keys = try decoder.container(keyedBy: DesktopContractCodingKey.self)
@@ -17429,26 +17439,28 @@ extension DesktopSecretEntry {
         }
         let value = try decoder.container(keyedBy: CodingKeys.self)
         self.`name` = try value.decode(String.self, forKey: .f0)
-        self.`createdAt` = try value.decode(Double.self, forKey: .f1)
-        self.`updatedAt` = value.contains(.f2) ? try value.decode(Double.self, forKey: .f2) : nil
-        self.`gate` = try value.decode(DesktopSecretGate.self, forKey: .f3)
-        self.`reuseSeconds` = try value.decode(Double.self, forKey: .f4)
-        self.`targets` = try value.decode([String].self, forKey: .f5)
-        self.`lastReleasedAt` = value.contains(.f6) ? try value.decode(Double.self, forKey: .f6) : nil
-        self.`releases` = try value.decode(Double.self, forKey: .f7)
-        self.`unlocked` = try value.decode(Bool.self, forKey: .f8)
+        self.`kind` = value.contains(.f1) ? try value.decode(DesktopSecretKind.self, forKey: .f1) : nil
+        self.`createdAt` = try value.decode(Double.self, forKey: .f2)
+        self.`updatedAt` = value.contains(.f3) ? try value.decode(Double.self, forKey: .f3) : nil
+        self.`gate` = try value.decode(DesktopSecretGate.self, forKey: .f4)
+        self.`reuseSeconds` = try value.decode(Double.self, forKey: .f5)
+        self.`targets` = try value.decode([String].self, forKey: .f6)
+        self.`lastReleasedAt` = value.contains(.f7) ? try value.decode(Double.self, forKey: .f7) : nil
+        self.`releases` = try value.decode(Double.self, forKey: .f8)
+        self.`unlocked` = try value.decode(Bool.self, forKey: .f9)
     }
     func encode(to encoder: Encoder) throws {
         var value = encoder.container(keyedBy: CodingKeys.self)
         try value.encode(self.`name`, forKey: .f0)
-        try value.encode(self.`createdAt`, forKey: .f1)
-        try value.encodeIfPresent(self.`updatedAt`, forKey: .f2)
-        try value.encode(self.`gate`, forKey: .f3)
-        try value.encode(self.`reuseSeconds`, forKey: .f4)
-        try value.encode(self.`targets`, forKey: .f5)
-        try value.encodeIfPresent(self.`lastReleasedAt`, forKey: .f6)
-        try value.encode(self.`releases`, forKey: .f7)
-        try value.encode(self.`unlocked`, forKey: .f8)
+        try value.encodeIfPresent(self.`kind`, forKey: .f1)
+        try value.encode(self.`createdAt`, forKey: .f2)
+        try value.encodeIfPresent(self.`updatedAt`, forKey: .f3)
+        try value.encode(self.`gate`, forKey: .f4)
+        try value.encode(self.`reuseSeconds`, forKey: .f5)
+        try value.encode(self.`targets`, forKey: .f6)
+        try value.encodeIfPresent(self.`lastReleasedAt`, forKey: .f7)
+        try value.encode(self.`releases`, forKey: .f8)
+        try value.encode(self.`unlocked`, forKey: .f9)
     }
 }
 
@@ -17667,6 +17679,7 @@ extension DesktopSecretListData {
 struct DesktopSecretStoredData: Codable {
     let `stored`: Bool
     let `name`: String
+    let `kind`: DesktopSecretKind?
     let `gate`: DesktopSecretGate
     let `targets`: [String]
     let `backend`: String
@@ -17676,9 +17689,10 @@ extension DesktopSecretStoredData {
     private enum CodingKeys: String, CodingKey {
         case f0 = "stored"
         case f1 = "name"
-        case f2 = "gate"
-        case f3 = "targets"
-        case f4 = "backend"
+        case f2 = "kind"
+        case f3 = "gate"
+        case f4 = "targets"
+        case f5 = "backend"
     }
     init(from decoder: Decoder) throws {
         let keys = try decoder.container(keyedBy: DesktopContractCodingKey.self)
@@ -17688,17 +17702,19 @@ extension DesktopSecretStoredData {
         let value = try decoder.container(keyedBy: CodingKeys.self)
         self.`stored` = try value.decode(Bool.self, forKey: .f0)
         self.`name` = try value.decode(String.self, forKey: .f1)
-        self.`gate` = try value.decode(DesktopSecretGate.self, forKey: .f2)
-        self.`targets` = try value.decode([String].self, forKey: .f3)
-        self.`backend` = try value.decode(String.self, forKey: .f4)
+        self.`kind` = value.contains(.f2) ? try value.decode(DesktopSecretKind.self, forKey: .f2) : nil
+        self.`gate` = try value.decode(DesktopSecretGate.self, forKey: .f3)
+        self.`targets` = try value.decode([String].self, forKey: .f4)
+        self.`backend` = try value.decode(String.self, forKey: .f5)
     }
     func encode(to encoder: Encoder) throws {
         var value = encoder.container(keyedBy: CodingKeys.self)
         try value.encode(self.`stored`, forKey: .f0)
         try value.encode(self.`name`, forKey: .f1)
-        try value.encode(self.`gate`, forKey: .f2)
-        try value.encode(self.`targets`, forKey: .f3)
-        try value.encode(self.`backend`, forKey: .f4)
+        try value.encodeIfPresent(self.`kind`, forKey: .f2)
+        try value.encode(self.`gate`, forKey: .f3)
+        try value.encode(self.`targets`, forKey: .f4)
+        try value.encode(self.`backend`, forKey: .f5)
     }
 }
 
@@ -23165,15 +23181,15 @@ enum DesktopThumbnailShape {
 enum DesktopSecretShape {
     static let operations: Set<String> = ["desktop_secret"]
     private static let schemas: [String: [String: String]] = [
-        "DesktopSecretAction": ["type": "DesktopSecretOperation", "sub": "DesktopSecretVerb", "name": "string", "value": "string", "gate": "DesktopSecretGate", "targets": "string[]", "reuseSeconds": "number", "forSeconds": "number", "stdin": "boolean", "group": "string", "groupColor": "string", "groupSoft": "boolean"],
-        "DesktopSecretEntry": ["name": "string", "createdAt": "number", "updatedAt": "number", "gate": "DesktopSecretGate", "reuseSeconds": "number", "targets": "string[]", "lastReleasedAt": "number", "releases": "number", "unlocked": "boolean"],
+        "DesktopSecretAction": ["type": "DesktopSecretOperation", "sub": "DesktopSecretVerb", "name": "string", "value": "string", "totp": "boolean", "gate": "DesktopSecretGate", "targets": "string[]", "reuseSeconds": "number", "forSeconds": "number", "stdin": "boolean", "group": "string", "groupColor": "string", "groupSoft": "boolean"],
+        "DesktopSecretEntry": ["name": "string", "kind": "DesktopSecretKind", "createdAt": "number", "updatedAt": "number", "gate": "DesktopSecretGate", "reuseSeconds": "number", "targets": "string[]", "lastReleasedAt": "number", "releases": "number", "unlocked": "boolean"],
         "DesktopSecretUnlockEntry": ["name": "string", "until": "string"],
         "DesktopSecretProviderFailure": ["available": "boolean", "error": "string", "code": "DesktopErrorCode"],
         "DesktopSecretDarwinBridge": ["dataProtection": "boolean", "service": "string", "accessGroups": "string[]", "count": "number"],
         "DesktopSecretDarwinAuth": ["canEvaluate": "boolean", "policy": "string", "macOS": "string", "biometryType": "string", "error": "DesktopSecretNullableError", "errorCode": "number"],
         "DesktopSecretStatusData": ["backend": "string", "dataProtection": "boolean", "bridge": "DesktopSecretBridgeData", "auth": "DesktopSecretAuthData", "secrets": "number", "unlocked": "DesktopSecretUnlockEntry[]", "metadata": "string", "runtime": "string", "qualification": "string"],
         "DesktopSecretListData": ["backend": "string", "secrets": "DesktopSecretEntry[]"],
-        "DesktopSecretStoredData": ["stored": "boolean", "name": "string", "gate": "DesktopSecretGate", "targets": "string[]", "backend": "string"],
+        "DesktopSecretStoredData": ["stored": "boolean", "name": "string", "kind": "DesktopSecretKind", "gate": "DesktopSecretGate", "targets": "string[]", "backend": "string"],
         "DesktopSecretRemovedData": ["removed": "boolean", "name": "string"],
         "DesktopSecretUnlockedData": ["unlocked": "boolean", "name": "string", "until": "string", "seconds": "number"],
         "DesktopSecretLockedData": ["locked": "string[]"],
