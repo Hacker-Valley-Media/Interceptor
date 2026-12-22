@@ -7,13 +7,14 @@
  * module so the rule is unit-testable without importing the daemon entry.
  */
 
-const VALUE_FIELDS = ["value", "text", "inputText", "password", "pw", "passcode", "token", "secretLease", "bindingToken"]
+const VALUE_FIELDS = ["value", "text", "inputText", "password", "pw", "passcode", "token", "secretLease", "bindingToken", "credential"]
 
 export function isSecretBearing(action: unknown): boolean {
   if (!action || typeof action !== "object" || Array.isArray(action)) return false
   const a = action as Record<string, unknown>
   if ((a.type === 'macos_authdialog' || a.type === 'desktop_authdialog') && a.sub === 'fill') return true
   if (a.type === "macos_secret" || a.type === "macos_secrets" || a.type === "desktop_secret" || a.type === "browser_creds" || a.type === "ios_login") return true
+  if (typeof a.type === "string" && /^passkey(_|$)/.test(a.type)) return true
   if (typeof a.secret === "string") return true
   if(a.secretLease!==undefined||a.secretBindingName!==undefined||a.bindingToken!==undefined)return true
   // issue #248: a browser saved-login fill; the delivered value rides text/inputText.
@@ -52,6 +53,7 @@ export function redactMessage(msg: unknown): unknown {
     const result = m.result as { data?: unknown } | undefined
     const data = result?.data as Record<string, unknown> | undefined
     if(data&&typeof data==='object'&&(data.secretLease!==undefined||data.bindingToken!==undefined))return {...m,result:{...result,data:{...data,...(data.secretLease!==undefined?{secretLease:'<redacted>'}:{}),...(data.bindingToken!==undefined?{bindingToken:'<redacted>'}:{})}}}
+    if (data && typeof data === "object" && data.credentials !== undefined) return { ...m, result: { ...result, data: { ...data, credentials: "<redacted>" } } }
     if (data && typeof data === "object" && typeof data.name === "string" && typeof data.value === "string") {
       return { ...m, result: { ...result, data: { ...data, value: "<redacted>" } } }
     }

@@ -18,6 +18,8 @@ export function desktopSecretActionError(action:Record<string,unknown>,phase:'cl
   if(action.reuseSeconds!==undefined&&(!Number.isSafeInteger(action.reuseSeconds)||Number(action.reuseSeconds)<0||Number(action.reuseSeconds)>86400))return 'secret reuse requires an integer 0..86400 seconds'
   if(action.forSeconds!==undefined&&(action.sub!=='unlock'||!Number.isSafeInteger(action.forSeconds)||Number(action.forSeconds)<1||Number(action.forSeconds)>86400))return 'secret unlock requires an integer 1..86400 seconds'
   if(action.sub==='unlock'&&action.forSeconds===undefined)return 'secret unlock requires a duration'
+  if(action.totp!==undefined&&(!storing||action.totp!==true))return 'authenticator storage is a set or register option'
+  if(action.totp===true&&action.targets===undefined)return 'an authenticator secret requires --target (e.g. --target browser:<host>)'
   if(action.stdin!==undefined&&(phase!=='cli'||action.sub!=='set'||action.stdin!==true))return 'secret stdin is a CLI-only set option'
   if(phase==='cli'&&action.value!==undefined)return 'secret values must not appear on argv'
   if(phase==='wire'&&action.sub==='set'&&(typeof action.value!=='string'||action.value.length===0))return 'secret set requires a value from stdin or a hidden prompt'
@@ -34,6 +36,7 @@ export function desktopSecretResultError(action:Record<string,unknown>,data:unkn
   if(result.name!==undefined&&result.name!==action.name)return 'vault reply name does not match the request'
   if(result.backend!==undefined&&!result.backend)return 'vault reply requires its storage backend'
   const acknowledgement=action.sub==='register'||action.sub==='set'?'stored':action.sub==='rm'?'removed':action.sub==='unlock'?'unlocked':undefined
+  if(action.totp===true&&result.kind!=='totp')return 'vault did not store an authenticator secret'
   if(acknowledgement&&result[acknowledgement]!==true)return 'vault success requires a positive acknowledgement'
   try{
     if(result.targets!==undefined){

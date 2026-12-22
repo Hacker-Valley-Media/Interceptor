@@ -848,6 +848,10 @@ export const DESKTOP_CONTRACT_ALIASES = {
     "touchid",
     "biometry"
   ],
+  "DesktopSecretKind": [
+    "totp",
+    "passkey"
+  ],
   "DesktopLogQueryOperation": [
     "desktop_log_query"
   ],
@@ -12363,6 +12367,11 @@ export const DESKTOP_CONTRACT_FIELDS = {
       "type": "string"
     },
     {
+      "name": "totp",
+      "optional": true,
+      "type": "boolean"
+    },
+    {
       "name": "gate",
       "optional": true,
       "type": "DesktopSecretGate"
@@ -12408,6 +12417,11 @@ export const DESKTOP_CONTRACT_FIELDS = {
       "name": "name",
       "optional": false,
       "type": "string"
+    },
+    {
+      "name": "kind",
+      "optional": true,
+      "type": "DesktopSecretKind"
     },
     {
       "name": "createdAt",
@@ -12602,6 +12616,11 @@ export const DESKTOP_CONTRACT_FIELDS = {
       "name": "name",
       "optional": false,
       "type": "string"
+    },
+    {
+      "name": "kind",
+      "optional": true,
+      "type": "DesktopSecretKind"
     },
     {
       "name": "gate",

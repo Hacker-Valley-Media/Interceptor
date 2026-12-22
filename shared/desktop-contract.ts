@@ -1680,6 +1680,7 @@ export interface DesktopSecretAction {
   sub: DesktopSecretVerb
   name?: string
   value?: string
+  totp?: boolean
   gate?: DesktopSecretGate
   targets?: string[]
   reuseSeconds?: number
@@ -1692,8 +1693,10 @@ export interface DesktopSecretAction {
 
 // Vault replies are daemon-owned. The Mac status retains its legacy native
 // authentication fields and explicit null error; foreign hosts use DesktopAuth.
+export type DesktopSecretKind = "totp" | "passkey"
 export interface DesktopSecretEntry {
   name: string
+  kind?: DesktopSecretKind
   createdAt: number
   updatedAt?: number
   gate: DesktopSecretGate
@@ -1737,6 +1740,7 @@ export interface DesktopSecretListData { backend: string; secrets: DesktopSecret
 export interface DesktopSecretStoredData {
   stored: boolean
   name: string
+  kind?: DesktopSecretKind
   gate: DesktopSecretGate
   targets: string[]
   backend: string

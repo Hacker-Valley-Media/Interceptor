@@ -180,7 +180,7 @@ const MAP_BROWSER = `BROWSER — a signed-in Chrome/Brave profile, background ta
              run -   many commands in one call, one per line; 'expect <verify flags>' lines check results; stops at the first failure
   Tabs       tabs · tab new|close|switch · window · frames · session · group (per-agent isolation) · contexts
   Network    net (passive log → HAR/pcapng) · headers · override (rewrite requests) · sse
-  Capture    screenshot [--element <ref>] · canvas · ocr · save --out <path> <expr> (page bytes straight to disk) · eval <js> [--main]
+  Capture    screenshot [--element <ref>] · canvas · ocr · save --out <path> <expr> (page bytes to disk) · eval <js> [--main]
   Data       cookies · storage · history · bookmarks · downloads · clipboard · clear
   Record     monitor (record → replay) · scene (canvas / rich editors) · batch (many actions, one call) · brand`
 
@@ -393,7 +393,13 @@ Actions:
   interceptor act "button:Save"              If several buttons match, use read and act on the intended ref.
                                              A name that matches no control exactly sends nothing: use the full name, or the ref.
   interceptor type <index|ref> --secret <name>   Type a vault secret by name (resolved in daemon; tree/forms reads mask it)
+                                             A secret stored with --totp types its current code. One box per digit: name the first box.
   interceptor type <index|ref> --browser-login <host> [--user] [--browser <key>]   Fill a saved login from any installed Chromium browser (password, or username with --user)
+  interceptor passkey enroll <name>          Ready this tab to create a passkey the vault will hold; then click the site's create-passkey control
+  interceptor passkey save <name> [--gate none|touchid|biometry]   Move the new passkey into the vault
+  interceptor passkey use <name>             Load it for one sign-in on its own site; then click the site's passkey control
+  interceptor passkey done                   Release the tab early (a sign-in and a 5-minute limit also do it)
+                                             The tab must be showing in its window: interceptor window new --tab <id> keeps that in the background.
   interceptor browser creds list [--host <host>] [--browser <key>]   List saved logins across installed Chromium browsers (host + username + browser; no passwords)
   interceptor browser creds status               List installed Chromium browsers and the profiles that hold a Login Data store
   interceptor click "text:<query>"            Click first element whose textContent matches (e.g. "text:Save")
@@ -890,6 +896,8 @@ macOS Bridge (full install only):
   interceptor macos secret register <name> [--gate none|touchid|biometry] [--target sudo|macos:<bundleId>|browser:<host>|ios|any]... [--reuse <s>]
                                              Opens the native box (secure field + confirm). Default gate: none (unattended).
   interceptor macos secret set <name> --stdin [same flags]   Headless: value from stdin (hidden TTY prompt without --stdin)
+                                             --totp (register or set; needs --target): the value is an authenticator setup key or
+                                             otpauth:// URI, and every delivery types the current code. The seed is never shown again.
   interceptor macos secret list | status     Names, gates, targets, release counts; backend + Touch ID availability
   interceptor macos secret rm <name>
   interceptor macos secret unlock <name> --for 30m          One OS prompt now, releases inside the window without prompts

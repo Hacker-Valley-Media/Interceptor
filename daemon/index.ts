@@ -41,6 +41,7 @@ import { assertNoInstallMaintenance } from "../shared/install-maintenance"
 import { VERSION } from "../cli/version"
 import { actionLogSummary, inboundLogSummary, outboundLogSummary, isSecretBearing } from "./redact"
 import * as secrets from "./secrets"
+import { enrolledPasskey, passkeyForSignIn, storedPasskey } from "./passkeys"
 import {desktopSecretActionError,desktopSecretResultError} from "../shared/desktop-secret-validation"
 import * as browserCreds from "./browser-creds"
 import { CdpManager, CDP_ACTION_TYPES } from "./cdp/manager"
@@ -640,6 +641,7 @@ async function handleSecretAction(action: Record<string, unknown>, request: CliR
         const name = secrets.assertName(action.name)
         const gate = secrets.parseGate(action.gate)
         const targets = secrets.parseTargets(action.targets)
+        if (action.totp === true) secrets.assertTotpTargets(action.targets)
         const r = process.platform === 'darwin' ? await bridgeCall({
           type: "macos_secrets", sub: "register", name, gate, targets,
           reuse_seconds: typeof action.reuseSeconds === "number" ? action.reuseSeconds : 0,
@@ -649,17 +651,20 @@ async function handleSecretAction(action: Record<string, unknown>, request: CliR
         const d = r.data as { cancelled?: boolean; value?: unknown; gate?: unknown; targets?: unknown } | undefined
         if (!d || d.cancelled === true || typeof d.value !== "string") return { success: false, ...(neutral ? {code:"permission_denied"} : {}), error: "registration cancelled" }
         const vault = await activeVault()
-        const meta = await secrets.storeSecret(vault, name, d.value, { gate: d.gate ?? gate, targets: d.targets ?? targets, reuseSeconds: action.reuseSeconds })
+        // `any` that nobody typed is a default, which an authenticator secret must not inherit.
+        const chosen = d.targets ?? targets
+        const defaulted = action.targets === undefined && Array.isArray(chosen) && chosen.join() === "any"
+        const meta = await secrets.storeSecret(vault, name, d.value, { totp: action.totp, gate: d.gate ?? gate, targets: defaulted ? undefined : chosen, reuseSeconds: action.reuseSeconds })
         emitEvent("secret_stored", { name, gate: meta.gate, targets: meta.targets, via: "register", backend: vault.backend })
-        return { success: true, data: { stored: true, name, gate: meta.gate, targets: meta.targets, backend: vault.backend } }
+        return { success: true, data: { stored: true, name, ...(meta.kind ? { kind: meta.kind } : {}), gate: meta.gate, targets: meta.targets, backend: vault.backend } }
       }
       case "set": {
         const name = secrets.assertName(action.name)
         if (typeof action.value !== "string" || action.value.length === 0) return { success: false, error: "secret set needs a value on stdin (or the hidden prompt); never on argv" }
         const vault = await activeVault()
-        const meta = await secrets.storeSecret(vault, name, action.value, { gate: action.gate, targets: action.targets, reuseSeconds: action.reuseSeconds })
+        const meta = await secrets.storeSecret(vault, name, action.value, { totp: action.totp, gate: action.gate, targets: action.targets, reuseSeconds: action.reuseSeconds })
         emitEvent("secret_stored", { name, gate: meta.gate, targets: meta.targets, via: "set", backend: vault.backend })
-        return { success: true, data: { stored: true, name, gate: meta.gate, targets: meta.targets, backend: vault.backend } }
+        return { success: true, data: { stored: true, name, ...(meta.kind ? { kind: meta.kind } : {}), gate: meta.gate, targets: meta.targets, backend: vault.backend } }
       }
       case "rm": {
         const name = secrets.assertName(action.name)
@@ -700,7 +705,7 @@ async function handleSecretAction(action: Record<string, unknown>, request: CliR
   } catch (err) {
     const e = err as secrets.SecretError
     if (neutral) {
-      const codes:Record<string,string>={invalid_name:"invalid_request",invalid_target:"invalid_request",invalid_gate:"invalid_request",not_found:"target_gone",target_denied:"permission_denied",gate_denied:"permission_denied",vault_error:"provider_failed"}
+      const codes:Record<string,string>={invalid_name:"invalid_request",invalid_target:"invalid_request",invalid_gate:"invalid_request",invalid_totp:"invalid_request",not_found:"target_gone",target_denied:"permission_denied",gate_denied:"permission_denied",vault_error:"provider_failed"}
       return {success:false,code:codes[e.code]??"provider_failed",error:e instanceof secrets.SecretError?e.message:"Native credential store operation failed; check the current user's credential service and unlock state."}
     }
     return { success: false, error: e.message, code: e.code }
@@ -823,9 +828,15 @@ async function deliverWithSecret(id: string, action: Record<string, unknown>, re
   }
   catch (err) { reply({ success: false, error: (err as Error).message,code:(err as {code?:string}).code }); return }
 
+  // A prompt can stay open while the page navigates or another app comes forward.
+  const sameTarget = async () => {
+    const now = await targetForAction(action, actionType, request)
+    if (now.kind !== target.kind || now.id !== target.id) throw new secrets.SecretError("target_denied", `the destination changed from ${secrets.describeTarget(target)} to ${secrets.describeTarget(now)}; nothing was typed`)
+  }
+  const recheck=macDialogBinding?.beforeRead??nativeBinding?.beforeRead??iosBeforeRead??sameTarget
   let value: string
   try {
-    const res = await secrets.resolveSecret(await activeVault(), name, target, { gate: gateViaBridge, session, beforeRead:macDialogBinding?.beforeRead??nativeBinding?.beforeRead??iosBeforeRead })
+    const res = await secrets.resolveSecret(await activeVault(), name, target, { gate: gateViaBridge, session, beforeRead: recheck, afterWait: recheck })
     value = res.value
     emitEvent("secret_release", { requestId: id, name, target: secrets.describeTarget(target), action: actionType, outcome: "released", gated: res.gated })
   } catch (err) {
@@ -889,6 +900,59 @@ async function deliverResolvedValue(id: string, action: Record<string, unknown>,
     case "macos_sudo":
       reply(await secrets.runSudo(value, action.cmd as string[], { keep: action.keep === true }))
       return
+  }
+}
+
+/**
+ * Passkeys: enroll arms an empty virtual authenticator on the tab and save
+ * moves what the page created into the vault; use loads it back for one
+ * sign-in. The private key travels between this process and the extension only,
+ * and no reply to a client carries it.
+ */
+async function handlePasskeyAction(id: string, action: Record<string, unknown>, request: CliRequest): Promise<DaemonResult> {
+  const { contextId } = applyDefaultContext(request.contextId, request.defaultContextId, [...extensionWsMap.keys()])
+  const onTab = (type: string, fields: Record<string, unknown> = {}) => {
+    const inner: Record<string, unknown> = { type, ...fields }
+    for (const k of ["group", "groupSoft", "groupColor", "anyTab"]) if (action[k] !== undefined) inner[k] = action[k]
+    return extensionCall(inner, contextId, request.tabId)
+  }
+  const page = () => targetForAction(action, "input_text", request)
+  const sub = String(action.sub ?? "")
+  try {
+    if (sub === "done") return await onTab("passkey_disarm")
+    const name = secrets.assertName(action.name)
+    const host = await page()
+    if (sub === "use") {
+      // Before the approval prompt: a person should not approve a sign-in that cannot start.
+      const showing = await onTab("passkey_check")
+      if (!showing.success) return showing
+      const samePage = async () => {
+        if ((await page()).id !== host.id) throw new secrets.SecretError("target_denied", "the page changed while approval was pending; nothing was loaded")
+      }
+      const session = sessionLabel(action)
+      const { value, gated } = await secrets.resolveSecret(await activeVault(), name, host, { gate: gateViaBridge, session, passkey: true, beforeRead: samePage })
+      const armed = await onTab("passkey_arm", { credential: passkeyForSignIn(value), sensitive: true })
+      emitEvent("secret_release", { requestId: id, name, target: secrets.describeTarget(host), action: "passkey", outcome: armed.success ? "released" : "failed", gated })
+      return armed.success ? { success: true, data: { ready: true, name, next: "click the page's passkey sign-in control" } } : armed
+    }
+    if (secrets.loadMeta().secrets[name]) return { success: false, error: `a secret named '${name}' already exists; choose another name or remove it first` }
+    if (sub === "enroll") {
+      const armed = await onTab("passkey_arm")
+      return armed.success ? { success: true, data: { ready: true, name, next: `click the page's create-passkey control, then run 'interceptor passkey save ${name}'` } } : armed
+    }
+    if (sub === "save") {
+      const exported = await onTab("passkey_export")
+      if (!exported.success) return exported
+      const credential = enrolledPasskey((exported.data as { credentials?: unknown } | undefined)?.credentials, host.id ?? "")
+      const vault = await activeVault()
+      const meta = await secrets.storeSecret(vault, name, storedPasskey(credential), { passkey: true, gate: action.gate, targets: [`browser:${credential.rpId}`] })
+      emitEvent("secret_stored", { name, gate: meta.gate, targets: meta.targets, via: "passkey", backend: vault.backend })
+      await onTab("passkey_disarm")
+      return { success: true, data: { stored: true, name, kind: meta.kind, gate: meta.gate, targets: meta.targets, backend: vault.backend } }
+    }
+    return { success: false, error: `unknown passkey verb '${sub}' (enroll|save|use|done)` }
+  } catch (err) {
+    return { success: false, error: (err as Error).message, code: (err as { code?: string }).code }
   }
 }
 
@@ -2213,6 +2277,16 @@ const socketHandlers: Bun.SocketHandler<undefined> = {
             deliverWithSecret(id, action, request, socket, actionType).catch((err) => {
               socketWriteFramed(socket, JSON.stringify({ id, result: { success: false, error: `secret delivery failed: ${(err as Error).message}` } }))
             })
+            continue
+          }
+          // The extension's own passkey actions carry the private key, so only
+          // this daemon may send them; clients get the four verbs.
+          if (action?.type?.startsWith("passkey_")) {
+            socketWriteFramed(socket, JSON.stringify({ id, result: { success: false, code: "permission_denied", error: "use interceptor passkey enroll|save|use|done" } }))
+            continue
+          }
+          if (action?.type === "passkey") {
+            handlePasskeyAction(id, action, request).then((result) => socketWriteFramed(socket, JSON.stringify({ id, result })))
             continue
           }
           // issue #248: read-only browser credential enumeration, and the
