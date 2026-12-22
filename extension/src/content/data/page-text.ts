@@ -44,6 +44,20 @@ export function dropLineNumberGutters(text: string): string {
 
 const squash = (s: string) => s.replace(/\s+/g, " ").trim()
 
+/** `value` is in `text` as words of its own, not as a piece of a longer word or number. */
+function rendersWhole(text: string, value: string): boolean {
+  // An accent or vowel sign (\p{M}) belongs to the letter it sits on.
+  const glue = /[\p{L}\p{M}\p{N}_]/u
+  for (let at = text.indexOf(value); at !== -1; at = text.indexOf(value, at + 1)) {
+    // Two units hold the whole neighbor on each side: characters like 𠮷 and 𝟙 take both.
+    const end = at + value.length
+    const before = Array.from(text.slice(Math.max(0, at - 2), at)).pop() ?? ""
+    const after = Array.from(text.slice(end, end + 2))[0] ?? ""
+    if (!glue.test(before) && !glue.test(after)) return true
+  }
+  return false
+}
+
 export function readOnlyTextBoxes(root: Element): HTMLTextAreaElement[] {
   const boxes = root.tagName === "TEXTAREA" ? [root as HTMLTextAreaElement] : Array.from(root.querySelectorAll("textarea"))
   return boxes.filter(box => isReadOnlyTextBox(box) && !isSensitive(box) && textBoxVisible(box) && box.value.trim())
@@ -72,7 +86,7 @@ export function readableText(root: Element, rendered = false): string {
   const seen = squash(text)
   for (const box of readOnlyTextBoxes(root)) {
     // Lines the page also renders are already in the text.
-    if (seen.includes(squash(box.value))) continue
+    if (rendersWhole(seen, squash(box.value))) continue
     const name = getAccessibleName(box).replace(/\s+/g, " ").trim().slice(0, 60)
     text += `${text.trim() ? "\n\n" : ""}[read-only text box${name ? ` "${name}"` : ""}]\n${box.value}`
   }

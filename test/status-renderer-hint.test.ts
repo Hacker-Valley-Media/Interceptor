@@ -26,6 +26,7 @@ describe("computeBridgeHint", () => {
     expect(joined).toContain("launchctl bootstrap")
     expect(joined).toContain(plistPath)
     expect(joined).toContain("NOT bootstrapped")
+    expect(joined).toContain("launchctl kickstart gui/") // not -k: bootstrap has just started it
     expect(joined).toContain("log out and back in")
   })
 

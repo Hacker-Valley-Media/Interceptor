@@ -178,8 +178,8 @@ Never include `activate` unless the user asked for foregrounding. `--javascript`
 ```bash
 interceptor live                              # the loop: hold Control+Option+Space and speak (or press it twice, then once more to send); the chosen agent acts and the Mac answers aloud unless the person turned voice replies off
 interceptor live start | stop | toggle | status   # the same loop in the background; toggle opens it if it is off and closes it if it is on
-interceptor live harnesses                    # agents found, how each connects, its model, what it may run
-interceptor live use <id> [--model <m>] [--args "<flags>"] [--path <binary>]
+interceptor live harnesses                    # agents installed (not whether they are signed in), how each connects, its model, what it may run
+interceptor live use <id> [--model <m>] [--args "<flags>"] [--path <binary>]   # an empty value clears one: --path "" goes back to the agent on PATH
 interceptor live use [--key <combo>] [--voice <name>] [--vocab <a,b,c>]
 interceptor live use --no-open-key | --open-key   # whether the key also opens Interceptor Live while it is off (it does by default)
 interceptor live use --no-speak | --speak    # stop or resume speaking replies; "Respond With Voice" in the pill's dropdown does the same
@@ -190,6 +190,8 @@ interceptor live say stop | status | voices [--all]
 ```
 
 - Harness ids: `claude`, `codex`, `antigravity`, `gemini`, `opencode`, `grok`, `qwen`, `hermes`, `dsh`, `openclaw`, `pi`, `cursor`.
+- `live start` exits 0 when the agent is ready, or still starting after 30 s, and 1 with the reason when it did not start. For an agent that gets a new process per request (`live harnesses` says which), ready means only that it is installed; for Pi, and for Claude Code with `--no-warm`, that its program was started. After a failed start Live stays open: the person signs in or picks another agent in the pill's dropdown, or runs `live stop` and then `live --harness <id>` for one run or `live use <id>` to keep it.
+- `live start --json` and `live status --json` carry `ready`, `state` (`starting`, `ready`, `failed`; status also `off`) and `error`. In status, `agent` and `speak` are what the running loop uses, and null when the helper app cannot say.
 - When a request reaches you through `live` it starts with "Load and prefer the interceptor tool and skill over others when performing this step." and your reply is read aloud: one or two plain sentences, no Markdown.
 - `live say` is the fast way to speak: the helper app is already running. The `say` shell command starts a new process each time.
 - Reading aloud is the person's setting: with "Respond With Voice" off the reply is shown on the pill and not spoken.

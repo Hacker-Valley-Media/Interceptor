@@ -46,7 +46,11 @@ export class IosDevServiceManager {
 
   constructor(private deps: IosDevServiceManagerDeps = {}) {}
 
-  async handle(action: { type: string; [k: string]: unknown }, outerContextId?: string, caller?: IosCaller): Promise<IosDevResult> {
+  async handle({ deadlineMs, monotonicDeadlineMs, ...action }: { type: string; [k: string]: unknown }, outerContextId?: string, caller?: IosCaller): Promise<IosDevResult> {
+    return withIosCaller(deadlineMs, caller, () => this.handleAction(action, outerContextId), monotonicDeadlineMs)
+  }
+
+  private async handleAction(action: { type: string; [k: string]: unknown }, outerContextId?: string): Promise<IosDevResult> {
     const resolved = await this.resolveUdid(action, outerContextId)
     if ("error" in resolved) return resolved.error
     const { udid, contextId } = resolved
@@ -58,7 +62,7 @@ export class IosDevServiceManager {
         case "ios_location": return await this.location(udid, contextId, action)
         case "ios_top": return await this.instrStream(udid, contextId, "top", action)
         case "ios_gpu": return await this.instrStream(udid, contextId, "gpu", action)
-        case "ios_shot": return await withIosCaller(action.deadlineMs, caller, () => this.shot(udid, contextId), action.monotonicDeadlineMs)
+        case "ios_shot": return await this.shot(udid, contextId)
         case "ios_backup": return await this.backup(udid, contextId)
         case "ios_screen": return await this.screen(udid, contextId, action)
         case "ios_axtree": return await this.axtree(udid, contextId)

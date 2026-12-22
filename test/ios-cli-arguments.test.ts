@@ -258,6 +258,9 @@ test("forwarded arguments and tokens after -- are literals, even if they spell a
     .toEqual({ type: "ios_web_keys", contextId: "work", text: "--session" })
   expect(sent(["fs", "ls", "--", "--app", "com.example"])).toEqual({ type: "ios_fs", contextId: "chrome", op: "ls", path: "--app" })
   rejected(["type", "e5", "--secret", "fixture", "--", "literal"], /mutually exclusive/)
+  // A flag after -- is text. Left over, it would be dropped and the text typed on another phone or in another app.
+  for (const words of [["type", "e5", "--", "-stale", "--on", "work"], ["type", "e5", "--", "two", "words"], ["keys", "--", "--help", "--bundle", "com.example"]]) rejected(words, /put flags such as --on before --/)
+  expect(sent(["type", "e5", "--on", "work", "--", "-stale"])).toMatchObject({ type: "ios_type", contextId: "work", ref: "e5", text: "-stale" })
   expect(sent(["scroll", "--", "up"])).toEqual(sent(["scroll", "up"]))
   expect(sent(["gesture", "--", "10,10"])).toEqual(sent(["gesture", "10,10"]))
   rejected(["element", "e1", "tap", "--", "--on", "work"], /unknown or incomplete flag/)
@@ -326,6 +329,24 @@ test("type rejects literal text mixed with a secret, even when it repeats the re
   expect(sent(["keys", "hello"])).toMatchObject({ type: "ios_keys", text: "hello" })
   rejected(["type", "hello"], /requires text/)
 })
+
+test("type and keys send what follows --, and only a help flag before it prints help", () => {
+  for (const text of ["hello", "-x", "--on", "--help", "-h", "--secret", "--json"]) {
+    expect(sent(["keys", "--", text])).toEqual({ contextId: "chrome", type: "ios_keys", text })
+    expect(sent(["type", "e5", "--", text])).toEqual({ contextId: "chrome", type: "ios_type", ref: "e5", text })
+  }
+  expect(sent(["type", "--on", "work", "e5", "--bundle=com.example", "--", "-stale"]))
+    .toEqual({ contextId: "work", type: "ios_type", ref: "e5", text: "-stale", bundleId: "com.example" })
+  rejected(["keys", "--"], /requires text/)
+  rejected(["type", "e5", "--"], /requires text/)
+  rejected(["type", "--", "e5"], /requires text/)
+  for (const args of [["keys", "--help"], ["type", "e5", "-h"], ["keys", "--help", "--", "hello"], ["press", "home", "--", "--help"]]) {
+    const r = ios(args)
+    expect(r.calls, args.join(" ")).toEqual([])
+    expect(r.out).toContain("interceptor ios")
+    expect(r.code).toBe(0)
+  }
+}, 60_000)
 
 test("blank automation values never turn into a zero", () => {
   rejected(["element", "e1", "slider", ""], /slider/)

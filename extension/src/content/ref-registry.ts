@@ -8,7 +8,6 @@
 type RefGlobals = {
   __interceptor_refRegistry?: Map<string, WeakRef<Element>>
   __interceptor_elementToRef?: WeakMap<Element, string>
-  __interceptor_refMetadata?: Map<string, { role: string; name: string; tag: string; value: string }>
   __interceptor_nextRefId?: { value: number }
 }
 const g = globalThis as unknown as RefGlobals
@@ -16,8 +15,6 @@ export const refRegistry: Map<string, WeakRef<Element>> =
   g.__interceptor_refRegistry ?? (g.__interceptor_refRegistry = new Map<string, WeakRef<Element>>())
 export const elementToRef: WeakMap<Element, string> =
   g.__interceptor_elementToRef ?? (g.__interceptor_elementToRef = new WeakMap<Element, string>())
-export const refMetadata: Map<string, { role: string; name: string; tag: string; value: string }> =
-  g.__interceptor_refMetadata ?? (g.__interceptor_refMetadata = new Map<string, { role: string; name: string; tag: string; value: string }>())
 const refIdCounter: { value: number } =
   g.__interceptor_nextRefId ?? (g.__interceptor_nextRefId = { value: 1 })
 

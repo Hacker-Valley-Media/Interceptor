@@ -172,7 +172,7 @@ describe("read-only text boxes", () => {
   })
 
   test("a read-only value cannot leak from a hidden ancestor", () => {
-    for (const attr of ['style="display:none"', 'style="visibility:hidden"', "hidden", 'style="content-visibility:hidden"']) {
+    for (const attr of ['style="display:none"', 'style="visibility:hidden"', 'hidden style="display:none"', 'style="content-visibility:hidden"']) {
       makeRoot(`<p>visible</p><aside ${attr}><textarea readonly></textarea></aside>`)
       document.querySelector("textarea")!.value = "hidden draft"
       expect(readableText(document.body, true)).not.toContain("hidden draft")
@@ -212,6 +212,35 @@ describe("read-only text boxes", () => {
     const text = readableText(document.body, true)
     expect(text.match(/answer/g)!.length).toBe(1)
     expect(text).not.toContain("[read-only text box")
+  })
+
+  test("a value that is only a piece of a longer word or number is still printed", () => {
+    for (const [page, value] of [["Order 1482199", "4821"], ["Subscribe", "sub"], ["my_token_1", "token"], ["10.5 percent", ".5"], ["prénom", "nom"],
+      // Neighbors that take two UTF-16 units, on either side, and letters written with a separate accent or vowel sign.
+      ["𝟙4821", "4821"], ["4821𝟙", "4821"], ["𠮷田", "田"], ["田𠮷", "田"], ["吉田", "田"], ["cafe\u0301", "cafe"], ["e\u0301cole", "cole"], ["हिन्दी", "हिन"]]) {
+      makeRoot(`<p>${page}</p><textarea readonly aria-label="code"></textarea>`)
+      document.querySelector("textarea")!.value = value
+      expect(readableText(document.body, true)).toContain(`[read-only text box "code"]\n${value}`)
+    }
+  })
+
+  test("a value the page also shows as words of its own is not repeated, even after a glued match", () => {
+    for (const page of ["Order 1482199, code 4821.", "4821", "(4821)", "code:4821", "𝟙4821 (4821)", "😀4821😀"]) {
+      makeRoot(`<p>${page}</p><textarea readonly></textarea>`)
+      document.querySelector("textarea")!.value = "4821"
+      expect(readableText(document.body, true)).not.toContain("[read-only text box")
+    }
+  })
+
+  test("a box that is visible inside a hidden parent is read; a hidden one beside it is not", () => {
+    makeRoot(`<p>Keys</p><div style="visibility:hidden"><textarea id="shown" readonly style="visibility:visible"></textarea><textarea id="not" readonly></textarea></div>`)
+    // This DOM's checkVisibility gives up at a hidden parent. A browser's does not.
+    Object.defineProperty(document.getElementById("shown")!, "checkVisibility", { value: undefined })
+    ;(document.getElementById("shown") as HTMLTextAreaElement).value = "drawn on screen"
+    ;(document.getElementById("not") as HTMLTextAreaElement).value = "never drawn"
+    const text = readableText(document.body, true)
+    expect(text).toContain("drawn on screen")
+    expect(text).not.toContain("never drawn")
   })
 
   test("extract_text and find both see the file, and the gutter is gone", async () => {

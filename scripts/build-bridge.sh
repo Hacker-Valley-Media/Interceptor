@@ -280,6 +280,13 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
     <string>$INTERCEPTOR_SPARKLE_FEED_URL</string>
     <key>SUPublicEDKey</key>
     <string>$INTERCEPTOR_SPARKLE_PUBLIC_KEY</string>
+    <!-- Refuse a feed or a package that our key did not sign, before opening it.
+         Sparkle will not start with the first key unless the second is on.
+         publish-sparkle.sh signs the feed, the notes and every package. -->
+    <key>SURequireSignedFeed</key>
+    <true/>
+    <key>SUVerifyUpdateBeforeExtraction</key>
+    <true/>
     <!-- This host is not sandboxed; Sparkle launches its installer directly. -->
     <key>SUEnableAutomaticChecks</key>
     <true/>

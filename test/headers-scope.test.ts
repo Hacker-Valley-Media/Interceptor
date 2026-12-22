@@ -138,6 +138,21 @@ describe("extension: a rule for one host", () => {
     await scoped("b.test", set("X-Test", "b"))
     expect(hostsOf()).toEqual(["a.test:X-Test=a", "b.test:X-Test=b"])
   })
+  test("rules written at the same moment all end up set, for one host, two hosts and every site", async () => {
+    const replies = await Promise.all([
+      scoped("a.test", set("X-Test", "a")), scoped("b.test", set("X-Test", "b")),
+      scoped("a.test", set("X-Two", "2")), global(set("X-All", "g")),
+    ])
+    expect(replies.map(r => [r.success, r.error])).toEqual([[true, undefined], [true, undefined], [true, undefined], [true, undefined]])
+    expect(hostsOf()).toEqual(["*:X-All=g", "a.test:X-Test=a", "a.test:X-Two=2", "b.test:X-Test=b"])
+  })
+  test("a write that fails does not hold up the next one", async () => {
+    reject = new Error("the browser said no")
+    const failed = global(set("X-All", "g"))
+    await expect(failed).rejects.toThrow("the browser said no")
+    reject = undefined
+    expect((await scoped("a.test", set("X-Test", "a"))).success).toBe(true)
+  })
   test("a second header on the same host is added; the same header on the same host is replaced, whatever its case", async () => {
     await scoped("a.test", set("X-One", "1"))
     await scoped("a.test", set("X-Two", "2"))

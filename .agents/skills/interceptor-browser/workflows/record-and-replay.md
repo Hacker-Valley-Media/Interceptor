@@ -69,16 +69,25 @@ Plan replay across multiple agents:
 
 ## Recording your own steps
 
-When you are asked to record a flow that you drive yourself, the steps you already know go in one call, and the export needs `--include-synthetic` because your clicks are synthetic events:
+When you are asked to record a flow that you drive yourself, run `interceptor monitor start` first and keep the `sessionId` it prints. If it refuses, the tab is already being recorded: leave that recording alone.
+
+The steps you already know then go in one call. It ends by listing the recordings, after a failed step too, and exits with the batch's own code:
 
 ```bash
-interceptor run - <<'EOF'
-monitor start
+result=0
+interceptor run - <<'EOF' || result=$?
 act e1
 act e2
-monitor stop
 EOF
-interceptor monitor export <session id printed by monitor stop> --plan --include-synthetic
+interceptor monitor status || true    # your sessionId from monitor start, with the tab it is on now
+(exit $result)
+```
+
+Whether or not a step failed, stop it only when yours is the only recording listed. With others running, a stop can end one of theirs: leave them all and tell the user which session is yours. The export works either way. Your clicks are synthetic events, so the plan needs `--include-synthetic`:
+
+```bash
+interceptor monitor stop --tab <tab id>
+interceptor monitor export <session id> --plan --include-synthetic
 ```
 
 ## When NOT to record

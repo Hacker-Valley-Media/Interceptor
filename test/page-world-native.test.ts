@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url"
 import { expect, test } from "bun:test"
 
 // what a page can see after Interceptor's page-world scripts run.
@@ -44,7 +45,7 @@ async function runInPage(body: string, setup = ""): Promise<void> {
     ${setup}
     const run = (js) => (0, eval)(js);
     ${body}
-  `], { cwd: new URL("..", import.meta.url).pathname, stdout: "pipe", stderr: "pipe" })
+  `], { cwd: fileURLToPath(new URL("..", import.meta.url)), stdout: "pipe", stderr: "pipe" })
   const error = await new Response(child.stderr).text()
   expect(await child.exited, error).toBe(0)
 }

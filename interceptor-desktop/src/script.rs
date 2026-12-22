@@ -89,8 +89,18 @@ fn js_error(ctx:&Ctx<'_>,error:rquickjs::Error,deadline:Instant,mutated:&AtomicB
     let detail=if matches!(error,rquickjs::Error::Exception){Coerced::<String>::from_js(ctx,ctx.catch()).map(|v|v.0).unwrap_or_else(|_|"JavaScript exception".into())}else{error.to_string()};
     failure(if mutated.load(Ordering::Relaxed){"partial_result"}else if allocation||Instant::now()>=deadline{"resource_limit"}else{"provider_failed"},format!("script failed: {}",detail.chars().take(512).collect::<String>()))
 }
-fn execute(action:&Value)->Result<Value>{
-    let allowed=validate(action)?;let deadline=Instant::now()+Duration::from_secs(30);let mutated=Arc::new(AtomicBool::new(false));
+/// Runs one queued job. rquickjs 0.15 only offers Ctx::drain_jobs, which empties the queue in one call, so the
+/// job and time bounds below could not stop a script that keeps queueing.
+fn run_job(ctx:&Ctx<'_>)->rquickjs::Result<()>{
+    use rquickjs::qjs;let mut failed=std::ptr::null_mut();
+    // SAFETY: inside Context::with the context is live and its runtime is held. A failed job leaves its exception
+    // on that runtime, whose only context is this one.
+    let ran=unsafe{qjs::JS_ExecutePendingJob(qjs::JS_GetRuntime(ctx.as_raw().as_ptr()),&mut failed)};
+    if ran<0{Err(rquickjs::Error::Exception)}else{Ok(())}
+}
+fn execute(action:&Value)->Result<Value>{execute_until(action,Instant::now()+Duration::from_secs(30))}
+fn execute_until(action:&Value,deadline:Instant)->Result<Value>{
+    let allowed=validate(action)?;let mutated=Arc::new(AtomicBool::new(false));
     let runtime=Runtime::new().map_err(|_|failure("resource_limit","QuickJS runtime allocation failed"))?;
     runtime.set_memory_limit(32*1024*1024);runtime.set_max_stack_size(256*1024);runtime.set_interrupt_handler(Some(Box::new(move||Instant::now()>=deadline)));
     let context=Context::full(&runtime).map_err(|_|failure("resource_limit","QuickJS context allocation failed"))?;
@@ -122,12 +132,11 @@ fn execute(action:&Value)->Result<Value>{
         })();
         evaluate.map_err(|error|js_error(&ctx,error,deadline,&mutated))
     })?;
-    // Runtime job execution reports exceptions; Ctx::execute_pending_job
-    // consumes them. Leave the context lock before draining microtasks.
+    // is_job_pending takes the runtime lock, so it is asked outside the context.
     let mut jobs=0;
     while runtime.is_job_pending(){
         if jobs>=4096||Instant::now()>=deadline{return Err(failure(if mutated.load(Ordering::Relaxed){"partial_result"}else{"resource_limit"},"script pending jobs exceeded their count or time bound"));}jobs+=1;
-        if let Err(error)=runtime.execute_pending_job(){return Err(error.0.with(|ctx|js_error(&ctx,rquickjs::Error::Exception,deadline,&mutated)));}
+        context.with(|ctx|run_job(&ctx).map_err(|error|js_error(&ctx,error,deadline,&mutated)))?;
     }
     context.with(|ctx|->Result<Value>{
         let serialize=(||->rquickjs::Result<Value>{
@@ -162,7 +171,7 @@ pub fn helper()->std::io::Result<()>{
     let result=match result{Ok(data)=>success(data),Err(error)=>error};crate::write_frame(&mut std::io::stdout().lock(),&serde_json::to_vec(&result)?)
 }
 pub fn capabilities_for(session:&str)->Vec<Value>{
-    ["script_run","intent_dispatch"].map(|operation|json!({"operation":operation,"compiled":true,"present":true,"permission":"not_applicable","session":session,"effective":false,"background":"semantic","provider":"QuickJS","versions":{"contract":"1","rquickjs":"0.14.0"},"limits":["Plain JavaScript uses QuickJS; AppleScript, JXA, Apple Events and OSA host functions require macOS.","No host functions by default. Explicit env/fs/shell/sqlite capabilities; no module loader, ambient filesystem or implicit process access.","30-second action budget; 32 MiB JS heap; 256 KiB stack; 64 KiB script and arguments; 1 MiB result; one owned worker.","Host files and shell output are bounded. SQLite 3.41+ uses a read-only connection and authorizer; writes and ATTACH are denied.","host.sh uses /bin/sh -c or Windows cmd.exe /D /S /C. Microtasks are drained with a 4096-job bound; Promises serialize as objects without awaiting."],"reason":"Build, engine/license, CPU behavior, process cleanup and final installed CLI/MCP qualification remain open."})).into()
+    ["script_run","intent_dispatch"].map(|operation|json!({"operation":operation,"compiled":true,"present":true,"permission":"not_applicable","session":session,"effective":false,"background":"semantic","provider":"QuickJS","versions":{"contract":"1","rquickjs":"0.15.0"},"limits":["Plain JavaScript uses QuickJS; AppleScript, JXA, Apple Events and OSA host functions require macOS.","No host functions by default. Explicit env/fs/shell/sqlite capabilities; no module loader, ambient filesystem or implicit process access.","30-second action budget; 32 MiB JS heap; 256 KiB stack; 64 KiB script and arguments; 1 MiB result; one owned worker.","Host files and shell output are bounded. SQLite 3.41+ uses a read-only connection and authorizer; writes and ATTACH are denied.","host.sh uses /bin/sh -c or Windows cmd.exe /D /S /C. Microtasks are drained with a 4096-job bound; Promises serialize as objects without awaiting."],"reason":"Build, engine/license, CPU behavior, process cleanup and final installed CLI/MCP qualification remain open."})).into()
 }
 #[cfg(test)]mod tests{
     use super::*;
@@ -177,5 +186,41 @@ pub fn capabilities_for(session:&str)->Vec<Value>{
         let result=execute(&json!({"type":"desktop_script_run","jsc":"host.writeText(argv[0],'actual Unicode 验证'); ({text:host.readText(argv[0]),stat:host.stat(argv[0]),entries:host.list(argv[1])})","jscHost":"fs","args":[path,root]})).unwrap();
         assert_eq!(result["result"]["text"],"actual Unicode 验证");assert_eq!(result["result"]["stat"]["exists"],true);assert_eq!(result["result"]["entries"],json!(["验证.txt"]));
         fs::remove_file(path).unwrap();fs::remove_dir(root).unwrap();
+    }
+    fn refused(script:&str,milliseconds:u64)->(String,String){
+        let error=execute_until(&json!({"type":"desktop_script_run","jsc":script}),Instant::now()+Duration::from_millis(milliseconds)).unwrap_err();
+        (error["code"].as_str().unwrap().into(),error["error"].as_str().unwrap().into())
+    }
+    #[test]fn a_script_cannot_pass_or_catch_the_memory_limit(){
+        // One allocation over the 32 MiB heap, and many small ones; 24 MiB fits.
+        for script in ["try{new Uint8Array(64*1024*1024)}catch(e){}'went on'","let kept=[];for(;;)kept.push(new Uint8Array(1024*1024))"]{
+            let (_,error)=refused(script,20_000);assert!(error.contains("out of memory"),"{error}");
+        }
+        assert_eq!(execute(&json!({"type":"desktop_script_run","jsc":"new Uint8Array(24*1024*1024).length"})).unwrap()["result"],24*1024*1024);
+    }
+    #[test]fn a_script_cannot_pass_the_stack_limit(){
+        let (_,error)=refused("function down(){return down()+1}down()",20_000);assert!(error.contains("Maximum call stack size exceeded"),"{error}");
+    }
+    #[test]fn a_script_cannot_pass_or_catch_the_time_limit(){
+        let started=Instant::now();let (code,error)=refused("try{for(;;);}catch(e){}'went on'",200);
+        assert_eq!(code,"resource_limit");assert!(error.contains("interrupted"),"{error}");assert!(started.elapsed()<Duration::from_secs(10));
+    }
+    #[test]fn a_script_cannot_keep_queueing_jobs(){
+        let (code,error)=refused("function again(){Promise.resolve().then(again)}again()",20_000);assert_eq!(code,"resource_limit");assert!(error.contains("pending jobs exceeded"),"{error}");
+        // The time limit holds between jobs too, before the count is reached.
+        let (code,_)=refused("function again(){for(let i=0;i<20000;i++);Promise.resolve().then(again)}again()",50);assert_eq!(code,"resource_limit");
+    }
+    /// Each of these crashed the engine in rquickjs 0.14, with no host access and every limit on (RUSTSEC-2026-0709).
+    #[test]fn known_engine_crashes_stay_fixed(){
+        for (script,expected) in [
+            ("const m=new Map();m.set('a',0);m.set('b',0);let it=m.keys();it.next();it.next();m.delete('b');m.set('a',it);it=null;m.clear();m.size",json!(0)),
+            ("const r=new FinalizationRegistry(()=>{}),token={},first={};let a={},b={},c=Symbol('c');r.register(first,a,token);r.register(a,b,token);r.register(b,c,token);r.register(c,42,token);a=b=c=undefined;[r.unregister(token),r.unregister(token)]",json!([true,false])),
+            ("var outer=42,seen;var r=({}=eval('seen=outer+1'))=>seen;r()",json!(43)),
+        ]{assert_eq!(execute(&json!({"type":"desktop_script_run","jsc":script})).unwrap()["result"],expected,"{script}");}
+    }
+    #[test]fn a_script_only_reaches_the_host_functions_it_was_given(){
+        let result=execute(&json!({"type":"desktop_script_run","jsc":"[typeof host.home,typeof host.readText,typeof host.sh,typeof __interceptorHostCall]","jscHost":"env"})).unwrap();
+        assert_eq!(result["result"],json!(["function","undefined","undefined","undefined"]));
+        for name in ["readText","writeText","sh","sqlite"]{let error=host_call(name,&json!([]),&BTreeSet::from(["env".into()]),Instant::now()+Duration::from_secs(1),&AtomicBool::new(false)).unwrap_err();assert_eq!(error["code"],"permission_denied","{name}");}
     }
 }

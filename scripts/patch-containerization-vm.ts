@@ -4,7 +4,7 @@ import {resolve,sep} from "node:path";
 
 // Source patch for the exact pinned SDK, applied before bridge compilation.
 // An unrelated dependency revision or any third-party source edit is refused.
-const revision="f79e412d7c31b00c65c8a6f80dd0b0bb55f6a4f7";
+const revision="a483ade31353f8c61f7ce68582cc51a0f1b06c5b";
 const before="2da52ab72e422e2e74b7db0fe77bc701a65f74654ce05927696f630fa6214cc0",after="4c639ee1270731c5317876615799867ec68e0e7064edf82dfe10c7c63a8c0035";
 const edits:[string,string][]=[
   [
@@ -35,7 +35,7 @@ if(process.argv.slice(2).some(a=>a!=="--check"))throw Error("only --check is acc
 const check=process.argv.includes("--check");
 const resolved=JSON.parse(readFileSync(resolve(root,"Package.resolved"),"utf8"));
 const pin=resolved.pins?.find((p:{identity:string})=>p.identity==="containerization");
-if(pin?.state?.version!=="0.53.0"||pin.state.revision!==revision)throw Error("Containerization pin differs");
+if(pin?.state?.version!=="0.60.1"||pin.state.revision!==revision)throw Error("Containerization pin differs");
 if(lstatSync(checkout).isSymbolicLink()||realpathSync(checkout)!==checkout||!checkout.startsWith(root+sep))throw Error("SDK checkout must be inside this bridge workspace");
 const info=lstatSync(target);
 if(!info.isFile()||info.isSymbolicLink()||info.size>131072||realpathSync(target)!==target)throw Error("invalid SDK source file");

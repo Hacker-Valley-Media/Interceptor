@@ -57,3 +57,39 @@ describe("buildA11yTree — portal / out-of-flow visibility", () => {
     expect(out).not.toContain("Should not appear")
   })
 })
+
+describe("buildA11yTree: visibility:hidden hides one element, not what is inside it", () => {
+  test("a visible control in a hidden parent is listed; its hidden sibling and the parent itself are not", () => {
+    const root = makeRoot(`
+      <button>Top</button>
+      <nav aria-label="Menu" style="visibility: hidden;">
+        <h2>Hidden title</h2>
+        <button>Hidden sibling</button>
+        <div><button style="visibility: visible;">Pay now</button></div>
+      </nav>
+    `)
+    for (const filter of ["interactive", "all"]) {
+      const out = buildA11yTree(root, 0, 15, filter)
+      expect(out.replace(/e\d+/g, "eN")).toBe(`[eN] button "Top"\n[eN] button "Pay now"`)
+    }
+  })
+
+  test("display:none inside the hidden parent still stops the walk", () => {
+    const root = makeRoot(`
+      <div style="visibility: hidden;"><div style="display: none;"><button style="visibility: visible;">Not drawn</button></div></div>
+    `)
+    expect(buildA11yTree(root, 0, 15, "all")).toBe("")
+  })
+
+  test("a hidden shadow host prints nothing, unless something in it is visible", () => {
+    const root = makeRoot(`<div id="quiet" style="visibility: hidden;"></div><div id="host" style="visibility: hidden;"></div>`)
+    for (const [id, style] of [["quiet", ""], ["host", "visibility: visible;"]]) {
+      const shadow = document.getElementById(id)!.attachShadow({ mode: "open" })
+      shadow.innerHTML = `<button style="${style || "visibility: hidden;"}">In ${id}</button>`
+      const button = shadow.firstElementChild!
+      Object.defineProperty(button, "offsetParent", { value: document.body })
+      button.getBoundingClientRect = () => new DOMRect(0, 0, 200, 46)
+    }
+    expect(buildA11yTree(root, 0, 15, "interactive").replace(/e\d+/g, "eN")).toBe(`  shadow-root\n    [eN] button "In host"`)
+  })
+})

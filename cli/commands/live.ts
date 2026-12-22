@@ -7,13 +7,14 @@
  * `next` returns one finished sentence, a tap, or a dropdown pick.
  */
 import { spawn } from "node:child_process"
-import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { sendCommand, type Action } from "../transport"
+import { DaemonGoneError, sendCommand, type Action } from "../transport"
 import { bridgePreflightFailure } from "./macos"
+import { startDaemon } from "../daemon-spawn"
 import {
-  HARNESSES, buildPrompt, chooseHarness, findHarness, harnessById, installedHarnesses, liveHome, modelFor,
+  HARNESSES, buildPrompt, chooseHarness, findHarness, harnessById, installedHarnesses, liveHome, modelFor, notFound,
   readLiveConfig, saveLiveConfig, speakable, splitArgs, type Found, type HarnessKind, type LiveConfig,
 } from "../live/harnesses"
 import { closeAllSessions, openSession, type Session } from "../live/sessions"
@@ -26,6 +27,16 @@ const BOOLEAN_FLAGS = new Set(["--no-speak", "--no-pill", "--no-warm", "--speak"
 const PID_FILE = join(tmpdir(), "interceptor-live.pid")
 const LOG_FILE = join(tmpdir(), "interceptor-live.log")
 const POLL_MS = 20_000
+/** How often a starting agent's loop asks which agent the dropdown is on. */
+const PICK_CHECK_MS = 500
+/** Tries after the first, 1.5 s apart: 12 s, inside the time `live start` waits. */
+const REGISTER_RETRIES = 8
+/** How long a loop that is told to stop while it registers waits for the helper app. `live stop` waits 5 s for the loop. */
+const LEAVE_WAIT_MS = 2_000
+/** How long `live start` waits for the agent. The talk key runs it and ends it after 45 s. */
+const START_WAIT_MS = 30_000
+/** How long a transcribed request waits for the helper app to say whether it was stopped. */
+const ASK_HELPER_MS = 10_000
 /** The request that starts Claude so the first spoken request does not pay the start-up cost. */
 const WARM_UP = "Reply with the single word ready."
 /** Claude Code's first message has taken up to 30 s on a busy Mac. Past this it is not coming. */
@@ -59,15 +70,32 @@ export function parseLiveArgs(filtered: string[]): Parsed {
   return { sub, words, values, flags }
 }
 
-class BridgeError extends Error {
+export class BridgeError extends Error {
   constructor(message: string, readonly code?: string) { super(message) }
 }
 
-async function bridge(action: Action): Promise<any> {
-  const { result } = await sendCommand(action)
+async function bridge(action: Action, quiet = false): Promise<any> {
+  const { result } = await sendCommand(action, undefined, undefined, quiet)
   if (!result?.success) throw new BridgeError(result?.error ?? "the helper app did not answer", result?.code)
   return result.data
 }
+
+/** What the helper app holds now, or null when it cannot say. Asked twice: one answer can go down with the connection. */
+async function helperStatus(): Promise<any> {
+  for (let tries = 0; tries < 2; tries++) {
+    const now = await Promise.race([bridge({ type: "macos_live", sub: "status" }, true).catch(() => null), Bun.sleep(2000)])
+    if (now) return now
+  }
+  return null
+}
+
+/**
+ * The helper app was not reached, or the connection went before it answered (it may have taken
+ * the request), or the daemon in between went away. These and nothing else: a refusal, an
+ * answer that cannot be read and a timeout (a permission prompt may be waiting) are final.
+ */
+export const connectionLost = (error: unknown) => error instanceof DaemonGoneError
+  || (error instanceof BridgeError && (error.code === "bridge_lost" || error.code === "bridge_unreachable"))
 
 function preflight(): string | null {
   const failure = bridgePreflightFailure()
@@ -80,17 +108,32 @@ function startedAt(pid: number): string {
   return Bun.spawnSync(["/bin/ps", "-o", "lstart=", "-p", String(pid)], { env: { LC_ALL: "C", PATH: "/bin:/usr/bin" } }).stdout.toString().trim()
 }
 
-/** The live loop's pid, when the process the pid file names is still that loop. */
-function runningPid(): number | null {
+/** How far the loop's agent is. The helper app having accepted the loop says nothing about that. */
+type Phase = "starting" | "ready" | "failed"
+type Loop = { pid: number; phase: Phase | "unknown"; why: string; /** The agent the phase is about. */ agent?: string; /** Which start of an agent it is about, counted by the loop. */ attempt?: string }
+
+/** The live loop, when the process the pid file names is still that loop: its pid, how far its agent is, and why it failed. */
+function runningLoop(): Loop | null {
   try {
-    const [first, ...rest] = readFileSync(PID_FILE, "utf-8").trim().split("\n")
+    const [first, born, stage = "", ...why] = readFileSync(PID_FILE, "utf-8").trim().split("\n")
+    const [phase, agent, attempt] = stage.split(" ")
     const pid = Number(first)
     if (!Number.isInteger(pid) || pid <= 0) return null
     const started = startedAt(pid)
-    return started !== "" && started === rest.join("\n").trim() ? pid : null
+    if (started === "" || started !== born?.trim()) return null
+    // No phase: a loop from 2.1.33 that was running when this version was installed. It does not say how far its agent is.
+    return { pid, phase: phase === "starting" || phase === "failed" || phase === "ready" ? phase : "unknown", why: why.join(" "), ...(agent ? { agent, attempt } : {}) }
   } catch { return null }
 }
 
+function runningPid(): number | null { return runningLoop()?.pid ?? null }
+
+/** The one writer of the pid file. Replaced whole, so `live stop` never reads half of it. */
+function writeLoop(phase: Phase, why = "", agent = "") {
+  const next = `${PID_FILE}.${process.pid}`
+  writeFileSync(next, [process.pid, startedAt(process.pid), `${phase} ${agent}`.trim(), why].join("\n"))
+  renameSync(next, PID_FILE)
+}
 
 /** `live` needs the helper app: a Mac with the Full package. Null when it can run here. */
 export function liveUnavailable(sub: string): string | null {
@@ -146,6 +189,8 @@ const RUN_ONLY = ["--no-pill", "--no-warm", "--wait", "--all", "--cwd", "--devic
 
 async function useHarness(parsed: Parsed, jsonMode: boolean): Promise<number> {
   const id = parsed.words[0]
+  /** Why the agent named here cannot be used, when its saved path is cleared anyway. */
+  let missing = ""
   if (parsed.words.length > 1) throw new Error("live use takes one harness id")
   for (const flag of RUN_ONLY) {
     if (!parsed.flags.has(flag) && parsed.values[flag] === undefined) continue
@@ -155,13 +200,21 @@ async function useHarness(parsed: Parsed, jsonMode: boolean): Promise<number> {
   if (id) {
     const harness = harnessById(id)
     if (!harness) throw new Error(`no harness named ${id}; choose one of: ${HARNESSES.map(h => h.id).join(", ")}`)
+    // Saved in full: live starts the agent later, from another folder.
+    if (parsed.values["--path"]) parsed.values["--path"] = resolve(parsed.values["--path"])
     const path = parsed.values["--path"]
-    if (path && !existsSync(path)) throw new Error(`${path} does not exist`)
+    if (path && !existsSync(path)) throw new Error(`${path} does not exist; nothing was saved`)
+    if (path && !Bun.which(path)) throw new Error(`${path} is not a file that can be run; nothing was saved`)
     const probe = readLiveConfig()
+    const stale = path === "" && !!probe.harnesses?.[id]?.path
     if (path) (probe.harnesses ??= {})[id] = { ...probe.harnesses?.[id], path }
     // An empty value clears a saved path, also one that no longer exists.
     else if (path === "" && probe.harnesses?.[id]) delete probe.harnesses[id].path
-    if (!findHarness(harness, probe)) throw new Error(`${harness.label} is not installed (looked for ${harness.bins.join(", ")} on PATH); pass --path <binary> if it lives elsewhere`)
+    if (!findHarness(harness, probe)) {
+      missing = notFound(harness, probe) + (probe.harnesses?.[id]?.path ? "" : "; pass --path <binary> if it lives elsewhere")
+      // A saved path is cleared all the same; the agent is just not chosen.
+      if (!stale) throw new Error(missing)
+    }
   } else if (parsed.values["--model"] !== undefined || parsed.values["--args"] !== undefined || parsed.values["--path"] !== undefined) {
     throw new Error("--model, --args and --path belong to a harness: interceptor live use <id> --model <m>")
   }
@@ -181,7 +234,7 @@ async function useHarness(parsed: Parsed, jsonMode: boolean): Promise<number> {
 
   const apply = (config: LiveConfig) => {
     if (id) {
-      config.harness = id
+      if (!missing) config.harness = id
       const saved = { ...(config.harnesses?.[id] ?? {}) }
       // An empty value clears the saved setting.
       for (const [flag, field] of [["--model", "model"], ["--args", "args"], ["--path", "path"]] as const) {
@@ -218,9 +271,11 @@ async function useHarness(parsed: Parsed, jsonMode: boolean): Promise<number> {
   if (parsed.values["--stt"] !== undefined || parsed.values["--stt-model"] !== undefined) resolveStt(undefined, undefined, next)
   if (keyChanged) await bridge({ type: "macos_live", sub: "openkey", key: key ?? "", enabled: opens })
   const live = saveLiveConfig(apply)
+  if (missing) console.error(`note: the saved path is cleared. ${missing}`)
   if (jsonMode) { console.log(JSON.stringify(live)); return 0 }
-  const found = (() => { try { return chooseHarness(undefined, live) } catch { return null } })()
-  console.log(`agent: ${found ? `${found.harness.label} (${found.harness.id})` : "none installed"}`)
+  let found: Found | null = null, none = ""
+  try { found = chooseHarness(undefined, live) } catch (error) { none = (error as Error).message }
+  console.log(`agent: ${found ? `${found.harness.label} (${found.harness.id})` : none}`)
   if (found) {
     console.log(`model: ${modelFor(found) ?? "the harness's own default"}`)
     if (found.saved.args) console.log(`flags: ${found.saved.args}`)
@@ -235,17 +290,38 @@ async function useHarness(parsed: Parsed, jsonMode: boolean): Promise<number> {
   return 0
 }
 
-async function status(jsonMode: boolean): Promise<number> {
-  const pid = runningPid()
-  let helper: any = null
-  if (!preflight()) { try { helper = await bridge({ type: "macos_live", sub: "status" }) } catch {} }
-  const live = readLiveConfig()
-  const agent = (() => { try { return chooseHarness(undefined, live).harness.id } catch { return null } })()
+/** What `live status` says, as text and as JSON from the same values, so the two cannot disagree. */
+export function statusReport(loop: Loop | null, helper: any, live: LiveConfig): { text: string; json: Record<string, unknown> } {
+  const on = loop !== null || !!helper?.active
+  // Live on: only the helper app knows what this run was started with. When it cannot say,
+  // that is null, never a guess from the settings, and never what it remembers of the run
+  // before. Live off: what the next start would use.
+  const told = helper?.active ? helper : null
+  const agent: string | null = on ? told?.selected || null : (() => { try { return chooseHarness(undefined, live).harness.id } catch { return null } })()
+  const speak: boolean | null = on ? told?.speak ?? null : live.speak !== false
+  const key: string | null = (on ? told : helper)?.key || null
   // The helper app knows which key it is holding. If it cannot be asked, go by the settings.
   const opens: string | null = helper ? helper.openKey || null : live.openKey === false ? null : live.key ?? DEFAULT_KEY
-  if (jsonMode) { console.log(JSON.stringify({ running: pid !== null, pid, key: helper?.key || null, active: helper?.active ?? false, agent, openKey: opens, speak: live.speak !== false, log: LOG_FILE })); return 0 }
-  if (pid === null && !helper?.active) { console.log(`live: off${opens ? ` (${opens} opens it)` : ""}`); return 0 }
-  console.log(`live: on${pid ? ` (pid ${pid})` : ""}, key ${helper?.key || live.key || DEFAULT_KEY}, agent ${helper?.selected || agent || "none"}`)
+  // The helper app can hold a run whose loop is gone, for up to two minutes: how far its agent is is not known.
+  // An agent picked a moment ago, which the loop has not taken up yet, is not the one that is ready, or that failed.
+  const pending = !!loop?.agent && !!agent && loop.agent !== agent
+  const state = pending ? "starting" : loop?.phase ?? (on ? "unknown" : "off")
+  const replies = speak === null ? "unknown" : speak ? "spoken" : "not spoken"
+  const run = `${loop ? ` (pid ${loop.pid})` : ""}, key ${key ?? "unknown"}, agent ${agent ?? "unknown"}, replies ${replies}${told ? "" : " (the helper app could not say)"}`
+  return {
+    text: !on ? `live: off${opens ? ` (${opens} opens it)` : ""}`
+      : state === "failed" ? `live: open with no agent running${run}. ${loop?.why}`
+      : `live: ${state === "starting" ? "starting" : "on"}${run}`,
+    json: { running: loop !== null, ready: state === "ready", state, error: (!pending && loop?.why) || null, pid: loop?.pid ?? null, key, active: !!told, agent, openKey: opens, speak, log: LOG_FILE },
+  }
+}
+
+async function status(jsonMode: boolean): Promise<number> {
+  const loop = runningLoop()
+  let helper: any = null
+  if (!preflight()) { try { helper = await bridge({ type: "macos_live", sub: "status" }) } catch {} }
+  const { text, json } = statusReport(loop, helper, readLiveConfig())
+  console.log(jsonMode ? JSON.stringify(json) : text)
   return 0
 }
 
@@ -343,38 +419,67 @@ async function startDetached(filtered: string[], jsonMode: boolean): Promise<num
   const already = runningPid()
   if (already !== null) { console.error(`error: live is already running (pid ${already}); run interceptor live stop first`); return 1 }
   // Fail here, in the terminal, when no agent can be found, not silently in the log.
-  chooseHarness(parseLiveArgs(filtered).values["--harness"], readLiveConfig())
+  const parsed = parseLiveArgs(filtered)
+  chooseHarness(parsed.values["--harness"], readLiveConfig())
   const self = process.argv[1]?.endsWith(".ts") ? [process.execPath, process.argv[1]] : [process.execPath]
   // One run per log: it holds what was said and answered, and must not grow without end.
   writeFileSync(LOG_FILE, "")
   const out = openSync(LOG_FILE, "a")
   const child = spawn(self[0], [...self.slice(1), "live", "run", ...filtered.slice(2)], { detached: true, stdio: ["ignore", out, out] })
   child.unref()
-  for (let i = 0; i < 300; i++) {
-    await Bun.sleep(100)
-    if (child.exitCode !== null) break
-    if (runningPid() === child.pid) {
-      try {
-        const helper = await bridge({ type: "macos_live", sub: "status" })
-        if (helper.active) {
-          console.log(jsonMode ? JSON.stringify({ started: true, pid: child.pid, key: helper.key, log: LOG_FILE }) : `live: on (pid ${child.pid}). Hold ${helper.key} and talk, or press it twice. Log: ${LOG_FILE}`)
-          return 0
-        }
-      } catch {}
-    }
+  const ended = () => child.exitCode !== null || child.signalCode !== null
+  // By the clock: each look costs a `ps`, which is slow on a busy Mac.
+  const until = Date.now() + START_WAIT_MS
+  const seen: Pick<Loop, "phase" | "why"> = { phase: "starting", why: "" }
+  let helper: any = null
+  /** The start the dropdown was seen to have left. Still so when the helper app is started again and cannot say. */
+  let left: string | undefined
+  const look = async () => {
+    const was = runningLoop()
+    if (!was || was.phase === "starting") return
+    // Ready is said when talking works: the helper app holds this loop. And neither ready nor failed is said about an
+    // agent the dropdown has left: the loop is about to start the one that was picked.
+    helper = await helperStatus()
+    const now = runningLoop()
+    if (!now || now.pid !== child.pid || now.phase === "starting") return
+    const shown = !!helper?.active && helper.selected === now.agent
+    // The answer can be older than a pick and what came of it: only a start the loop was on before and after was left.
+    if (helper?.active && was.attempt === now.attempt) left = shown ? undefined : now.attempt
+    if (helper?.active ? !shown : now.phase === "ready" || (left !== undefined && now.attempt === left)) return
+    seen.phase = now.phase
+    seen.why = now.why
   }
-  // Not up in 30 s: end it, so it cannot come up later when nobody expects it.
-  if (child.exitCode === null && child.pid) {
-    try { process.kill(child.pid, "SIGTERM") } catch {}
-    for (let i = 0; i < 30 && child.exitCode === null; i++) await Bun.sleep(100)
-    if (child.exitCode === null) { try { process.kill(child.pid, "SIGKILL") } catch {} }
+  while (!ended() && seen.phase === "starting" && Date.now() < until) { await Bun.sleep(200); await look() }
+  // One more look when the time is up. An agent that failed just before is closed first, which takes the loop a moment,
+  // and the last look can have been overtaken, or have taken so long that the loop has ended since.
+  if (seen.phase === "starting" && !ended()) { await Bun.sleep(1500); await look(); helper ??= await helperStatus() }
+  const { phase, why } = seen
+  // The loop is never ended from here. One that is still starting may be waiting for the
+  // person to answer macOS, and `live stop` ends it when nobody wants it.
+  // With no pill a failed start is the end of it.
+  if (!ended() && !(phase === "failed" && parsed.flags.has("--no-pill"))) {
+    const key: string | null = helper?.active ? helper.key || null : null
+    if (jsonMode) console.log(JSON.stringify({ started: true, ready: phase === "ready", state: phase, error: why || null, pid: child.pid, key, log: LOG_FILE }))
+    else if (phase === "ready") console.log(`live: on (pid ${child.pid}). Hold ${key ?? "the talk key"} and talk, or press it twice. Log: ${LOG_FILE}`)
+    else if (phase === "starting") console.log(`live: starting (pid ${child.pid}). The agent is not ready yet. If macOS is asking for the microphone or for speech recognition, answer that first. interceptor live status says when it is ready${parsed.flags.has("--no-pill") ? "" : ", and so does the pill"}. Log: ${LOG_FILE}`)
+    else console.error(`error: ${why}\nInterceptor Live is still open (pid ${child.pid}) with no agent running: fix that and pick the agent again in the pill's dropdown, or pick another one. interceptor live stop closes it. Log: ${LOG_FILE}`)
+    return phase === "failed" ? 1 : 0
   }
-  const tail = (() => { try { return readFileSync(LOG_FILE, "utf-8").trim().split("\n").slice(-4).join("\n") } catch { return "" } })()
+  const tail = why || (() => { try { return readFileSync(LOG_FILE, "utf-8").trim().split("\n").slice(-4).join("\n") } catch { return "" } })()
+  if (jsonMode) console.log(JSON.stringify({ started: false, ready: false, state: "failed", error: tail || "live did not start", pid: null, key: null, log: LOG_FILE }))
   console.error(`error: live did not start${tail ? ":\n" + tail : ""}`)
   return 1
 }
 
 // ── the loop ──────────────────────────────────────────────────────────────────
+
+/** Another agent was picked while this one was starting. */
+class Replaced extends Error { constructor(readonly by: string) { super() } }
+
+const errorText = (error: unknown) => error instanceof Error ? error.message : String(error)
+
+/** What the pill shows for an error. The dropdown beside the line names the agent, so there is room for the reason alone. */
+const pillLine = (message: string) => message.replace(/^.*? did not (?:start|answer): /, "").replace(/^[^:]*? stopped: /, "")
 
 async function runLoop(parsed: Parsed, jsonMode: boolean): Promise<number> {
   const failure = preflight()
@@ -393,60 +498,179 @@ async function runLoop(parsed: Parsed, jsonMode: boolean): Promise<number> {
   const key = parsed.values["--key"] ?? config.key
   const stt = resolveStt(parsed.values["--stt"], parsed.values["--stt-model"], config)
 
+  /** The agent picked while another one was starting, until that event is read. A helper app that restarts is told of it. */
+  let wanted = ""
   const startHelper = () => bridge({
     type: "macos_live", sub: "start", ...(key ? { key } : {}),
     harnesses: installedHarnesses(readLiveConfig()).map(f => ({ id: f.harness.id, label: f.harness.label })),
-    selected: found.harness.id, vocab, pill: !parsed.flags.has("--no-pill"), keepAudio: stt.engine === "whisper", speak,
+    selected: wanted || found.harness.id, vocab, pill: !parsed.flags.has("--no-pill"), keepAudio: stt.engine === "whisper", speak,
+    repick: true,
     // So the pill's close button can end this loop the way `live stop` does.
     pid: process.pid,
     ...(parsed.values["--device"] ? { device: parsed.values["--device"] } : {}),
   })
-  // The helper app decides who the loop is: it takes one at a time and refuses a second
-  // while the first is alive. Only the loop it accepted writes the pid file.
-  const helper = await startHelper()
-  writeFileSync(PID_FILE, `${process.pid}\n${startedAt(process.pid)}`)
+  /** An update restarts the helper app, and can stop the daemon with no browser open to bring it back. */
+  const startAgain = async () => { await startDaemon().catch(() => {}); return startHelper() }
+  /** Give the pid file up, unless it names another loop by now. */
+  const forget = () => { if (runningPid() === process.pid) rmSync(PID_FILE, { force: true }) }
 
-  const state = (name: string, text = "") => bridge({ type: "macos_live", sub: "state", state: name, text: text.slice(0, 300) }).catch(() => {})
+  // The helper app decides who the loop is: it takes one at a time and refuses a second while
+  // the first is alive. The pid file is written before it has answered, because it answers only
+  // once the person has dealt with macOS's first-run prompts, and `live stop` has to work meanwhile.
+  writeLoop("starting")
+  // Told to stop meanwhile (the X on the pill, `live stop`, Ctrl-C): the helper app can hold this
+  // loop already, with only its answer lost. Take that back, and leave whatever it says.
+  let leaving = false
+  const takeBack = async () => {
+    for (;; await Bun.sleep(100)) {
+      await startDaemon().catch(() => {})
+      try { await bridge({ type: "macos_live", sub: "stop" }); return } catch (error) {
+        // With no helper app there is no registration. A connection lost once more is asked again while there is time.
+        if (!connectionLost(error) || (error as BridgeError).code === "bridge_unreachable") return
+      }
+    }
+  }
+  const leave = () => {
+    if (leaving) return
+    leaving = true
+    void Promise.race([takeBack(), Bun.sleep(LEAVE_WAIT_MS)]).finally(() => { forget(); process.exit(0) })
+  }
+  const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const
+  for (const signal of SIGNALS) process.on(signal, leave)
+  /** Nothing more is started, registered or said by a loop that is leaving: it waits here for its exit. */
+  const unlessLeaving = async () => { if (leaving) await new Promise(() => {}) }
+  let helper: any
+  try {
+    for (let lost = 0; ;) {
+      try {
+        if (lost) await startDaemon().catch(() => {})
+        await unlessLeaving()
+        helper = await startHelper()
+        await unlessLeaving()
+        if (!helper) throw new Error("the helper app answered without saying which key it holds")
+        break
+      } catch (error) {
+        await unlessLeaving()
+        if (!connectionLost(error)) throw error
+        // Asking again is safe for this one request: the helper app knows the loop by its pid,
+        // so a start whose answer was lost is the same registration, not a second one.
+        if (++lost > REGISTER_RETRIES) throw new Error("the helper app did not come back. If Interceptor is being updated, wait for it to finish, then run interceptor live or press the talk key again")
+        say("note: the helper app did not answer; trying again")
+        await Bun.sleep(1500)
+      }
+    }
+  } catch (error) { forget(); throw error }
+
+  /** Tell the pill. True when it was told. A helper app that does not say so must not hold up the loop. */
+  const state = (name: string, text = "") => Promise.race([bridge({ type: "macos_live", sub: "state", state: name, text: text.slice(0, 300) }).then(() => true, () => false), Bun.sleep(2000).then(() => false)])
   let session: Session | undefined
   let first = true
   let turn: Promise<void> | undefined
   let quitting = false
+  /** Still on the agent this run was started with. A pick of another one ends that; trying the same one again does not. */
   let onCommandLine = true
+  /** The "Interceptor Live is on" lines have been said. */
+  let announced = false
+  /** Why no agent is running, when the last one did not start. */
+  let failed = ""
+  /** The loop is waiting for an answer of its own to be spoken. */
+  let speaking = false
+  let attempt = 0
+  const setPhase = (phase: Phase, why?: string) => {
+    if (phase === "starting") attempt++
+    if (!quitting) writeLoop(phase, why, `${found.harness.id} ${attempt}`)
+  }
 
   const open = async () => {
+    const starting = found.harness.id
+    let over = false
+    let late: ReturnType<typeof setTimeout> | undefined
+    setPhase("starting")
     say(`Starting ${found.harness.label}…`, { event: "starting", agent: found.harness.id })
     await state("thinking", `Starting ${found.harness.label}…`)
-    // The helper app stops live when nothing has asked it anything for two minutes, and an
-    // agent can take longer than that to start.
-    const stillHere = setInterval(() => { void bridge({ type: "macos_live", sub: "status" }).catch(() => {}) }, 30_000)
-    try {
+    // The dropdown works while an agent starts: when it is on another agent that can run, this
+    // start ends, and the pick is the next event the loop reads. Asking also keeps live open: the
+    // helper app stops it when nothing has asked it anything for two minutes, and an agent can
+    // take longer than that to start.
+    const checkPick = async () => {
+      const now = await helperStatus()
+      const picked = now?.active && now.selected !== starting ? harnessById(now.selected) : undefined
+      if (picked && findHarness(picked, readLiveConfig())) throw new Replaced(picked.id)
+    }
+    const watchPick = async () => { while (!over) { await Bun.sleep(PICK_CHECK_MS); await checkPick() } }
+    const bringUp = async () => {
       const opened = await openSession(found, sessionOptions(found, parsed, onCommandLine))
+      if (over) { opened.close(); return }
       session = opened
       first = true
       if (opened.note) say(`note: ${opened.note}`)
       if (found.harness.kind === "claude" && !parsed.flags.has("--no-warm")) {
-        let late: ReturnType<typeof setTimeout> | undefined
         const warm = await Promise.race([
           opened.ask(buildPrompt(WARM_UP, true, found.harness.hint)),
           new Promise<null>(done => { late = setTimeout(() => done(null), WARM_UP_LIMIT_MS) }),
         ])
-        clearTimeout(late)
         if (warm === null) { opened.cancel(); throw new Error(`${found.harness.label} did not answer its first message in ${WARM_UP_LIMIT_MS / 1000} s`) }
-        if (!warm.ok) throw new Error(`${found.harness.label} did not answer: ${warm.error ?? "no reply"}`)
+        if (!warm.ok) throw new Error(`${found.harness.label} did not answer: ${(warm.error ?? "no reply").replace(`${found.harness.label} stopped: `, "")}`)
         first = false
       }
-    } finally { clearInterval(stillHere) }
+    }
+    // Checked once more when the agent is up: it can start faster than the first look.
+    // Also when it did not come up: then the pick is what counts, not the failure.
+    const failedToStart = async (error: unknown) => {
+      if (!over) setPhase("failed", errorText(error))
+      await checkPick()
+      throw error
+    }
+    try { await Promise.race([bringUp().then(checkPick, failedToStart), watchPick()]) } finally { over = true; clearTimeout(late) }
+    failed = ""
+    setPhase("ready")
     await state("idle")
+    if (announced) return
+    announced = true
+    // The --model of this run belongs to the agent it was started with, not to one picked since.
+    const model = modelFor(found, onCommandLine ? parsed.values["--model"] : undefined)
+    say(`Interceptor Live is on. Hold ${helper.key} and talk to ${found.harness.label}${model ? ` (${model})` : ""}, or press it twice to talk hands-free and once more to send. A quick tap stops the agent. The X on the pill closes it.`,
+      { event: "ready", key: helper.key, agent: found.harness.id, model: model ?? null, mode: session!.mode })
+    if (helper.fellBack) say("note: macOS uses Control+Option+Space to switch keyboard layouts on this Mac, so the key is ctrl+shift+space. Pass --key to choose another.")
+    if (stt.engine === "whisper") say(`note: listening with Whisper (${stt.model.split("/").pop()}).`)
+    else if (!helper.onDevice) {
+      say("note: speech recognition for this Mac's language is not on-device, so Apple transcribes the audio.")
+      // A loop the key opened has no terminal: say it where the person is looking.
+      await state("idle", "Apple transcribes what you say: this language is not on-device")
+    }
   }
 
   /** Close the agent and forget it. (`open` assigns `session` from inside a closure, which the type checker cannot follow.) */
   const dropSession = () => { (session as Session | undefined)?.close(); session = undefined }
 
+  /** With no agent running, the pill says why, whatever else it was told since. Said again when it was not taken. */
+  const sayWhy = async () => {
+    if (session || !failed) return
+    if (!await state("error", pillLine(failed))) await state("error", pillLine(failed))
+  }
+
+  /** The agent did not come up: forget it and say why. The loop goes on, so the person can pick again. */
+  const startFailed = async (error: unknown) => {
+    // First of all what `live start` and `live status` read. The rest can take a moment.
+    const replaced = error instanceof Replaced, message = errorText(error)
+    if (replaced) setPhase("starting"); else setPhase("failed", message)
+    // Also one that is still starting, which `session` does not know about yet.
+    closeAllSessions()
+    dropSession()
+    if (replaced) { wanted = error.by; return }
+    say(`error: ${message}`, { event: "error", message })
+    failed = message
+    // With no pill there is no dropdown to pick from, and the loop is about to end.
+    if (parsed.flags.has("--no-pill")) return
+    await sayWhy()
+    say("note: still open. Fix that and pick the agent again in the pill's dropdown, or pick another one. Ctrl-C or interceptor live stop closes it.")
+  }
+
   const cleanUp = async () => {
     closeAllSessions()
     await bridge({ type: "macos_live", sub: "stop" }).catch(() => {})
     await bridge({ type: "macos_speak", sub: "stop" }).catch(() => {})
-    if (runningPid() === process.pid) rmSync(PID_FILE, { force: true })
+    forget()
   }
   const quit = () => {
     if (quitting) return
@@ -456,6 +680,7 @@ async function runLoop(parsed: Parsed, jsonMode: boolean): Promise<number> {
     // loop is not polling yet (an agent still starting), nothing would return: leave anyway.
     void cleanUp().finally(() => process.exit(0))
   }
+  for (const signal of SIGNALS) process.off(signal, leave)
   // Ctrl-C stops the request in flight, also one still being transcribed, or quits when there is none.
   process.on("SIGINT", () => { if (turn && session) { stopAll(); session.cancel() } else quit() })
   process.on("SIGTERM", quit)
@@ -467,8 +692,14 @@ async function runLoop(parsed: Parsed, jsonMode: boolean): Promise<number> {
   let runs = 0
   /** The transcription in flight, so a stop ends it instead of waiting for it. */
   let transcribing: AbortController | undefined
-  const stopAll = () => { stops++; transcribing?.abort() }
-  const run = (heard: string, audio?: string) => {
+  /** Ends the wait for the helper app's answer about a request. */
+  let answered = () => {}
+  /** What a request waits for ends when it is stopped or replaced, so that nothing waits for the request. */
+  const letGo = () => { transcribing?.abort(); answered() }
+  const stopAll = () => { stops++; letGo() }
+  const askHelper = () => Promise.race([helperStatus(), new Promise<null>(done => { answered = () => done(null) })])
+  /** `at`: when the helper app handed the request over, by its clock. A stop it reports for later than that is for this one. */
+  const run = (heard: string, audio?: string, at = Infinity) => {
     const current = session!, label = found.harness.label
     const previous = turn, mine = ++runs, born = stops
     // Stopped by a tap, a change of agent or closing since it was spoken, or replaced by a newer request.
@@ -489,8 +720,13 @@ async function runLoop(parsed: Parsed, jsonMode: boolean): Promise<number> {
         else if (written.error) say(`note: Whisper did not run (${written.error}); using the Mac's recognizer for this request`)
         else text = written.text
       }
+      // Transcribing takes a while, and so can ending the request before this one. A tap made meanwhile still waits at the
+      // helper app when the connection was gone: ask it. Without an answer nobody knows whether this was stopped, and it is not sent.
+      let now: any = null
+      const asks = !!(audio || previous) && at !== Infinity
+      for (const end = Date.now() + ASK_HELPER_MS; asks && !halted() && !(now = await askHelper()) && !halted() && Date.now() < end;) await Bun.sleep(500)
       if (mine !== runs) return
-      if (halted()) { say("stopped", { event: "stopped" }); await state("idle", "Stopped"); return }
+      if (halted() || (asks && !now) || now?.stoppedAt > at) { say("stopped", { event: "stopped" }); await state("idle", "Stopped"); return }
       if (!text) { say("(heard nothing)", { event: "silence" }); await state("idle", "Didn't catch that"); return }
       say(`you: ${text}`, { event: "heard", text })
       const started = performance.now()
@@ -514,40 +750,47 @@ async function runLoop(parsed: Parsed, jsonMode: boolean): Promise<number> {
       const words = speakable(result.text)
       if (speak && words && !halted()) {
         await state("speaking", words)
-        if (!halted()) await bridge({ type: "macos_speak", sub: "say", text: words, wait: true, ...(voice ? { voice } : {}) }).catch(() => {})
+        // The same for a tap, a pick or the voice switch while the agent answered. Asked last, right before it is spoken.
+        now = halted() ? null : await askHelper()
+        if (speak && !halted() && now && now.speak !== false && !(now.stoppedAt > at)) {
+          speaking = true
+          await bridge({ type: "macos_speak", sub: "say", text: words, wait: true, ...(voice ? { voice } : {}) }).catch(() => {})
+          speaking = false
+        }
       }
       await state("idle", words)
     })().catch(error => {
       say(`error: ${error instanceof Error ? error.message : error}`, { event: "error", message: String(error) })
-      void state("error", String(error instanceof Error ? error.message : error))
+      void state("error", pillLine(String(error instanceof Error ? error.message : error)))
     }).finally(() => { if (turn === running) turn = undefined })
     turn = running
   }
 
   try {
-    try { await open() } catch (error) {
-      // Started from the shortcut or `live start`, nobody is reading a terminal: leave the
-      // reason on the pill long enough to read before the loop goes away.
-      const message = error instanceof Error ? error.message : String(error)
-      say(`error: ${message}`, { event: "error", message })
-      await state("error", message)
-      if (!process.stdout.isTTY) await Bun.sleep(6000)
-      return 1
+    /** Choices whose event went down with the connection, read before the next event. */
+    const missed: any[] = []
+    // A helper app that did not restart keeps what the person chose while the connection was gone, and says so when asked
+    // again. A choice that still waits there as an event is read as one, so it is not made up here as well.
+    const readChoices = (now: any) => {
+      const waits = (choice: string) => now?.waiting?.includes(choice)
+      if (now?.selected && now.selected !== found.harness.id && !waits("harness")) missed.push({ event: "harness", id: now.selected })
+      if (typeof now?.speak === "boolean" && now.speak !== speak && !waits("voice")) missed.push({ event: "voice", enabled: now.speak })
     }
-    say(`Interceptor Live is on. Hold ${helper.key} and talk to ${found.harness.label}${modelFor(found, parsed.values["--model"]) ? ` (${modelFor(found, parsed.values["--model"])})` : ""}, or press it twice to talk hands-free and once more to send. A quick tap stops the agent. The X on the pill closes it.`,
-      { event: "ready", key: helper.key, agent: found.harness.id, model: modelFor(found, parsed.values["--model"]) ?? null, mode: session!.mode })
-    if (helper.fellBack) say("note: macOS uses Control+Option+Space to switch keyboard layouts on this Mac, so the key is ctrl+shift+space. Pass --key to choose another.")
-    if (stt.engine === "whisper") say(`note: listening with Whisper (${stt.model.split("/").pop()}).`)
-    else if (!helper.onDevice) {
-      say("note: speech recognition for this Mac's language is not on-device, so Apple transcribes the audio.")
-      // A loop the key opened has no terminal: say it where the person is looking.
-      await state("idle", "Apple transcribes what you say: this language is not on-device")
+    readChoices(helper)
+    if (helper.selected && helper.selected !== found.harness.id) wanted = helper.selected
+    // Another agent picked before the first one was started: that one is started instead, from its event.
+    if (!helper.selected || helper.selected === found.harness.id) try { await open() } catch (error) {
+      await startFailed(error)
+      if (parsed.flags.has("--no-pill")) return 1
     }
 
     let failures = 0
     while (!quitting) {
       let event: any
-      try { event = await bridge({ type: "macos_live", sub: "next", timeoutMs: POLL_MS }); failures = 0 }
+      try {
+        event = missed.shift() ?? await bridge({ type: "macos_live", sub: "next", timeoutMs: POLL_MS })
+        failures = 0
+      }
       catch (error) {
         if (quitting) break
         // The helper app restarted (an update, a crash) or dropped the request: register the
@@ -555,37 +798,53 @@ async function runLoop(parsed: Parsed, jsonMode: boolean): Promise<number> {
         if (++failures > 5) throw error
         say(`note: the helper app did not answer (${error instanceof Error ? error.message.split(".")[0] : error}); reconnecting`)
         await Bun.sleep(1500)
-        try { await startHelper() } catch {}
+        // One try, and then the poll again: the events that wait there (a stop, the voice switch) are for a request that is
+        // on its way, and may not wait for a registration whose answer is lost as well.
+        const now = await startAgain().catch(() => null)
+        readChoices(now)
+        // Registering cleared the pill. With no agent running, the reason belongs there, not an invitation to talk.
+        await sayWhy()
+        // No agent is up and none failed: what was to start one went down with the connection, so it is started from here.
+        if (!session && !failed && !missed.length && !now?.waiting?.includes("harness")) missed.push({ event: "harness", id: wanted || found.harness.id })
         continue
       }
       switch (event.event) {
         case "utterance": {
           // A new request stops the one in flight, also while it is still being transcribed.
           // Not awaited here: see run().
-          if (turn && session) { transcribing?.abort(); session.cancel() }
+          if (turn && session) { letGo(); session.cancel() }
           const text: string = event.text ?? ""
           const audio: string | undefined = stt.engine === "whisper" && typeof event.audio === "string" ? event.audio : undefined
           // Said to one agent, it is not handed to another: the dropdown changed before it arrived.
           if (typeof event.agent === "string" && event.agent !== found.harness.id) {
+            // Or the dropdown is on an agent whose pick was lost with the connection: then the pick is made up for. The
+            // request is not kept for it: a stop said meanwhile could not reach it here.
+            stopAll()
+            const now = await helperStatus()
+            const lostPick = now?.active && now.selected === event.agent ? harnessById(event.agent) : undefined
+            if (lostPick) missed.push({ event: "harness", id: lostPick.id })
+            const label = (lostPick ?? found.harness).label
             if (audio?.includes("/interceptor-live/hold-")) rmSync(audio, { force: true })
-            say(`note: a request spoken before the switch to ${found.harness.label} was not sent`)
-            await state("idle", "Say that again for " + found.harness.label)
+            say(`note: a request spoken before the switch to ${label} was not sent`)
+            await state("idle", "Say that again for " + label)
             break
           }
-          if (!text && !audio) { say("(heard nothing)", { event: "silence" }); await state("idle", "Didn't catch that") }
-          else if (!session) {
+          if (!session) {
             if (audio?.includes("/interceptor-live/hold-")) rmSync(audio, { force: true })
             say(`error: ${found.harness.label} is not running; pick an agent in the dropdown`, { event: "error", message: "no agent is running" })
-            await state("error", `${found.harness.label} is not running. Pick an agent.`)
-          } else run(text, audio)
+            await (failed ? sayWhy() : state("error", `${found.harness.label} is not running. Pick an agent.`))
+          } else if (!text && !audio) { say("(heard nothing)", { event: "silence" }); await state("idle", "Didn't catch that") }
+          else run(text, audio, event.at)
           break
         }
         case "tap":
           stopAll()
           if (turn && session) session.cancel()
           void bridge({ type: "macos_speak", sub: "stop" }).catch(() => {})
+          // A tap leaves the pill inviting to talk. With no agent running, the reason belongs there.
+          await sayWhy()
           break
-        case "silence": say("(heard nothing)", { event: "silence" }); break
+        case "silence": say("(heard nothing)", { event: "silence" }); await sayWhy(); break
         case "voice":
           speak = event.enabled !== false
           saveLiveConfig(live => { if (speak) delete live.speak; else live.speak = false })
@@ -594,31 +853,43 @@ async function runLoop(parsed: Parsed, jsonMode: boolean): Promise<number> {
           break
         case "error": say(`error: ${event.message}`, { event: "error", message: event.message }); break
         case "harness": {
+          wanted = ""
+          // The agent already running, chosen again: nothing to do. One that did not start is tried again. And one the
+          // person came back to from another, whose pick was lost: what was said before that is not wanted any more.
+          if (event.id === found.harness.id && session) {
+            if (event.changed) { stopAll(); if (speaking) void bridge({ type: "macos_speak", sub: "stop" }).catch(() => {}); if (turn) session.cancel() }
+            break
+          }
           const next = harnessById(event.id)
           const located = next && findHarness(next, readLiveConfig())
           if (!located) {
             // Nothing changes: put the dropdown back on the agent that is still the one in use.
-            say(`error: ${event.id} is not installed`)
-            await bridge({ type: "macos_live", sub: "state", state: "error", text: `${next?.label ?? event.id} is not installed`, selected: found.harness.id }).catch(() => {})
+            const why = next ? notFound(next, readLiveConfig()) : `${event.id} is not installed`
+            say(`error: ${why}`)
+            await bridge({ type: "macos_live", sub: "state", state: "error", text: why.slice(0, 300), selected: found.harness.id }).catch(() => {})
+            if (!session) setPhase("failed", why)
             break
           }
+          // The dropdown shows the new agent already, and ending the old one's request can take seconds.
+          setPhase("starting")
           // Whatever was on its way to the old agent stops here.
           stopAll()
+          // The turn can be waiting for its answer to be spoken to the end. Speech that is not this loop's is left alone.
+          if (speaking) void bridge({ type: "macos_speak", sub: "stop" }).catch(() => {})
           if (turn && session) { session.cancel(); await turn }
           // The old agent is closed and forgotten before the new one starts. If the new one
           // does not come up there is no agent, and a request says so.
           dropSession()
+          // The same agent tried again keeps the flags it was started with.
+          if (located.harness.id !== found.harness.id) onCommandLine = false
           found = located
-          onCommandLine = false
           say(`agent: ${found.harness.label}`, { event: "agent", agent: found.harness.id })
           try {
             await open()
-            saveLiveConfig(live => { live.harness = found.harness.id })
-          } catch (error) {
-            dropSession()
-            say(`error: ${error instanceof Error ? error.message : error}`)
-            await state("error", `${found.harness.label} did not start. Pick another agent.`)
-          }
+            // Choosing another agent in the dropdown is remembered. Trying the one of this run
+            // again is not a choice: with --harness it is for this run only.
+            if (!onCommandLine) saveLiveConfig(live => { live.harness = found.harness.id })
+          } catch (error) { await startFailed(error) }
           break
         }
         case "quit": case "stopped": quitting = true; break

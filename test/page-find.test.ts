@@ -6,6 +6,8 @@ try { GlobalRegistrator.register() } catch { /* shared test DOM already register
 import { findRenderedText, findAccessibleElements, foldForFind, handleFindElement, handleFindAndCheck, handleFindAndClick, handleFindAndType, handleSemanticResolve } from "../extension/src/content/find"
 import { makeRoot } from "./helpers/layout"
 import { getOrAssignRef, refRegistry } from "../extension/src/content/ref-registry"
+import { buildA11yTree } from "../extension/src/content/a11y-tree"
+import { cacheSnapshot, computeSnapshotDiff } from "../extension/src/content/snapshot-diff"
 import { parseStateCommand } from "../cli/commands/state"
 
 beforeEach(() => {
@@ -194,10 +196,34 @@ describe("find on a page that was never read", () => {
   })
 
   test("refs a read already handed out do not change", async () => {
-    document.body.innerHTML = `<button id="a">Alpha</button><button id="b">Beta</button>`
+    makeRoot(`<button id="a">Alpha</button><button id="b">Beta</button>`)
     const before = getOrAssignRef(document.getElementById("b")!)
     await handleFindElement({ type: "find_element", query: "alpha", mode: "elements" })
     expect(getOrAssignRef(document.getElementById("b")!)).toBe(before)
+  })
+})
+
+// <li>, <meter> and <progress> answer .value with a number. One of them on a page used to fail every command there.
+describe("elements whose value is a number", () => {
+  test.each([
+    ['<ul role="listbox"><li value="3" role="option">Three</li></ul>', "option", "Three", 3],
+    ['<meter tabindex="0" value="0.6" aria-label="Disk"></meter>', "", "Disk", 0.6],
+    ['<progress tabindex="0" value="0.4" aria-label="Upload"></progress>', "", "Upload", 0.4],
+  ] as const)("%s: read, diff, find and a named click all work", async (html, role, name, value) => {
+    const root = makeRoot(`<button>Save</button>${html}`)
+    const el = root.querySelector("[role=option],meter,progress")!
+    // What a browser answers, whatever the test DOM implements.
+    Object.defineProperty(el, "value", { value })
+    expect(buildA11yTree(root, 0, 15, "interactive")).toContain(name)
+    cacheSnapshot()
+    expect(computeSnapshotDiff().success).toBe(true)
+    expect(findAccessibleElements(name, role).matches[0]?.refId).toBe(getOrAssignRef(el))
+    expect(findAccessibleElements(String(value), "").matches[0]?.refId).toBe(getOrAssignRef(el))
+    expect((await handleFindElement({ type: "find_element", query: "save", mode: "elements" })).success).toBe(true)
+    let clicks = 0
+    root.querySelector("button")!.onclick = () => clicks++
+    expect((await handleFindAndClick({ type: "find_and_click", role: "button", name: "Save" })).success).toBe(true)
+    expect(clicks).toBe(1)
   })
 })
 

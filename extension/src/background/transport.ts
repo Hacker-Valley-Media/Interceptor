@@ -436,6 +436,8 @@ export function connectToHost(): void {
 
   port.onDisconnect.addListener(() => {
     const disconnectedPort = port
+    // A look for a native host that found none (or one that closed before its handshake) carried none of the requests in flight.
+    const neverConnected = pendingHandshakePort === port
     clearTimeout(handshakeTimer)
     isConnecting = false
     const lastError = chrome.runtime.lastError
@@ -445,6 +447,10 @@ export function connectToHost(): void {
     clearNativeStateFor(disconnectedPort)
     if (isWsOpen()) {
       markTransportSucceeded("websocket")
+      if (neverConnected) {
+        scheduleNativeReconnect()
+        return
+      }
       console.log("native host down but ws channel active, switching to websocket")
       recoverPendingRequestsAfterNativeDisconnect(
         pendingRequests,

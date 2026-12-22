@@ -804,7 +804,7 @@ function waitForTabLoad(tabId, timeoutMs = 15000, nav = webNavigationEvents(), a
     const stage1Timeout = Math.min(timeoutMs, 1e4);
     let finished = false;
     let committed = false;
-    const finish = async (settledOn, minRemaining) => {
+    const finish = async (settledOn, minRemaining = 0) => {
       if (finished)
         return;
       finished = true;
@@ -815,11 +815,11 @@ function waitForTabLoad(tabId, timeoutMs = 15000, nav = webNavigationEvents(), a
       chrome.tabs.onUpdated.removeListener(listener);
       nav.committed?.removeListener(onCommitted);
       nav.domContentLoaded?.removeListener(onDomContentLoaded);
-      const ready = await probeContentReady(tabId, Math.max(timeoutMs - (Date.now() - start), minRemaining));
+      const ready = settledOn !== "timeout" && await probeContentReady(tabId, Math.max(timeoutMs - (Date.now() - start), minRemaining));
       resolve({ ready, elapsed: Date.now() - start, settledOn });
     };
     const hardTimer = setTimeout(() => {
-      finish("timeout", 1000);
+      finish("timeout");
     }, timeoutMs);
     function listener(updatedTabId, changeInfo) {
       if (updatedTabId === tabId && changeInfo.status === "complete")
@@ -2352,7 +2352,7 @@ async function handleCaptureStreamActions(action, tabId) {
 }
 
 // extension/src/page-channel.ts
-var prefix = "wvsbggishk";
+var prefix = "osdjeffkhx";
 var CH = {
   net: `${prefix}.n`,
   captureRequest: `${prefix}.br`,
@@ -3780,7 +3780,10 @@ function requestHeaders(r) {
     value: r.value
   }];
 }
-async function handleHeaderActions(action, _tabId) {
+function handleHeaderActions(action, _tabId) {
+  return withSessionRules(() => applyHeaderAction(action));
+}
+async function applyHeaderAction(action) {
   if (action.type === "headers_modify_scoped")
     return setScopedRules(action.domain, action.rules);
   if (action.type !== "headers_modify") {
@@ -6634,11 +6637,14 @@ async function handleNavStatus(action, tabId, deps = { state: navStatus.get, wai
 // extension/src/background/dialog-policy.ts
 var ARM_TTL_MS = 30000;
 var MAX_RECORDS = 20;
-function armDialogsInPage(policy, text, eventName, offEventName, ttlMs) {
-  document.dispatchEvent(new Event(offEventName));
+function armDialogsInPage(policy, text, eventName, offEventName, ttlMs, expiresAt = Infinity) {
+  const left = Math.min(ttlMs, expiresAt - Date.now());
+  if (left <= 0)
+    return false;
+  document.dispatchEvent(new CustomEvent(offEventName, { detail: "rearm" }));
   const original = { confirm: window.confirm, prompt: window.prompt, alert: window.alert };
   let restored = false;
-  const expires = Date.now() + ttlMs;
+  const expires = Date.now() + left;
   const report = (kind, message, answer) => {
     try {
       const detail = JSON.stringify({ kind, message: String(message ?? "").slice(0, 500), answer });
@@ -6684,7 +6690,7 @@ function armDialogsInPage(policy, text, eventName, offEventName, ttlMs) {
   setTimeout(() => {
     if (!restored)
       document.dispatchEvent(new Event(offEventName));
-  }, ttlMs);
+  }, left);
   try {
     for (const name of names) {
       if (!Reflect.set(window, name, answers[name]) || window[name] !== answers[name])
@@ -6696,13 +6702,17 @@ function armDialogsInPage(policy, text, eventName, offEventName, ttlMs) {
   }
   return true;
 }
-function relayDialogsInPage(eventName, offEventName) {
+function relayDialogsInPage(eventName, offEventName, expiresAt = Infinity) {
+  if (Date.now() >= expiresAt)
+    return false;
   const onDialog = (event) => {
     try {
       chrome.runtime.sendMessage({ type: "interceptor_dialog", record: event.detail });
     } catch {}
   };
-  const off = () => {
+  const off = (event) => {
+    if (event.detail === "rearm")
+      return;
     document.removeEventListener(eventName, onDialog);
     document.removeEventListener(offEventName, off);
   };
@@ -6710,12 +6720,14 @@ function relayDialogsInPage(eventName, offEventName) {
   document.addEventListener(offEventName, off);
   return true;
 }
-function disarmDialogsInPage(offEventName) {
-  document.dispatchEvent(new Event(offEventName));
-  return true;
+function disarmDialogsInPage(offEventName, expiresAt = Infinity) {
+  if (Date.now() < expiresAt)
+    document.dispatchEvent(new Event(offEventName));
+  return Date.now();
 }
 function createDialogLog() {
   const byTab = new Map;
+  const more = new Map;
   return {
     add(tabId, raw) {
       let record = null;
@@ -6725,8 +6737,10 @@ function createDialogLog() {
       if (!record || record.kind !== "confirm" && record.kind !== "prompt" && record.kind !== "alert")
         return;
       const list = byTab.get(tabId) ?? [];
-      if (list.length >= MAX_RECORDS)
+      if (list.length >= MAX_RECORDS) {
+        more.set(tabId, (more.get(tabId) ?? 0) + 1);
         return;
+      }
       const answer = typeof record.answer === "boolean" || typeof record.answer === "string" ? record.answer : null;
       list.push({ kind: record.kind, message: String(record.message ?? "").slice(0, 500), answer });
       byTab.set(tabId, list);
@@ -6736,25 +6750,33 @@ function createDialogLog() {
       byTab.delete(tabId);
       return list;
     },
-    clear(tabId) {
-      byTab.delete(tabId);
+    more(tabId) {
+      return more.get(tabId) ?? 0;
     }
   };
 }
-var log = createDialogLog();
 var armed = new Map;
+function holdsDialogAction(tabId, id) {
+  return typeof id === "string" && armed.get(tabId)?.id === id;
+}
 function registerDialogRelay() {
   chrome.runtime.onMessage.addListener((message, sender) => {
     if (message?.type !== "interceptor_dialog" || typeof sender.tab?.id !== "number")
       return;
-    if (armed.get(sender.tab.id)?.frameId !== sender.frameId)
-      return;
-    log.add(sender.tab.id, message.record);
+    const arming = armed.get(sender.tab.id);
+    if (arming?.frameId === sender.frameId)
+      arming?.log.add(sender.tab.id, message.record);
     return;
   });
   chrome.tabs.onRemoved.addListener((tabId) => {
-    log.clear(tabId);
-    armed.delete(tabId);
+    const arming = armed.get(tabId);
+    if (!arming)
+      return;
+    arming.closed = true;
+    setTimeout(() => {
+      if (armed.get(tabId) === arming)
+        armed.delete(tabId);
+    }, Math.max(0, arming.expires - Date.now()));
   });
 }
 async function handleDialogActions(action, tabId) {
@@ -6765,10 +6787,12 @@ async function handleDialogActions(action, tabId) {
   if (!Number.isSafeInteger(frameId) || frameId < 0)
     return { success: false, error: "invalid dialog frame" };
   const active = armed.get(tabId);
-  const disarm = async (target) => {
-    const [result] = await scripting.executeScript({ target, world: "MAIN", func: disarmDialogsInPage, args: [CH.dialogOff] });
-    if (result?.result !== true)
+  const disarm = async ({ target, expires, skew }) => {
+    const [result] = await scripting.executeScript({ target, world: "MAIN", func: disarmDialogsInPage, args: [CH.dialogOff, expires + skew] });
+    const clock = result?.result;
+    if (clock === undefined || clock === null || clock === false)
       throw new Error("could not confirm dialog cleanup");
+    return clock;
   };
   if (action.type === "dialog_arm") {
     const policy = action.policy === "accept" || action.policy === "dismiss" ? action.policy : null;
@@ -6778,7 +6802,12 @@ async function handleDialogActions(action, tabId) {
     if (active && active.expires > Date.now())
       return { success: false, error: "another dialog action is active on this tab" };
     const target = { tabId };
-    armed.set(tabId, { frameId, target, expires: Date.now() + ARM_TTL_MS });
+    const mine = { id: crypto.randomUUID(), frameId, target, expires: Date.now() + ARM_TTL_MS, skew: 0, log: createDialogLog() };
+    armed.set(tabId, mine);
+    const stillMine = () => {
+      if (armed.get(tabId) !== mine)
+        throw new Error("this dialog action is no longer the tab's current one");
+    };
     let attempted = false;
     try {
       if (frameId !== 0) {
@@ -6787,43 +6816,69 @@ async function handleDialogActions(action, tabId) {
           throw new Error("dialog answers require a verified same-origin frame");
         }
         target.documentIds = [child.documentId];
+        stillMine();
       }
-      log.clear(tabId);
       attempted = true;
-      const [page] = await scripting.executeScript({ target, world: "MAIN", func: armDialogsInPage, args: [policy, text, CH.dialog, CH.dialogOff, ARM_TTL_MS] });
-      if (page?.result !== true)
-        throw new Error("could not confirm dialog setup");
-      const [relay] = await scripting.executeScript({ target, func: relayDialogsInPage, args: [CH.dialog, CH.dialogOff] });
+      const pageClock = await disarm(mine);
+      if (typeof pageClock === "number")
+        mine.skew = pageClock - Date.now();
+      stillMine();
+      const [relay] = await scripting.executeScript({ target, func: relayDialogsInPage, args: [CH.dialog, CH.dialogOff, mine.expires] });
       if (relay?.result !== true)
         throw new Error("could not confirm dialog relay");
-      return { success: true, data: { armed: policy } };
+      stillMine();
+      if (relay.documentId)
+        target.documentIds = [relay.documentId];
+      const [page] = await scripting.executeScript({ target, world: "MAIN", func: armDialogsInPage, args: [policy, text, CH.dialog, CH.dialogOff, ARM_TTL_MS, mine.expires + mine.skew] });
+      if (page?.result !== true)
+        throw new Error("could not confirm dialog setup");
+      stillMine();
+      return { success: true, data: { armed: policy, id: mine.id } };
     } catch (err) {
       let error = err.message || String(err);
-      if (attempted) {
+      if (attempted && armed.get(tabId) === mine) {
         try {
-          await disarm(target);
+          await disarm(mine);
         } catch {
           error += ". Dialog cleanup unverified until the 30 s timeout";
         }
       }
-      armed.delete(tabId);
-      log.clear(tabId);
+      if (armed.get(tabId) === mine)
+        armed.delete(tabId);
       return { success: false, error };
     }
   }
-  if (!active || active.frameId !== frameId)
+  if (!active || active.frameId !== frameId || action.id !== undefined && action.id !== active.id)
     return { success: false, error: "no matching dialog action to collect" };
-  try {
-    await disarm(active.target);
-    if (active.expires <= Date.now())
-      throw new Error("dialog policy expired");
-    return { success: true, data: { dialogs: log.take(tabId) } };
-  } catch (err) {
-    return { success: false, error: err.message || String(err) };
-  } finally {
+  const replaced = async () => {
+    const bound = active.target.documentIds?.[0];
+    const frame = bound ? await chrome.webNavigation?.getFrame({ tabId, frameId }).catch(() => {
+      return;
+    }) : undefined;
+    if (frame === null && frameId === 0)
+      active.closed = true;
+    return !active.closed && (frame === null || frame?.documentId !== undefined && frame.documentId !== bound);
+  };
+  let cleanup;
+  let pageReplaced = await replaced();
+  const newer = armed.has(tabId) && armed.get(tabId) !== active;
+  if (!pageReplaced && !newer && !active.closed)
+    try {
+      await disarm(active);
+    } catch (err) {
+      pageReplaced = await replaced();
+      if (!pageReplaced && !active.closed)
+        cleanup = err.message || String(err);
+    }
+  if (!cleanup && active.expires <= Date.now())
+    cleanup = "dialog policy expired";
+  if (armed.get(tabId) === active)
     armed.delete(tabId);
-    log.clear(tabId);
-  }
+  const more = active.log.more(tabId), dialogs = active.log.take(tabId);
+  const unknown = cleanup ?? (active.closed ? "the tab closed before its dialogs were collected" : undefined);
+  if (unknown && !dialogs.length)
+    return { success: false, error: unknown };
+  return { success: true, data: { dialogs, ...more ? { more } : {}, ...pageReplaced ? { pageReplaced } : {}, ...cleanup ? { cleanup } : {} } };
 }
 
 // extension/src/background/router.ts
@@ -7414,7 +7469,7 @@ async function handleDaemonMessage(msg) {
       }
     }
     if (!tabId && groupHard) {
-      fail(`group '${groupLabel}' has no tabs — open one with 'interceptor open <url> --group ${groupLabel}', pass --any-tab to target the active tab, or set INTERCEPTOR_GROUP= (empty) to opt out of group scoping`);
+      fail(`group '${groupLabel}' has no tabs. Open one with 'interceptor open <url> --group ${groupLabel}'.`);
       return;
     }
   }
@@ -7451,7 +7506,10 @@ async function handleDaemonMessage(msg) {
     const membershipError = await managedTabGateError(tabId, groupLabel, groupHard);
     if (membershipError) {
       switchBack = action.type === "tab_switch" && await consumeSwitchBack(tabId, groupLabel);
-      if (!switchBack) {
+      const ownDialogs = action.type === "dialog_collect" && holdsDialogAction(tabId, action.id);
+      if (ownDialogs)
+        action.keepTarget = true;
+      if (!switchBack && !ownDialogs) {
         fail(softFallbackRefusal ?? membershipError);
         return;
       }
@@ -8075,6 +8133,7 @@ function connectToHost() {
   });
   port.onDisconnect.addListener(() => {
     const disconnectedPort = port;
+    const neverConnected = pendingHandshakePort === port;
     clearTimeout(handshakeTimer);
     isConnecting = false;
     const lastError = chrome.runtime.lastError;
@@ -8085,6 +8144,10 @@ function connectToHost() {
     clearNativeStateFor(disconnectedPort);
     if (isWsOpen()) {
       markTransportSucceeded("websocket");
+      if (neverConnected) {
+        scheduleNativeReconnect();
+        return;
+      }
       console.log("native host down but ws channel active, switching to websocket");
       recoverPendingRequestsAfterNativeDisconnect(pendingRequests, (msg) => sendToHost(msg, true, true));
       pendingRequests.clear();

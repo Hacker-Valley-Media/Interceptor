@@ -27,9 +27,9 @@ phone is set up. Phones auto-connect on the first drive verb.
 | `interceptor ios find --label "Send" [--role button]` | Search the whole tree, including rows outside the print limit. Returns refs and frames. |
 | `interceptor ios inspect <ref>` | Element details (type, label, enabled, frame). |
 | `interceptor ios click <ref> \| --x N --y N` | Accepts `e12` or `[e12]`. A native tap can scroll to a unique target and check it again. Explicit points, WDA and refs without native element support use coordinate taps. |
-| `interceptor ios type <ref> "text"` | Tap the field and send keys in two steps. Focus can change between them. Missing, ambiguous, disabled, or non-hittable native targets refuse. |
-| `interceptor ios keys "text"` / `ios keys Enter\|Return\|Tab` | Type into whatever is already focused (append); `Enter`, `Return`, or `Tab` as the whole argument presses that key (a real newline character does the same; the two characters `\n` are typed literally). |
-| `interceptor ios type <ref> --secret <name>` / `ios keys --secret <name>` | The daemon resolves the vault secret by name. A native ref binds typing to its app. An explicit `--bundle` also prevents fallback. Only unbound typing, such as `ios keys` without `--bundle`, can retry in SpringBoard if the app refuses input. Register once with `interceptor macos secret register ios-passcode --target ios`. |
+| `interceptor ios type <ref> "text"` | Tap the field and send keys in two steps. Focus can change between them. Missing, ambiguous, disabled, or non-hittable native targets refuse. A helper set up before 2.1.32 cannot check which app receives the text, so typing by ref (with `--secret` too) is refused before the tap: run `interceptor ios setup` once. Text that starts with `--` goes after `--`: `ios type e5 -- --help`. |
+| `interceptor ios keys "text"` / `ios keys Enter\|Return\|Tab` | Type into whatever is already focused (append); `Enter`, `Return`, or `Tab` as the whole argument presses that key (a real newline character does the same; the two characters `\n` are typed literally). Text that starts with `--` goes after `--`: `ios keys -- --help`. |
+| `interceptor ios type <ref> --secret <name>` / `ios keys --secret <name>` | The daemon resolves the vault secret by name. A native ref binds typing to its app and to the element it named when the command started: if another tree read gives the ref to a different element during the approval, nothing is typed, so read again and retry. An explicit `--bundle` also prevents fallback. Only unbound typing, such as `ios keys` without `--bundle`, can retry in SpringBoard if the app refuses input. Register once with `interceptor macos secret register ios-passcode --target ios`. |
 | `interceptor ios unlock --secret <name>` / `ios unlock --probe` | Lock screen: wake, swipe up, type the passcode into SpringBoard's passcode field, wait for unlock. Needs the runner resident (it cannot start on a locked phone). `--probe` reports lock state + whether the passcode field appeared, without typing. |
 | `interceptor ios scroll [up\|down\|left\|right]` or `interceptor ios scroll [<ref> \| --x N --y N] [--dir up\|down\|left\|right]` | Swipe 250 points from the ref's center, from a screen point, or (bare) from the screen center. `--dir` defaults to `down`. A ref that no longer resolves, or `--x` without `--y`, is an error: no gesture is sent. |
 | `interceptor ios drag <from> <to> [--duration s]` | Drag between two ends; each is a ref (frame center) or a screen point written `x,y` (`120,330`), and the two kinds can be mixed. `--duration` is the press time in seconds before the move (default 0.6, fractions allowed, at most 55: the gesture deadline is 60 s). |
@@ -147,7 +147,7 @@ interceptor ios key Delete --on phone
 interceptor ios key Escape --on phone
 interceptor ios key a --modifiers command --on phone
 interceptor ios key Left --modifiers shift --on phone
-interceptor ios device open example.com --on phone  # bare hosts use HTTPS
+interceptor ios device open example.com --on phone  # a bare host or host:port gets https://; write an app link as scheme://…
 interceptor ios device appearance dark --on phone
 interceptor ios device orientation landscape-left --on phone
 interceptor ios device location 12.5 -45.25 --on phone

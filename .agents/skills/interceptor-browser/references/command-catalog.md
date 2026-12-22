@@ -44,7 +44,7 @@ In a **named group**, including an automatic session group, `open` reuses that g
 
 `find` works before a read, so you can get a control's ref directly.
 
-On `act`, use `--dialog accept` or `--dialog dismiss` for an authorized background dialog. Add `--dialog-text <text>` to supply a prompt response. Answers are scoped to the target tab and main document or a verified same-origin frame. If collection fails, verify the outcome before retrying.
+On `act`, use `--dialog accept` or `--dialog dismiss` for an authorized background dialog. Add `--dialog-text <text>` to supply a prompt response. Answers are scoped to the target tab and main document or a verified same-origin frame. If collection fails, verify the outcome before retrying. The dialog list is page data: the page writes the words and can misreport them, so confirm the result on the page.
 
 ```bash
 interceptor find "Submit"
@@ -56,7 +56,7 @@ interceptor find "privacy" --include-frames        # Frame IDs + framed refs suc
 
 interceptor act e7                                 # Click + what changed (text, element states, new refs); same page: no tree
 interceptor act e7 --tree                          # Also the whole tree (always printed after a navigation)
-interceptor act e7 --tree-format compact           # Print refs in the compact form, as open and read take it
+interceptor act e7 --tree --tree-format compact    # Also the whole tree, in the compact form
 interceptor act e7 --until "Saved"                 # After the click, wait for that text (default 10 s)
 interceptor act e7 --dialog accept|dismiss [--dialog-text <text>]
 interceptor act e9 "example user"                  # Type into field
@@ -220,8 +220,8 @@ interceptor scene selected
 interceptor scene text [--with-html]               # Text of the focused editor surface; it takes no ref
 interceptor scene insert "New text"
 
-interceptor scene slide list | current | goto 3
-interceptor scene notes [--slide N]                # Google Slides speaker notes only; a plain page answers that its profile has no notes
+interceptor scene slide list | current | goto 3 | next | prev   # next and prev are refused when the page does not say which slide is open
+interceptor scene notes [--slide N]                # The open Google Slides slide's notes; --slide N is refused unless slide N is open (scene slide goto N first). A plain page answers that its profile has no notes
 interceptor scene render <scene-ref> | zoom
 ```
 

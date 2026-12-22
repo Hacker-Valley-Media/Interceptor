@@ -42,7 +42,6 @@ afterEach(() => {
 async function freshRegistry() {
   const mod = await import("./ref-registry")
   for (const id of Array.from(mod.refRegistry.keys())) mod.refRegistry.delete(id)
-  for (const id of Array.from(mod.refMetadata.keys())) mod.refMetadata.delete(id)
   return mod
 }
 
@@ -105,8 +104,6 @@ describe("resolveRef", () => {
     const b = document.querySelector("#row-b")!
     const refA = reg.getOrAssignRef(a)
     const refB = reg.getOrAssignRef(b)
-    reg.refMetadata.set(refA, { role: "button", name: "Delete", tag: "button", value: "" })
-    reg.refMetadata.set(refB, { role: "button", name: "Delete", tag: "button", value: "" })
     a.remove()
     expect(reg.resolveRef(refA)).toBeNull()
     expect(reg.resolveRef(refB)).toBe(b)

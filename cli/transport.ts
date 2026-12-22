@@ -369,6 +369,9 @@ let globalFrame: number | undefined
 
 export class ActionValidationError extends Error {}
 
+/** No daemon was listening, or it closed the connection before a whole answer came. An answer that cannot be read, and a timeout, are not this. */
+export class DaemonGoneError extends Error {}
+
 export function setGlobalFrame(frameId?: number): void { globalFrame = frameId }
 
 export function setGlobalGroup(group?: string, groupColor?: string, soft = false): void {
@@ -436,7 +439,8 @@ export function deferDaemonStartup(start: () => Promise<void>): void {
   beforeFirstSend = () => ready ??= start()
 }
 
-export async function sendCommand(rawAction: Action, tabId?: number, contextId?: string): Promise<DaemonResponse> {
+/** `quiet` leaves out the request-trace line, for a request a command repeats while it waits. */
+export async function sendCommand(rawAction: Action, tabId?: number, contextId?: string, quiet = false): Promise<DaemonResponse> {
   if (beforeFirstSend) await beforeFirstSend()
   const action = withGroup(rawAction)
   if (process.platform !== "darwin" && isDesktopActionType(action.type) && !CDP_ACTION_TYPES.has(action.type) && !isSecretBearing(action)) {
@@ -456,7 +460,7 @@ export async function sendCommand(rawAction: Action, tabId?: number, contextId?:
   return new Promise((resolve, reject) => {
     const id = crypto.randomUUID()
     const shortId = id.slice(0, 8)
-    trace(`[${shortId}] → ${action.type}\n`)
+    if (!quiet) trace(`[${shortId}] → ${action.type}\n`)
     let buffer = Buffer.alloc(0)
     let resolved = false
     let socketRef: Bun.Socket<undefined> | null = null
@@ -533,12 +537,12 @@ export async function sendCommand(rawAction: Action, tabId?: number, contextId?:
       close(_socket: Bun.Socket<undefined>) {
         clearTimeout(timer)
         if (!resolved) {
-          reject(new Error("connection closed before response"))
+          reject(new DaemonGoneError("connection closed before response"))
         }
       },
       connectError(_socket: Bun.Socket<undefined>, _err: Error) {
         clearTimeout(timer)
-        reject(new Error("daemon not running. Open Chrome with the Interceptor extension loaded."))
+        reject(new DaemonGoneError("daemon not running. Open Chrome with the Interceptor extension loaded."))
       },
       error(_socket: Bun.Socket<undefined>, err: Error) {
         clearTimeout(timer)

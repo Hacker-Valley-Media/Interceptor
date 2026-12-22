@@ -142,7 +142,7 @@ export function findAccessibleElements(rawQuery: string, rawRole: string, limit 
       if (id?.includes(query)) score += 50
       const placeholder = el.getAttribute("placeholder")?.toLowerCase()
       if (placeholder?.includes(query)) score += 40
-      const value = isSensitive(el) ? "" : ((el as HTMLInputElement).value || "").toLowerCase()
+      const value = isSensitive(el) ? "" : String((el as HTMLInputElement).value || "").toLowerCase()
       if (value.includes(query)) score += 30
     }
 
@@ -223,5 +223,5 @@ export async function handleFindAndCheck(action: Action): Promise<ActionResult> 
   if (!match) return NO_EXACT_MATCH
   if ("error" in match) return match
   const checkResult = await handleCheck({ type: "check", ref: match.refId, checked: action.checked })
-  return { success: true, data: { matched: { ref: match.refId, role: match.role, name: match.name, score: match.score }, actionResult: checkResult } }
+  return { ...checkResult, data: { matched: { ref: match.refId, role: match.role, name: match.name, score: match.score }, actionResult: checkResult } }
 }

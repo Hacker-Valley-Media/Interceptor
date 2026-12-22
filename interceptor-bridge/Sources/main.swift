@@ -202,6 +202,8 @@ Platform.emitEvent("bridge_started")
 GlobalOverlayDomainRef.shared = overlayDomain
 
 signal(SIGINT) { _ in
+    // A second signal would run this again on another thread, where the main-thread check stops the process with a crash.
+    signal(SIGINT, SIG_IGN); signal(SIGTERM, SIG_IGN)
     Platform.log("SIGINT received — shutting down")
     GlobalOverlayDomainRef.shared?.handle("stop", action: ["sub": "stop"]) { _ in }
     // durably persist any buffered monitor events before exit.
@@ -213,6 +215,8 @@ signal(SIGINT) { _ in
 }
 
 signal(SIGTERM) { _ in
+    // A second signal would run this again on another thread, where the main-thread check stops the process with a crash.
+    signal(SIGINT, SIG_IGN); signal(SIGTERM, SIG_IGN)
     Platform.log("SIGTERM received — shutting down")
     GlobalOverlayDomainRef.shared?.handle("stop", action: ["sub": "stop"]) { _ in }
     // durably persist any buffered monitor events before exit.
