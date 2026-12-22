@@ -588,7 +588,7 @@
   [["read","button:Submit","--text-only"],[{"type":"extract_text","semantic":{"role":"button","name":"Submit"}}]],
   [["read","link:Maple Tree","--text-only"],[{"type":"extract_text","semantic":{"role":"link","name":"Maple Tree"}}]],
   [["read","button:Save: now","--text-only"],[{"type":"extract_text","semantic":{"role":"button","name":"Save: now"}}]],
-  [["read","","--text-only"],[{"type":"extract_text"}]],
+  [["read","","--text-only"],[{"type":"extract_text","withPage":true}]],
   [["read","--bogus","--text-only"],null],
   [["read","Maple","--text-only"],[{"type":"extract_text","ref":"Maple"}]],
   [["read","Choose Maple","--text-only"],[{"type":"extract_text","ref":"Choose Maple"}]],

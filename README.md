@@ -243,13 +243,15 @@ These commands inspect Finder without activating it. Use returned element refere
 
 ```bash
 interceptor live                 # the same thing from a terminal: hold Control+Option+Space and talk; Ctrl-C stops a request, or quits when none is running
-interceptor live harnesses       # the agents found on this Mac, how each connects, and its model
-interceptor live use codex       # choose one (or pick it in the dropdown on the status pill)
+interceptor live harnesses       # the agents installed on this Mac, how each connects, and its model
+interceptor live --harness codex # use one for this run only
+interceptor live use codex       # choose one and keep it (or pick it in the dropdown on the status pill)
 interceptor live ask "open example.com and read me the heading"   # the same thing, typed; the answer is printed (--speak says it too)
 interceptor live use --key ctrl+shift+space   # change the key
 ```
 
 - **Your agent, your setup.** Interceptor finds the agents you have and starts one. Where the agent has a mode for it, the agent is kept open, so a request does not wait for a new process. Run for real on a Mac: Claude Code, Codex, Antigravity, OpenCode and Hermes (kept open) and Grok (a new process per request, because its open mode did not answer). Wired from their documentation and not yet run by us: Qwen Code, Gemini CLI, DeepSeek Harness, OpenClaw and Pi. Cursor Agent works once you save `--force` as its extra flag, because its headless mode blocks commands otherwise.
+- **If the agent does not start.** Interceptor checks which agents are installed, not whether you are signed in to them. When one is signed out, the pill shows its message and Interceptor Live stays open. (Pi, and Claude Code with `--no-warm`, are asked nothing at startup. Your first request is the first check that they can answer. If it fails, the next request tries again.) Sign in with the agent's own command (for Claude Code, `claude auth login` in a terminal) and pick it again in the dropdown, or pick another agent there. From a terminal, `interceptor live harnesses` lists what is installed. After `interceptor live stop`, `interceptor live --harness <id>` uses one for a single run and `interceptor live use <id>` keeps it.
 - **Nothing extra to buy or download.** Listening uses the Mac's own speech recognition and speaking uses the Mac's built-in voice. No API key, no phone number, no model download. Recognition happens on the Mac itself for the languages macOS can transcribe there. For any other language Apple transcribes the audio, and `live` says so when it starts.
 - **One key.** Control+Option+Space opens Interceptor Live, and after that you hold it to talk. Press it twice quickly to talk hands-free, and once more to send. A quick single tap stops the agent (a tap in the same second as the end of a request stops it a moment after it was sent). The X that appears at the pill's top left when the mouse is over it closes Interceptor Live.
 - **Only while you ask.** The microphone is open from press to release, or from a double press to the press that sends. After a single quick tap it stays open for up to 0.6 seconds, in case that tap is the first of two. The pill shows a red dot whenever it is open. Nothing listens in between, and nothing is spent while you are quiet.

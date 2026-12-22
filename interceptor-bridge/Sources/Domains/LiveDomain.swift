@@ -309,8 +309,11 @@ struct LiveEventQueue {
         // and one stop waiting is enough.
         if Self.kind(event) == "tap" { events.removeAll { ["utterance", "silence", "tap"].contains(Self.kind($0)) } }
         // A change of agent does the same for what was said to the old one: it is not handed
-        // to the old agent behind a pill that already shows the new one.
-        if Self.kind(event) == "harness" { events.removeAll { ["utterance", "silence"].contains(Self.kind($0)) } }
+        // to the old agent behind a pill that already shows the new one. The same agent chosen
+        // again takes nothing back.
+        if Self.kind(event) == "harness" {
+            events.removeAll { ["utterance", "silence"].contains(Self.kind($0)) && $0["agent"] as? String != event["id"] as? String }
+        }
         events.append(event)
         while events.count > Self.limit {
             // A choice the person made (an agent, the voice switch, quit) is never the one dropped.
@@ -320,6 +323,9 @@ struct LiveEventQueue {
     }
 
     mutating func pop() -> [String: Any]? { events.isEmpty ? nil : events.removeFirst() }
+
+    /// The kinds of choice (an agent, the voice switch) the loop has yet to read.
+    var choices: [String] { ["harness", "voice"].filter { choice in events.contains { Self.kind($0) == choice } } }
 }
 
 /// `interceptor live` in the helper app: the talk key, the microphone, the status pill, and a
@@ -351,6 +357,8 @@ final class LiveDomain: DomainHandler, @unchecked Sendable {
     private var device: String?
     private var keepAudio = false
     private var selected = ""
+    /// Whether this run speaks its replies: what the loop asked for, then the pill's own switch.
+    private var speaks = true
     private var queue = LiveEventQueue()
     private var waiter: (@Sendable ([String: Any]) -> Void)?
     private var waiterID: UUID?
@@ -363,6 +371,9 @@ final class LiveDomain: DomainHandler, @unchecked Sendable {
     /// The loop that started live, so the pill's close button can end it.
     private var loopPid: Int32 = 0
     private var closedByUser = false
+    /// The loop that asked to start last, and when that process began. While macOS asks the person for permission it is not
+    /// registered yet, and the close button ends it all the same.
+    private var asking: (pid: Int32, started: UInt64)?
     /// The pill says "listening" because the microphone is open for the person.
     private var listeningShown = false
     /// What the loop last asked the pill to show while it said "listening". Shown when listening ends.
@@ -373,6 +384,13 @@ final class LiveDomain: DomainHandler, @unchecked Sendable {
     /// Counts stops: a tap of the key, and live stopping. Words still being recognized when
     /// this moves on were stopped by the person, and are not sent.
     private var stopCount = 0
+    /// When the person last stopped something, by a tap or by changing the agent. A request says when it was handed over,
+    /// so the loop can tell that it was stopped since, also while the event that says so still waits here.
+    private var stoppedAt: UInt64 = 0
+    /// Microseconds since the Mac started: the same clock for a helper app that was started again.
+    static func clock() -> UInt64 { DispatchTime.now().uptimeNanoseconds / 1_000 }
+    /// Who the open capture is being said to, and the stop count when it began.
+    private var spokenTo: (agent: String, stops: Int)?
 
     // Main thread only. One key: it opens Interceptor Live when live is off and talks when it is on.
     private var hotKey: LiveHotKey?
@@ -404,7 +422,7 @@ final class LiveDomain: DomainHandler, @unchecked Sendable {
         case "stop": stop(reason: "stopped", completion: completion)
         case "status":
             lock.lock()
-            let reply: [String: Any] = ["active": active, "key": keyLabel, "selected": selected, "queued": queue.events.count, "polling": waiter != nil, "openKey": openKeyLabel]
+            let reply: [String: Any] = ["active": active, "key": keyLabel, "selected": selected, "queued": queue.events.count, "polling": waiter != nil, "openKey": openKeyLabel, "speak": speaks, "stoppedAt": stoppedAt]
             lock.unlock()
             completion(WireFormat.success(reply))
         case "checkkey":
@@ -450,14 +468,18 @@ final class LiveDomain: DomainHandler, @unchecked Sendable {
             completion(WireFormat.error("live harnesses must be a list of {id, label}")); return
         }
         // The pill's close button was pressed while this start was on its way: do not come up.
-        lock.lock(); let closed = closedByUser && opening, stopsAtAsk = stopCount; lock.unlock()
-        if closed { completion(WireFormat.failure("cancelled", "Interceptor Live was closed before it started")); return }
         let loop = (action["pid"] as? NSNumber)?.int32Value ?? 0
-        let speaks = action["speak"] as? Bool ?? true
+        lock.lock()
+        let closed = closedByUser && opening, stopsAtAsk = stopCount
+        asking = Self.processStart(loop).map { (loop, $0) }
+        lock.unlock()
+        if closed { completion(WireFormat.failure("cancelled", "Interceptor Live was closed before it started")); return }
+        let wantsVoice = action["speak"] as? Bool ?? true
         let words = (action["vocab"] as? [String] ?? []).filter { !$0.isEmpty && $0.count <= 64 }
         let microphone = action["device"] as? String
         let chosen = action["selected"] as? String ?? harnesses.first?.id ?? ""
         let wantsPill = action["pill"] as? Bool ?? true
+        let repicks = action["repick"] as? Bool ?? false
         let keepsAudio = action["keepAudio"] as? Bool ?? false
         let fellBack = requested == nil && fallback.fellBack
         let rows = UncheckedSendableBox(harnesses)
@@ -483,11 +505,13 @@ final class LiveDomain: DomainHandler, @unchecked Sendable {
                     completion(WireFormat.failure("provider_failed", "could not register \(combo.label) (status \(status)); another app may own it, so pass --key with a different combination"))
                     return
                 }
+                let now = register(loop: loop, selected: chosen, speak: wantsVoice, readsAnswer: repicks)
                 if wantsPill {
                     let view = pill ?? makePill()
                     view.keyLabel = combo.label
-                    view.set(harnesses: rows.value, selected: chosen)
-                    view.set(voice: speaks)
+                    view.set(harnesses: rows.value, selected: now.selected)
+                    view.set(voice: now.speak)
+                    view.repicks = repicks
                     // A loop that reconnects while the microphone is open leaves "listening" on the pill.
                     lock.lock(); let listening = listeningShown; lock.unlock()
                     if !listening { view.set(state: "idle", text: "") }
@@ -498,23 +522,40 @@ final class LiveDomain: DomainHandler, @unchecked Sendable {
                     pill = nil
                 }
                 lock.lock()
-                active = true
                 keyLabel = combo.label
                 vocabulary = words
                 device = microphone
                 keepAudio = keepsAudio
-                selected = chosen
-                loopPid = loop
-                loopStarted = loop > 1 ? Self.processStart(loop) ?? 0 : 0
-                closedByUser = false
-                lastPoll = Date()
-                startWatchdogLocked()
                 lock.unlock()
                 Platform.log("live started: key \(combo.label), pill \(wantsPill), \(rows.value.count) harnesses")
                 let onDevice = SFSpeechRecognizer()?.supportsOnDeviceRecognition ?? false
-                completion(WireFormat.success(["active": true, "key": combo.label, "fellBack": fellBack, "onDevice": onDevice, "selected": chosen]))
+                completion(WireFormat.success(["active": true, "key": combo.label, "fellBack": fellBack, "onDevice": onDevice, "selected": now.selected, "speak": now.speak, "waiting": now.waiting]))
             }
         }
+    }
+
+    /// Live belongs to this loop from now on. A loop that is registered already asks again when
+    /// an answer or its connection was lost, and does not know what the person chose meanwhile:
+    /// then the agent and the voice setting stay what they are. Returns both, and which of the
+    /// two still wait as events. Nothing is dropped here: this answer can be lost as well.
+    /// A loop from 2.1.33 that outlived an update does not read the answer: what it says goes, as it did then.
+    /// And a new loop starts with nothing waiting, also no words that are still being recognized: those were said to the one before it.
+    func register(loop: Int32, selected chosen: String, speak wantsVoice: Bool, readsAnswer: Bool = true) -> (selected: String, speak: Bool, waiting: [String]) {
+        lock.lock(); defer { lock.unlock() }
+        let started = loop > 1 ? Self.processStart(loop) ?? 0 : 0
+        let same = active && loop > 1 && loopPid == loop && loopStarted == started
+        if !same { queue = LiveEventQueue(); stopCount += 1 }
+        if !same || !readsAnswer {
+            selected = chosen
+            speaks = wantsVoice
+        }
+        active = true
+        loopPid = loop
+        loopStarted = started
+        closedByUser = false
+        lastPoll = Date()
+        startWatchdogLocked()
+        return (selected, speaks, queue.choices)
     }
 
     /// Speech recognition and microphone access, asked for once up front so the first press
@@ -595,7 +636,7 @@ final class LiveDomain: DomainHandler, @unchecked Sendable {
     /// handed over only if no stop has come since that count was read: the check and the
     /// hand-over happen under one lock, so a tap cannot slip in between them. Returns false
     /// when the request was stopped.
-    @discardableResult private func push(_ event: [String: Any], unlessStoppedSince stops: Int? = nil) -> Bool {
+    @discardableResult func push(_ event: [String: Any], unlessStoppedSince stops: Int? = nil) -> Bool {
         lock.lock()
         if let stops, stopCount != stops { lock.unlock(); return false }
         guard active else { lock.unlock(); return true }
@@ -642,17 +683,23 @@ final class LiveDomain: DomainHandler, @unchecked Sendable {
         }
     }
 
-    private func picked(_ id: String) {
+    func picked(_ id: String) {
         // What was said to the agent before this one and is still being recognized is not
-        // sent: also not if the person comes back to that agent a moment later.
-        lock.lock(); selected = id; stopCount += 1; lock.unlock()
-        push(["event": "harness", "id": id])
+        // sent: also not if the person comes back to that agent a moment later. The same agent
+        // chosen again (to retry one that did not start) stops nothing.
+        lock.lock(); let changed = id != selected; if changed { stopCount += 1; stoppedAt = Self.clock() }; selected = id; lock.unlock()
+        push(["event": "harness", "id": id, "changed": changed])
+    }
+
+    func voiceSwitched(_ on: Bool) {
+        lock.lock(); speaks = on; lock.unlock()
+        push(["event": "voice", "enabled": on])
     }
 
     @MainActor private func makePill() -> LivePill {
         LivePill(onPick: { [weak self] id in self?.picked(id) },
                  onClose: { [weak self] in DispatchQueue.main.async { self?.closePressed() } },
-                 onVoice: { [weak self] on in self?.push(["event": "voice", "enabled": on]) })
+                 onVoice: { [weak self] on in self?.voiceSwitched(on) })
     }
 
     // MARK: the key while live is off
@@ -818,10 +865,13 @@ final class LiveDomain: DomainHandler, @unchecked Sendable {
     /// The pill's close button. With live running this is what `interceptor live stop` does:
     /// the loop gets SIGTERM, closes its agent, stops live here and exits. That works while
     /// an agent is still starting, when the loop is not yet asking for events.
-    @MainActor private func closePressed() {
-        lock.lock(); let on = active, pid = loopPid, started = loopStarted; closedByUser = true; lock.unlock()
+    @MainActor func closePressed() {
+        lock.lock(); let on = active, pid = loopPid, started = loopStarted, waiting = asking; closedByUser = true; lock.unlock()
         Platform.log("live closed from the pill")
-        guard on else { pill?.close(); pill = nil; return }
+        guard on else {
+            if let waiting, Self.processStart(waiting.pid) == waiting.started { kill(waiting.pid, SIGTERM) }
+            pill?.close(); pill = nil; return
+        }
         // The microphone closes first: the pill stops saying "listening" only once it has.
         captureQueue.async { [self] in
             gesture.reset()
@@ -930,7 +980,7 @@ final class LiveDomain: DomainHandler, @unchecked Sendable {
             Platform.log("live key tapped")
             // A tap is the person saying stop: words from before it that are still being
             // recognized are not sent.
-            lock.lock(); stopCount += 1; lock.unlock()
+            tapped()
             push(["event": "tap"])
             // The microphone stays open until the double-press window closes, and the pill says so.
             if engine != nil { showListening("") }
@@ -947,12 +997,29 @@ final class LiveDomain: DomainHandler, @unchecked Sendable {
         case .discard:
             // No second press came: the microphone closes, and the pill goes back to what the
             // loop last asked for.
+            lock.lock(); let listening = listeningShown; lock.unlock()
             let held = listeningOver()
             discardCapture()
-            show(held?.state ?? "idle", held?.text ?? "")
+            // With no microphone the pill never said "listening", and what it says stays.
+            if listening { show(held?.state ?? "idle", held?.text ?? "") }
         case .ignore:
             break
         }
+    }
+
+    /// The microphone opens for the agent the person sees now.
+    func captureBegan() { lock.lock(); spokenTo = (selected, stopCount); lock.unlock() }
+
+    /// A tap stops what was said before it. The capture that the tap itself opened goes on (a
+    /// second press makes it hands-free), so the tap does not count against that one.
+    func tapped() { lock.lock(); stopCount += 1; stoppedAt = Self.clock(); spokenTo?.stops += 1; lock.unlock() }
+
+    /// The microphone closed. Nil when the agent was changed since it opened, also when the
+    /// person came back to the first one: those words are for nobody.
+    func captureEnded() -> (agent: String, stops: Int)? {
+        lock.lock(); defer { spokenTo = nil; lock.unlock() }
+        guard let began = spokenTo, began.stops == stopCount else { return nil }
+        return began
     }
 
     private func beginCapture(_ at: Date) {
@@ -960,6 +1027,7 @@ final class LiveDomain: DomainHandler, @unchecked Sendable {
         // A press that was already on its way when live stopped must not open the microphone.
         lock.lock(); let on = active, words = vocabulary, microphone = device, keep = keepAudio; lock.unlock()
         guard on else { return }
+        captureBegan()
         pressedAt = at
         captureError = nil
         // With Whisper chosen the Mac's recognizer runs only when it can do so on the Mac itself.
@@ -1030,7 +1098,7 @@ final class LiveDomain: DomainHandler, @unchecked Sendable {
 
     /// `captureQueue`. Stop listening and hand over what was heard.
     private func finishCapture(_ at: Date, since: Date, handsFree: Bool) {
-        listeningOver()
+        let shown = listeningOver()
         // The microphone is closing now, so the pill stops saying "listening" now, not when
         // the last words come back.
         show("thinking", "")
@@ -1061,8 +1129,14 @@ final class LiveDomain: DomainHandler, @unchecked Sendable {
         // waiting for its last words, it goes out now with what it has. (Done here and not
         // when this capture began, so the press of a tap does not send what the tap takes back.)
         settling?.flush()
-        // The agent it was said to. The dropdown can change before the last words arrive.
-        lock.lock(); let stops = stopCount, spokenTo = selected; lock.unlock()
+        guard let began = captureEnded() else {
+            Platform.log("live dropped a request: the agent was changed while it was being said")
+            recognizer.cancel()
+            if let recording { try? FileManager.default.removeItem(atPath: recording) }
+            // What the loop has to say about the new agent (it is starting, it did not start) comes first.
+            if let shown, shown.state != "idle" { show(shown.state, shown.text) } else { show("idle", "Agent changed. Say that again.") }
+            return
+        }
         settling = recognizer
         recognizer.finish(wait: Self.finalWait) { [weak self] sentence in
             guard let self else { return }
@@ -1071,11 +1145,11 @@ final class LiveDomain: DomainHandler, @unchecked Sendable {
             let silent = text.isEmpty && recording == nil
             var event: [String: Any] = silent
                 ? ["event": "silence", "seconds": held]
-                : ["event": "utterance", "text": text, "seconds": held, "onDevice": recognizer.onDevice, "micReadyMs": ready, "heardMs": heardMs, "handsFree": handsFree, "agent": spokenTo]
+                : ["event": "utterance", "text": text, "seconds": held, "onDevice": recognizer.onDevice, "micReadyMs": ready, "heardMs": heardMs, "handsFree": handsFree, "agent": began.agent, "at": Self.clock()]
             if let recording { event["audio"] = recording }
             // A tap of the key, a change of agent, or live stopping, since these words were
             // spoken means the person took them back: the request is not sent.
-            guard self.push(event, unlessStoppedSince: stops) else {
+            guard self.push(event, unlessStoppedSince: began.stops) else {
                 Platform.log("live dropped a request that was stopped before its last words arrived")
                 if let recording { try? FileManager.default.removeItem(atPath: recording) }
                 return

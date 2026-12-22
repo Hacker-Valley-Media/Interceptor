@@ -62,7 +62,7 @@ cd "$REPO_ROOT"
 SIGNING_IDENTITY="${INTERCEPTOR_SIGNING_IDENTITY:-Developer ID Application: HACKER VALLEY MEDIA, LLC (TPWBZD35WW)}"
 INSTALLER_IDENTITY="${INTERCEPTOR_INSTALLER_IDENTITY:-Developer ID Installer: HACKER VALLEY MEDIA, LLC (TPWBZD35WW)}"
 NOTARY_PROFILE="${INTERCEPTOR_NOTARY_PROFILE:-interceptor-notary}"
-SPARKLE_VERSION="${INTERCEPTOR_SPARKLE_VERSION:-2.9.6}"
+SPARKLE_VERSION="${INTERCEPTOR_SPARKLE_VERSION:-2.11.0}"
 SPARKLE_TOOLS_DIR="${INTERCEPTOR_SPARKLE_TOOLS_DIR:-$HOME/.cache/interceptor-sparkle/$SPARKLE_VERSION}"
 SPARKLE_HOST_DIR="${INTERCEPTOR_SPARKLE_HOST_DIR:-$REPO_ROOT/../Interceptor-Updates-Sparkle}"
 DOWNLOAD_URL_PREFIX="${INTERCEPTOR_DOWNLOAD_URL_PREFIX:-https://updates.hackervalley.media/}"
@@ -377,6 +377,13 @@ if [[ "$BUILD_FULL" == "1" ]]; then
   # Sparkle arrives prebuilt from its xcframework; its updater helpers come
   # from the same slice as this binary, so one check covers the framework.
   verify_archs "$REPO_ROOT/dist/interceptor-bridge.app/Contents/Frameworks/Sparkle.framework/Versions/B/Sparkle"
+  # The updater must refuse an unsigned feed or package. Read the built app, not the template.
+  for key in SURequireSignedFeed SUVerifyUpdateBeforeExtraction; do
+    if [[ "$DRY_RUN" != "1" && "$(plutil -extract "$key" raw -expect bool "$REPO_ROOT/dist/interceptor-bridge.app/Contents/Info.plist")" != "true" ]]; then
+      echo "ERROR: $key is not true in the built interceptor-bridge.app" >&2
+      exit 1
+    fi
+  done
 fi
 echo ""
 

@@ -19,7 +19,6 @@ afterEach(() => {
 async function freshSetup() {
   const reg = await import("./ref-registry")
   for (const id of Array.from(reg.refRegistry.keys())) reg.refRegistry.delete(id)
-  for (const id of Array.from(reg.refMetadata.keys())) reg.refMetadata.delete(id)
   const sm = await import("./semantic-match")
   return { reg, sm }
 }

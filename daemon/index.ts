@@ -83,7 +83,7 @@ const BRIDGE_RECOVERY_ACTION_TIMEOUT_MS = 1500
 
 let bridgeSocket: ReturnType<typeof Bun.connect> extends Promise<infer T> ? T | null : never = null as any
 let bridgeBuffer = Buffer.alloc(0)
-let bridgeConnecting = false
+let bridgeConnect: Promise<boolean> | null = null
 let bridgeSpawnAttempted = false
 const bridgePending = new Map<string, {
   resolve: (response: string) => void
@@ -190,8 +190,14 @@ async function spawnBridge(): Promise<boolean> {
   }
 }
 
-async function connectBridge(): Promise<boolean> {
-  if (bridgeConnecting) return false
+// One connection, one attempt at a time: the timers and every request share it. The pending
+// map and receive buffer below belong to that single connection.
+function connectBridge(): Promise<boolean> {
+  if (bridgeSocket) return Promise.resolve(true)
+  return bridgeConnect ??= openBridge().finally(() => { bridgeConnect = null })
+}
+
+async function openBridge(): Promise<boolean> {
   if (!existsSync(BRIDGE_SOCKET_PATH)) {
     if (!isBridgeAlive()) {
       const recovered = await spawnBridge()
@@ -200,7 +206,6 @@ async function connectBridge(): Promise<boolean> {
       return false
     }
   }
-  bridgeConnecting = true
   try {
     const sock = await Bun.connect({
       unix: BRIDGE_SOCKET_PATH,
@@ -210,7 +215,6 @@ async function connectBridge(): Promise<boolean> {
           browserInputCache.invalidate()
           bridgeSocket = socket as any
           bridgeBuffer = Buffer.alloc(0)
-          bridgeConnecting = false
         },
         data(_socket, raw) {
           bridgeBuffer = Buffer.concat([bridgeBuffer, Buffer.from(raw)])
@@ -227,13 +231,11 @@ async function connectBridge(): Promise<boolean> {
           releaseSocketQueue(socket as any)
           bridgeSocket = null as any
           browserInputCache.invalidate()
-          bridgeConnecting = false
           // Schedule reconnect
           setTimeout(() => connectBridge(), BRIDGE_RECONNECT_MS)
         },
         error(_socket, err) {
           log(`bridge socket error: ${err.message}`)
-          bridgeConnecting = false
         }
       }
     })
@@ -241,10 +243,9 @@ async function connectBridge(): Promise<boolean> {
     return true
   } catch (err) {
     log(`bridge connect failed: ${(err as Error).message}`)
-    bridgeConnecting = false
     if (!isBridgeAlive()) {
       const recovered = await spawnBridge()
-      if (recovered && existsSync(BRIDGE_SOCKET_PATH)) return connectBridge()
+      if (recovered && existsSync(BRIDGE_SOCKET_PATH)) return openBridge()
     }
     return false
   }
@@ -293,7 +294,7 @@ function sendToBridge(id: string, action: Record<string, unknown>, cliSocket: { 
     socketWriteAll(bridgeSocket as any, frame)
   } catch (err) {
     log(`bridge write error: ${(err as Error).message}`)
-    socketWriteFramed(cliSocket, JSON.stringify({ id, result: { success: false, error: "bridge connection lost" } }))
+    socketWriteFramed(cliSocket, JSON.stringify({ id, result: { success: false, code: "bridge_lost", error: "bridge connection lost" } }))
     return
   }
   const timer = setTimeout(() => {
@@ -326,8 +327,8 @@ function forwardDelegateToBridge(
 ): void {
   const actionType = (action?.type as string) || "unknown"
   emitEvent("native_delegate", { contextId, action: actionType, requestId: id })
-  const fail = (error: string) => {
-    try { agentWs.send(JSON.stringify({ id, result: { success: false, error } })) } catch {}
+  const fail = (error: string, code?: string) => {
+    try { agentWs.send(JSON.stringify({ id, result: { success: false, code, error } })) } catch {}
   }
   const dispatch = () => {
     const payload = JSON.stringify({ id, action })
@@ -337,7 +338,7 @@ function forwardDelegateToBridge(
     try {
       socketWriteAll(bridgeSocket as any, Buffer.concat([header, encoded]))
     } catch {
-      fail("bridge connection lost")
+      fail("bridge connection lost", "bridge_lost")
       return
     }
     const timer = setTimeout(() => {
@@ -353,7 +354,7 @@ function forwardDelegateToBridge(
     })
   }
   if (bridgeSocket) dispatch()
-  else connectBridge().then((ok) => { (ok && bridgeSocket) ? dispatch() : fail("bridge unavailable for delegation") })
+  else connectBridge().then((ok) => { (ok && bridgeSocket) ? dispatch() : fail("bridge unavailable for delegation", "bridge_unreachable") })
 }
 
 // Route a macos_ action to the bridge, connecting first when needed.
@@ -372,7 +373,7 @@ function routeToBridge(id: string, action: Record<string, unknown>, socket: { wr
     } else {
       socketWriteFramed(socket, JSON.stringify({
         id,
-        result: { success: false, error: formatBridgeUnavailableError(readBridgeRecoveryLayout(), bridgeLaunchState()) },
+        result: { success: false, code: "bridge_unreachable", error: formatBridgeUnavailableError(readBridgeRecoveryLayout(), bridgeLaunchState()) },
       }))
     }
   })
@@ -393,12 +394,12 @@ function bridgeCall(action: Record<string, unknown>, timeoutMs = REQUEST_TIMEOUT
   return new Promise((resolve) => {
     const id = crypto.randomUUID()
     const actionType = String(action.type ?? "unknown")
-    const fail = (error: string) => resolve({ success: false, error })
+    const fail = (error: string, code?: string) => resolve({ success: false, code, error })
     const dispatch = () => {
       const encoded = Buffer.from(JSON.stringify({ id, action }), "utf-8")
       const header = Buffer.alloc(4)
       header.writeUInt32LE(encoded.byteLength, 0)
-      try { socketWriteAll(bridgeSocket as any, Buffer.concat([header, encoded])) } catch { fail("bridge connection lost"); return }
+      try { socketWriteAll(bridgeSocket as any, Buffer.concat([header, encoded])) } catch { fail("bridge connection lost", "bridge_lost"); return }
       const timer = setTimeout(() => { bridgePending.delete(id); fail("bridge timeout") }, timeoutMs)
       bridgePending.set(id, {
         resolve: (response: string) => {
@@ -417,7 +418,7 @@ function bridgeCall(action: Record<string, unknown>, timeoutMs = REQUEST_TIMEOUT
     if (bridgeSocket) dispatch()
     else connectBridge().then((ok) => {
       if (ok && bridgeSocket) dispatch()
-      else fail(formatBridgeUnavailableError(readBridgeRecoveryLayout(), bridgeLaunchState()))
+      else fail(formatBridgeUnavailableError(readBridgeRecoveryLayout(), bridgeLaunchState()), "bridge_unreachable")
     })
   })
 }
@@ -804,8 +805,8 @@ async function deliverWithSecret(id: string, action: Record<string, unknown>, re
   let macDialogBinding: Awaited<ReturnType<typeof bindMacAuthDialogTarget>> | undefined
   let iosBeforeRead: (() => Promise<void>) | undefined
   try {
-    if (actionType === "ios_type" && typeof action.ref === "string" && typeof action.bundleId === "string") {
-      iosBeforeRead = await iosManager.bindTypeBundle(request.contextId, action)
+    if (actionType === "ios_type" && typeof action.ref === "string") {
+      iosBeforeRead = await iosManager.bindTypeBundle(request.contextId, action, socket)
     } else if(actionType==='macos_authdialog'&&process.platform==='darwin') {
       macDialogBinding=await bindMacAuthDialogTarget(action,async probe=>bridgeCall(probe,10_000))
       action={...action,bindingToken:macDialogBinding.bindingToken,secretBindingName:name}

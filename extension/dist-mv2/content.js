@@ -11,7 +11,7 @@ var __esm = (fn, res, err) => () => {
 };
 
 // extension/src/page-channel.ts
-var prefix = "wvsbggishk", CH;
+var prefix = "osdjeffkhx", CH;
 var init_page_channel = __esm(() => {
   CH = {
     net: `${prefix}.n`,
@@ -91,11 +91,14 @@ function textBoxVisible(box) {
     return false;
   if (box.checkVisibility?.({ opacityProperty: true, checkOpacity: true, visibilityProperty: true }) === false)
     return false;
+  const own = getComputedStyle(box).visibility;
+  if (own === "hidden" || own === "collapse")
+    return false;
   for (let el = box;el; el = el.assignedSlot ?? el.parentElement ?? el.getRootNode().host) {
     if (el.tagName === "DETAILS" && !el.hasAttribute("open") && !el.querySelector(":scope > summary")?.contains(box))
       return false;
     const style = getComputedStyle(el);
-    if (el.hasAttribute("hidden") || style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse" || style.getPropertyValue("content-visibility") === "hidden" || style.opacity === "0")
+    if (style.display === "none" || style.getPropertyValue("content-visibility") === "hidden" || style.opacity === "0")
       return false;
   }
   return true;
@@ -103,7 +106,7 @@ function textBoxVisible(box) {
 function safeValue(el) {
   if (isReadOnlyTextBox(el) && !textBoxVisible(el))
     return "";
-  const value = el.value || "";
+  const value = String(el.value || "");
   const sensitive = isSensitive(el);
   return value && sensitive ? SECURE_MASK : value;
 }
@@ -210,12 +213,11 @@ function pruneStaleRefs() {
       refRegistry.delete(id);
   }
 }
-var g, refRegistry, elementToRef, refMetadata, refIdCounter;
+var g, refRegistry, elementToRef, refIdCounter;
 var init_ref_registry = __esm(() => {
   g = globalThis;
   refRegistry = g.__interceptor_refRegistry ?? (g.__interceptor_refRegistry = new Map);
   elementToRef = g.__interceptor_elementToRef ?? (g.__interceptor_elementToRef = new WeakMap);
-  refMetadata = g.__interceptor_refMetadata ?? (g.__interceptor_refMetadata = new Map);
   refIdCounter = g.__interceptor_nextRefId ?? (g.__interceptor_nextRefId = { value: 1 });
 });
 
@@ -278,6 +280,9 @@ function shortHref(raw, origin) {
   return out.length > TREE_HREF_CHARS ? `${out.slice(0, TREE_HREF_CHARS)}…` : out;
 }
 function getRelevantAttrs(el) {
+  return relevantAttrList(el).join(" ");
+}
+function relevantAttrList(el) {
   const attrs = [];
   const tag = el.tagName.toLowerCase();
   const role = el.getAttribute("role");
@@ -337,7 +342,7 @@ function getRelevantAttrs(el) {
   const ariaHidden = el.getAttribute("aria-hidden");
   if (ariaHidden === "true")
     attrs.push("aria-hidden");
-  if (el.ariaDisabled === "true" || el.disabled)
+  if ((el.ariaDisabled === "true" || el.disabled) && !attrs.includes("disabled"))
     attrs.push("disabled");
   const live = el.getAttribute("aria-live");
   if (live && live !== "off")
@@ -348,7 +353,7 @@ function getRelevantAttrs(el) {
   const invalid = el.getAttribute("aria-invalid");
   if (invalid === "true")
     attrs.push("invalid");
-  return attrs.join(" ");
+  return attrs;
 }
 function hasOwnPointerCursor(cursor, parentCursor) {
   return cursor === "pointer" && parentCursor !== "pointer";
@@ -468,10 +473,7 @@ function assignInteractiveRefs() {
     const style = getComputedStyle(el);
     if (!isInteractive(el, INTERACTIVE_TAGS, INTERACTIVE_ROLES, style) || !isVisible(el, style))
       return;
-    const refId = getOrAssignRef(el);
-    if (!refMetadata.has(refId)) {
-      refMetadata.set(refId, { role: getEffectiveRole(el, style), name: getAccessibleName(el), tag: el.tagName.toLowerCase(), value: safeValue(el).slice(0, 40) });
-    }
+    getOrAssignRef(el);
   });
 }
 function getInteractiveElements() {
@@ -489,7 +491,6 @@ function getInteractiveElements() {
       const tag = el.tagName.toLowerCase();
       const text = getAccessibleName(el);
       const attrs = getRelevantAttrs(el);
-      refMetadata.set(refId, { role: getEffectiveRole(el, style), name: text, tag, value: safeValue(el).slice(0, 40) });
       results.push({ index: idx, refId, element: el, selector, tag, text, attrs });
     }
   });
@@ -680,13 +681,22 @@ function getAccessibleName(el) {
   return safeText(el).trim().slice(0, 80);
 }
 function compactAttrClause(attrs) {
-  if (!attrs)
-    return "";
-  const matches = attrs.matchAll(/(\S+?)="([^"]*)"/g);
   let out = "";
-  for (const m of matches)
+  for (const m of attrs.filter((a) => a.includes('="')).join(" ").matchAll(/(\S+?)="([^"]*)"/g))
     out += `|${m[1]}=${m[2]}`;
+  for (const state of attrs)
+    if (!state.includes('="'))
+      out += `|${state}`;
   return out;
+}
+function showsInside(hidden) {
+  if (getShadowRoot(hidden))
+    return true;
+  for (const el of Array.from(hidden.querySelectorAll("*"))) {
+    if (getComputedStyle(el).visibility === "visible" || (el.localName.includes("-") ? getShadowRoot(el) : el.shadowRoot))
+      return true;
+  }
+  return false;
 }
 function buildA11yTree(root, depth, maxDepth, filter, includeStyle = false, format = "verbose", opts = {}) {
   if (depth > maxDepth)
@@ -731,9 +741,9 @@ function buildA11yTree(root, depth, maxDepth, filter, includeStyle = false, form
     const style = el.tagName === "BODY" ? null : getComputedStyle(el);
     const selfVisible = el.tagName === "BODY" || isVisible(el, style);
     if (!selfVisible) {
-      if (style.display === "none" || style.visibility === "hidden")
+      if (style.display === "none")
         return;
-      if (!shouldDescendDespiteZeroArea(style.display, style.position))
+      if (style.visibility === "hidden" ? !showsInside(el) : !shouldDescendDespiteZeroArea(style.display, style.position))
         return;
     }
     const role = getEffectiveRole(el, style ?? undefined);
@@ -773,7 +783,7 @@ function buildA11yTree(root, depth, maxDepth, filter, includeStyle = false, form
       const refId = getOrAssignRef(el);
       const shown = displayRoleName(el, role || tag, getAccessibleName(el));
       const name = shown.name;
-      const attrs = getRelevantAttrs(el);
+      const attrs = relevantAttrList(el);
       const styleBundle = includeStyle ? getStyleBundle(el) : "";
       const uploadable = isUploadTarget(el);
       if (compact) {
@@ -784,7 +794,7 @@ function buildA11yTree(root, depth, maxDepth, filter, includeStyle = false, form
         lines.push(`${prefix}[${refId}|${shown.role}${nameClause}${attrClause}${styleClause}${uploadClause}]`);
       } else {
         const nameStr = name ? ` "${name}"` : "";
-        const attrStr = attrs ? ` ${attrs}` : "";
+        const attrStr = attrs.length ? ` ${attrs.join(" ")}` : "";
         const styleStr = styleBundle ? ` style="${styleBundle}"` : "";
         const uploadStr = uploadable ? ` upload="interceptor upload ${refId} <path>"` : "";
         lines.push(`${prefix}[${refId}] ${shown.role}${nameStr}${attrStr}${styleStr}${uploadStr}`);
@@ -795,10 +805,12 @@ function buildA11yTree(root, depth, maxDepth, filter, includeStyle = false, form
     const shadow = getShadowRoot(el);
     if (shadow) {
       const shadowPrefix = compact ? ">".repeat(d + 1) : `${prefix}  `;
-      lines.push(`${shadowPrefix}shadow-root`);
+      const at = lines.push(`${shadowPrefix}shadow-root`);
       for (const child of Array.from(shadow.children)) {
         walk(child, d + 2, inner, innerAbs);
       }
+      if (style?.visibility === "hidden" && lines.length === at)
+        lines.pop();
     }
     for (const child of Array.from(el.children)) {
       walk(child, isLandmark && selfVisible ? d + 1 : d, inner, innerAbs);
@@ -2578,6 +2590,9 @@ async function handleCheck(action) {
   const el = resolveElement(action.index, action.ref);
   if (!el)
     return staleElementError(action, "toggled");
+  if (el.tagName !== "INPUT" || el.type !== "checkbox" && el.type !== "radio") {
+    return { success: false, delivered: false, error: "check sets native checkboxes and radio buttons only; nothing was changed. Click this control instead: interceptor act <ref>" };
+  }
   const target = action.checked !== undefined ? !!action.checked : !el.checked;
   if (el.checked !== target) {
     el.checked = target;
@@ -2621,7 +2636,7 @@ async function handleScrollTo(action) {
   el.scrollIntoView({ block: "center", behavior: "instant" });
   if (action.verify !== true)
     return { success: true };
-  return inView(el) ? { success: true, data: "scrolled into view" } : { success: false, error: "the element could not be brought into view (it has no size, or a container hides it)" };
+  return inView(el) ? { success: true, data: "scrolled into view" } : { success: false, error: "the element could not be brought into view (it has no size, it is hidden, or a container hides it)" };
 }
 function drawnParent(el) {
   if (el.assignedSlot)
@@ -2639,8 +2654,11 @@ function inView(el) {
   const r = el.getBoundingClientRect();
   if (r.width <= 0 || r.height <= 0)
     return false;
+  const own = getComputedStyle(el);
+  if (own.visibility === "hidden" || own.visibility === "collapse")
+    return false;
   let top = 0, left = 0, { innerHeight: bottom, innerWidth: right } = window;
-  let position = getComputedStyle(el).position;
+  let position = own.position;
   for (let p = drawnParent(el);p; p = drawnParent(p)) {
     const style = getComputedStyle(p);
     const positioned = !!style.position && style.position !== "static";
@@ -2727,6 +2745,17 @@ function dropLineNumberGutters(text) {
 `);
 }
 var squash = (s) => s.replace(/\s+/g, " ").trim();
+function rendersWhole(text, value) {
+  const glue = /[\p{L}\p{M}\p{N}_]/u;
+  for (let at = text.indexOf(value);at !== -1; at = text.indexOf(value, at + 1)) {
+    const end = at + value.length;
+    const before = Array.from(text.slice(Math.max(0, at - 2), at)).pop() ?? "";
+    const after = Array.from(text.slice(end, end + 2))[0] ?? "";
+    if (!glue.test(before) && !glue.test(after))
+      return true;
+  }
+  return false;
+}
 function readOnlyTextBoxes(root) {
   const boxes = root.tagName === "TEXTAREA" ? [root] : Array.from(root.querySelectorAll("textarea"));
   return boxes.filter((box) => isReadOnlyTextBox(box) && !isSensitive(box) && textBoxVisible(box) && box.value.trim());
@@ -2749,7 +2778,7 @@ function readableText(root, rendered = false) {
   }
   const seen = squash(text);
   for (const box of readOnlyTextBoxes(root)) {
-    if (seen.includes(squash(box.value)))
+    if (rendersWhole(seen, squash(box.value)))
       continue;
     const name = getAccessibleName(box).replace(/\s+/g, " ").trim().slice(0, 60);
     text += `${text.trim() ? `
@@ -4080,7 +4109,7 @@ function findAccessibleElements(rawQuery, rawRole, limit = 10) {
       const placeholder = el.getAttribute("placeholder")?.toLowerCase();
       if (placeholder?.includes(query))
         score += 40;
-      const value = isSensitive(el) ? "" : (el.value || "").toLowerCase();
+      const value = isSensitive(el) ? "" : String(el.value || "").toLowerCase();
       if (value.includes(query))
         score += 30;
     }
@@ -4152,7 +4181,7 @@ async function handleFindAndCheck(action) {
   if ("error" in match)
     return match;
   const checkResult = await handleCheck({ type: "check", ref: match.refId, checked: action.checked });
-  return { success: true, data: { matched: { ref: match.refId, role: match.role, name: match.name, score: match.score }, actionResult: checkResult } };
+  return { ...checkResult, data: { matched: { ref: match.refId, role: match.role, name: match.name, score: match.score }, actionResult: checkResult } };
 }
 
 // extension/src/content/scene/adaptive.ts
@@ -4980,24 +5009,20 @@ var googleDocsProfile = {
 // extension/src/content/scene/profiles/google-slides.ts
 init_ops();
 init_sensitive();
-var FILMSTRIP_ID = /^filmstrip-slide-(\d+)-(gd[a-z0-9_-]+)$/i;
+var FILMSTRIP_ID = /^filmstrip-slide-(\d+)-(.+)$/;
 function gatherSlides() {
-  const all = Array.from(document.querySelectorAll('g[id^="filmstrip-slide-"]'));
   const byIndex = new Map;
-  for (const g of all) {
-    if (g.id.endsWith("-bg"))
+  for (const wrapper of Array.from(document.querySelectorAll("g.punch-filmstrip-thumbnail"))) {
+    const pageId = wrapper.getAttribute("data-slide-page-id");
+    const g = Array.from(wrapper.querySelectorAll('g[id^="filmstrip-slide-"]')).find((el) => FILMSTRIP_ID.exec(el.id)?.[2] === pageId);
+    if (!pageId || !g)
       continue;
-    const m = g.id.match(FILMSTRIP_ID);
-    if (!m)
-      continue;
-    const index = parseInt(m[1], 10);
+    const index = parseInt(FILMSTRIP_ID.exec(g.id)[1], 10);
     if (byIndex.has(index))
       continue;
     const rect = boundingBox(g);
     const img = g.querySelector("image");
     const blob = img ? img.getAttribute("xlink:href") || img.getAttribute("href") || undefined : undefined;
-    const wrapper = g.closest("g.punch-filmstrip-thumbnail");
-    const pageId = wrapper?.getAttribute("data-slide-page-id") || undefined;
     byIndex.set(index, { index, id: g.id, rect, blobUrl: blob, pageId });
   }
   const out = Array.from(byIndex.values()).sort((a, b) => a.index - b.index);
@@ -5014,10 +5039,10 @@ function gatherSlides() {
 function currentSlideId() {
   try {
     const h = window.location.hash;
-    const m = h.match(/slide=id\.([A-Za-z0-9_]+)/);
+    const m = h.match(/slide=id\.([\w:-]+)/);
     if (m) {
       const pageId = m[1];
-      if (pageId === "p") {
+      if (pageId === "p" && !document.querySelector('g.punch-filmstrip-thumbnail[data-slide-page-id="p"]')) {
         const firstThumb = document.querySelector("g.punch-filmstrip-thumbnail");
         return firstThumb?.getAttribute("data-slide-page-id") || null;
       }
@@ -5072,9 +5097,9 @@ var googleSlidesProfile = {
   },
   slideGoto(index) {
     const slides = gatherSlides();
-    if (index < 0 || index >= slides.length)
-      return { success: false, error: `slide index ${index} out of range (0..${slides.length - 1})` };
-    const target = slides[index];
+    const target = slides.find((s) => s.index === index);
+    if (!target)
+      return { success: false, error: `slide index ${index} out of range: the page has ${slides.length ? `slides ${slides.map((s) => s.index).join(", ")}` : "no slides"} loaded` };
     const filmstripGroup = document.getElementById(target.id);
     if (!filmstripGroup)
       return { success: false, error: `slide ${target.id} not in DOM` };
@@ -5093,7 +5118,7 @@ var googleSlidesProfile = {
     }
   },
   notes(slideIndex) {
-    const paragraphs = Array.from(document.querySelectorAll('[id^="speakernotes-i"][id*="paragraph"]'));
+    const paragraphs = Array.from(document.querySelectorAll('[id^="speakernotes-"][id*="-paragraph-"]'));
     if (paragraphs.length === 0) {
       const notesContainer = document.getElementById("speakernotes") || document.getElementById("speakernotes-workspace");
       if (notesContainer)
@@ -5347,10 +5372,18 @@ function canvasSlideCurrent(profileOverride) {
     return { success: false, error: `profile '${p.name}' does not support slideCurrent()`, profile: p.name };
   return wrap(p, () => p.slideCurrent());
 }
-function canvasSlideGoto(index, profileOverride) {
+function openSlide(p) {
+  const s = p.slideCurrent?.();
+  return s?.current === true ? s.index : undefined;
+}
+function canvasSlideGoto(target, profileOverride, relative) {
   const p = detectProfile(profileOverride);
   if (!p.slideGoto)
     return { success: false, error: `profile '${p.name}' does not support slideGoto()`, profile: p.name };
+  const open = relative ? openSlide(p) : undefined;
+  if (relative && open === undefined)
+    return { success: false, error: "cannot tell which slide is open, so nothing was moved; run 'interceptor scene slide goto <n>'", profile: p.name };
+  const index = open === undefined ? target : open + (relative === "prev" ? -1 : 1);
   const r = p.slideGoto(index);
   if (!r.success)
     return { success: false, error: r.error || "slideGoto failed", profile: p.name };
@@ -5360,6 +5393,10 @@ function canvasNotes(slideIndex, profileOverride) {
   const p = detectProfile(profileOverride);
   if (!p.notes)
     return { success: false, error: `profile '${p.name}' does not support notes()`, profile: p.name };
+  const open = slideIndex === undefined ? undefined : openSlide(p);
+  if (slideIndex !== undefined && open !== slideIndex) {
+    return { success: false, error: `${open === undefined ? "cannot tell which slide is open" : `slide ${open} is open, not slide ${slideIndex}`}, and only the open slide's notes can be read; run 'interceptor scene slide goto ${slideIndex}' first`, profile: p.name };
+  }
   return wrap(p, () => p.notes(slideIndex));
 }
 function canvasHit(x, y, profileOverride) {
@@ -5466,7 +5503,7 @@ async function handleCanvasAction(action) {
       case "scene_slide_current":
         return canvasSlideCurrent(profileOverride);
       case "scene_slide_goto":
-        return canvasSlideGoto(action.index, profileOverride);
+        return canvasSlideGoto(action.index, profileOverride, action.relative);
       case "scene_notes":
         return canvasNotes(action.slideIndex, profileOverride);
       case "scene_render": {
@@ -5896,7 +5933,8 @@ async function executeAction(action) {
       case "page_info":
         return handlePageInfo(action);
       case "get_a11y_tree": {
-        const maxDepth = action.depth || 15;
+        const FULL_DEPTH = 15;
+        const maxDepth = action.depth || FULL_DEPTH;
         const filter = action.filter || "interactive";
         const maxChars = action.maxChars || 50000;
         const includeStyle = action.includeStyle === true;
@@ -5909,9 +5947,11 @@ async function executeAction(action) {
         const treeOutput = buildA11yTree(root || document.body, 0, maxDepth, filter, includeStyle, treeFormat, { viewport: action.viewport === true });
         const truncated = treeOutput.length > maxChars ? treeOutput.slice(0, maxChars) + `
 ... (tree truncated at ${maxChars} chars: pass --viewport for what is on screen, scope with 'read e<ref>', or raise INTERCEPTOR_TREE_MAX_CHARS)` : treeOutput;
+        const draw = (format) => buildA11yTree(document.body, 0, FULL_DEPTH, filter, false, format === "compact" ? "compact" : "verbose", { viewport: action.viewport === true });
+        const remembered = wantsTarget || maxDepth === FULL_DEPTH && !includeStyle ? treeOutput : draw(treeFormat);
         setDomDirty(false);
         cacheSnapshot();
-        const treeAdded = wantsTarget ? null : newTreeLines(`${filter}|${action.viewport === true}`, treeFormat, treeOutput, (format) => buildA11yTree(document.body, 0, maxDepth, filter, includeStyle, format === "compact" ? "compact" : "verbose", { viewport: action.viewport === true }));
+        const treeAdded = wantsTarget ? null : newTreeLines(`${filter}|${action.viewport === true}`, treeFormat, remembered, draw);
         return { success: true, data: truncated, ...treeAdded ? { treeAdded } : {} };
       }
       case "diff": {

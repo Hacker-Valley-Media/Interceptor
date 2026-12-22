@@ -3,7 +3,7 @@
  */
 
 import { existsSync, readFileSync, unlinkSync } from "node:fs"
-import { dirname, join, resolve } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 import { IS_WIN, SOCKET_PATH, PID_PATH, LOCK_PATH, LOG_PATH, WS_PORT } from "../shared/platform"
 import { decideDaemonRecovery, pidOwnership, probeDaemonHealth } from "../shared/daemon-health"
 import { readLockFile } from "../daemon/lifecycle"
@@ -40,8 +40,12 @@ export function daemonBinaryCandidates(options: DaemonBinaryCandidateOptions = {
   candidates.push(join(exeDir, "..", "daemon", binary))
   candidates.push(join(exeDir, binary))
   candidates.push(join(exeDir, "daemon", binary))
-  candidates.push(resolveFrom(cwd, "daemon/" + binary))
-  candidates.push(resolveFrom(cwd, "daemon/interceptor-daemon"))
+  // Only for a CLI run from source with Bun, which is started in its repository. A built CLI knows where it is, and must
+  // never run a program because of the folder it was started in.
+  if (/^bun(-[a-z]+)?(\.exe)?$/i.test(basename(exePath))) {
+    candidates.push(resolveFrom(cwd, "daemon/" + binary))
+    candidates.push(resolveFrom(cwd, "daemon/interceptor-daemon"))
+  }
   if (platform === "darwin") {
     candidates.push(MACOS_PKG_DAEMON_PATH)
   }

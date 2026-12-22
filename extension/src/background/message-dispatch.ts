@@ -4,6 +4,7 @@ import {
   GROUP_LABEL_RE, ensureNamedGroup, isTabInNamedGroup, isTabInAnyManagedGroup, anyManagedGroupKnown, transferringTabOwner
 } from "./tab-group"
 import { routeAction } from "./router"
+import { holdsDialogAction } from "./dialog-policy"
 import { needsTab } from "./no-tab-actions"
 import { isReadAction, TAB_FREE_ACTIONS } from "./read-actions"
 import { resolveWorkingTabId } from "./resolve-tab"
@@ -353,7 +354,11 @@ export async function handleDaemonMessage(msg: {
       // showing before Interceptor's own switch. The user's tab is never
       // persisted as an auto-target below.
       switchBack = action.type === "tab_switch" && await consumeSwitchBack(tabId, groupLabel)
-      if (!switchBack) {
+      // A dialog action passed this gate when it was armed, and its id shows it is that one. Its answers are
+      // handed back even when the page has closed its tab since. That tab is nobody's next target.
+      const ownDialogs = action.type === "dialog_collect" && holdsDialogAction(tabId, action.id)
+      if (ownDialogs) action.keepTarget = true
+      if (!switchBack && !ownDialogs) {
         fail(softFallbackRefusal ?? membershipError)
         return
       }

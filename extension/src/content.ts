@@ -155,7 +155,8 @@ async function executeAction(action: Action): Promise<ActionResult> {
       case "table_data":          return handleTableData(action)
       case "page_info":           return handlePageInfo(action)
       case "get_a11y_tree": {
-        const maxDepth = (action.depth as number) || 15
+        const FULL_DEPTH = 15 // what act, open and read ask for
+        const maxDepth = (action.depth as number) || FULL_DEPTH
         const filter = (action.filter as string) || "interactive"
         const maxChars = (action.maxChars as number) || 50000
         const includeStyle = action.includeStyle === true
@@ -170,14 +171,21 @@ async function executeAction(action: Action): Promise<ActionResult> {
         const truncated = treeOutput.length > maxChars
           ? treeOutput.slice(0, maxChars) + `\n... (tree truncated at ${maxChars} chars: pass --viewport for what is on screen, scope with 'read e<ref>', or raise INTERCEPTOR_TREE_MAX_CHARS)`
           : treeOutput
-        // A tree read is a state read: refs are fresh again.
+        // What the next `act` compares with: the page as `act` reads it, at full
+        // depth and without styles, whatever this read printed. So a control
+        // that a shallow read left out is not new later, one revealed below its
+        // depth is, and one that only changed color is not.
+        const draw = (format: string) =>
+          buildA11yTree(document.body, 0, FULL_DEPTH, filter, false, format === "compact" ? "compact" : "verbose", { viewport: action.viewport === true })
+        const remembered = wantsTarget || (maxDepth === FULL_DEPTH && !includeStyle) ? treeOutput : draw(treeFormat)
+        // A tree read is a state read: refs are fresh again. After the draw
+        // above, which hands out refs that the snapshot must know.
         setDomDirty(false)
         cacheSnapshot()
-        // Ref lines new since the previous whole-page read with the same
-        // settings, so `act` can report a revealed control without printing
-        // the whole tree. Null when there is no comparable read.
-        const treeAdded = wantsTarget ? null : newTreeLines(`${filter}|${action.viewport === true}`, treeFormat, treeOutput,
-          (format) => buildA11yTree(document.body, 0, maxDepth, filter, includeStyle, format === "compact" ? "compact" : "verbose", { viewport: action.viewport === true }))
+        // Ref lines new since the previous whole-page read of the same scope,
+        // so `act` can report a revealed control without printing the whole
+        // tree. Null when there is no comparable read.
+        const treeAdded = wantsTarget ? null : newTreeLines(`${filter}|${action.viewport === true}`, treeFormat, remembered, draw)
         return { success: true, data: truncated, ...(treeAdded ? { treeAdded } : {}) }
       }
       case "diff": {

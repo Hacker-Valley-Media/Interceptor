@@ -185,9 +185,18 @@ export function canvasSlideCurrent(profileOverride?: string): SceneEngineResult<
   return wrap(p, () => p.slideCurrent!())
 }
 
-export function canvasSlideGoto(index: number, profileOverride?: string): SceneEngineResult<{ index: number }> {
+/** The open slide's index, only when the page says which one it is: slideCurrent() answers slide 0 when it cannot tell. */
+function openSlide(p: SceneProfile): number | undefined {
+  const s = p.slideCurrent?.()
+  return s?.current === true ? s.index : undefined
+}
+
+export function canvasSlideGoto(target: number, profileOverride?: string, relative?: string): SceneEngineResult<{ index: number }> {
   const p = detectProfile(profileOverride)
   if (!p.slideGoto) return { success: false, error: `profile '${p.name}' does not support slideGoto()`, profile: p.name }
+  const open = relative ? openSlide(p) : undefined
+  if (relative && open === undefined) return { success: false, error: "cannot tell which slide is open, so nothing was moved; run 'interceptor scene slide goto <n>'", profile: p.name }
+  const index = open === undefined ? target : open + (relative === "prev" ? -1 : 1)
   const r = p.slideGoto(index)
   if (!r.success) return { success: false, error: r.error || "slideGoto failed", profile: p.name }
   return { success: true, data: { index }, profile: p.name }
@@ -196,6 +205,11 @@ export function canvasSlideGoto(index: number, profileOverride?: string): SceneE
 export function canvasNotes(slideIndex?: number, profileOverride?: string): SceneEngineResult<string> {
   const p = detectProfile(profileOverride)
   if (!p.notes) return { success: false, error: `profile '${p.name}' does not support notes()`, profile: p.name }
+  // The page holds the notes of the open slide only.
+  const open = slideIndex === undefined ? undefined : openSlide(p)
+  if (slideIndex !== undefined && open !== slideIndex) {
+    return { success: false, error: `${open === undefined ? "cannot tell which slide is open" : `slide ${open} is open, not slide ${slideIndex}`}, and only the open slide's notes can be read; run 'interceptor scene slide goto ${slideIndex}' first`, profile: p.name }
+  }
   return wrap(p, () => p.notes!(slideIndex))
 }
 
@@ -308,7 +322,7 @@ export async function handleCanvasAction(action: Action): Promise<ContentResult>
       case "scene_slide_current":
         return canvasSlideCurrent(profileOverride) as ContentResult
       case "scene_slide_goto":
-        return canvasSlideGoto(action.index as number, profileOverride) as ContentResult
+        return canvasSlideGoto(action.index as number, profileOverride, action.relative as string | undefined) as ContentResult
       case "scene_notes":
         return canvasNotes(action.slideIndex as number | undefined, profileOverride) as ContentResult
       case "scene_render": {

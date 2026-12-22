@@ -15,7 +15,7 @@ enum Runner { static func err(_ msg: String) -> String { msg } }
 class Helper {
     let socket = URLSessionWebSocketTask()
     func clock_gettime_nsec_np(_ clock: clockid_t) -> UInt64 { 100_000_000 }
-    func receive(registeredAt: UInt64) { print("receive") }
+    func receive() { print("receive") }
     func quit(id: String?) { print("quit") }
     func send(_ obj: [String: Any], on target: URLSessionWebSocketTask) {
         precondition(target === socket && obj["id"] as? String == "r1")
@@ -38,6 +38,50 @@ helper.frame([:])
   expect(r.exitCode, r.stderr.toString()).toBe(0)
   expect(r.stdout.toString()).toBe("expired before it ran; nothing was done\nreceive\n".repeat(2) + "quit\nquit\n")
 }, 35000)
+
+// The helper's own connection code against a Mac whose handshake takes 4 s. XCTest is a stand-in.
+test.skipIf(process.platform !== "darwin")("a slow dial does not shorten later ops", async () => {
+  const src = await Bun.file("ios/InterceptorRunner/Sources/InterceptorRunnerUITests.swift").text()
+  const agent = src.slice(src.indexOf("struct RunnerConnection {"), src.indexOf("// MARK: - Verb dispatch"))
+  const script = `
+import Foundation
+import CryptoKit
+final class XCUIDevice { static let shared = XCUIDevice(); enum B { case home }; func press(_ b: B) {} }
+final class FrameStreamer { static let shared = FrameStreamer(); var sender: ((Data, @escaping (Error?) -> Void) -> Void)? }
+enum Runner {
+    static func err(_ m: String) -> [String: Any] { ["success": false, "error": m] }
+    static func run(op: String, args: [String: Any]) -> [String: Any] { ["success": true, "data": op] }
+}
+${agent}
+let agent = WSAgent(connection: RunnerConnection.resolve()!)
+agent.start()
+while !agent.finished { RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.1)) }
+`
+  const dialMs = 4000, budgetMs = 3000
+  let registered!: (channel: RunnerChannel) => void
+  const connected = new Promise<RunnerChannel>((resolve) => { registered = resolve })
+  let channel: RunnerChannel
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(req, s) { await Bun.sleep(dialMs); s.upgrade(req); return undefined },
+    websocket: { message(ws, raw) {
+      const m = JSON.parse(String(raw))
+      if (m.type === "ios") { channel = new RunnerChannel(ws); ws.send(JSON.stringify({ type: "ios", ok: true })); registered(channel) }
+      else channel.handleResponse(m.id, m.result)
+    } },
+  })
+  const helper = Bun.spawn(["xcrun", "swift", "-"], { stdin: Buffer.from(script), stdout: "ignore", stderr: "inherit", env: { ...process.env,
+    INTERCEPTOR_WS_URL: `ws://127.0.0.1:${server.port}/`, INTERCEPTOR_WS_TOKEN: "token", INTERCEPTOR_UDID: "U1", INTERCEPTOR_CONTEXT_ID: "ios:u1" } })
+  try {
+    const ch = await connected
+    for (let i = 0; i < 2; i++) expect(await withIosCaller(Date.now() + budgetMs, undefined, () => ch.rawOp("tap"))).toBe("tap")
+    // An op that really is out of time is still refused, which is also how the Mac recognizes this helper.
+    expect(await ch.checksTargets()).toBe(true)
+  } finally {
+    helper.kill("SIGKILL")
+    server.stop(true)
+  }
+}, 60_000)
 
 // Locks the InterceptorRunner WS protocol: the manager sends
 // { id, op, ...args } and resolves on the runner's { id, result } reply. A fake
@@ -111,6 +155,37 @@ describe("RunnerChannel WS protocol", () => {
         expect(callerExpired()).toBe(true)
       })
     } finally { Date.now = original; performance.now = monotonic }
+  })
+
+  test("each connection is asked once whether its helper checks targets", async () => {
+    const answers = { old: { success: true, data: { alive: true } }, current: { success: false, error: "expired before it ran; nothing was done" } }
+    for (const [helper, checks] of [["old", false], ["current", true]] as const) {
+      const { sent, ws } = fakeSocket()
+      const ch = new RunnerChannel(ws)
+      const asked = [ch.checksTargets(), ch.checksTargets()]
+      expect(sent).toEqual([expect.objectContaining({ op: "ping", budgetMs: 0 })])
+      ch.handleResponse(sent[0].id, answers[helper])
+      expect(await Promise.all([...asked, ch.checksTargets()])).toEqual([checks, checks, checks])
+      expect(sent).toHaveLength(1)
+      // The phone may have been set up again before it dialed back.
+      const next = fakeSocket()
+      ch.rebind(next.ws)
+      const again = ch.checksTargets()
+      ch.handleResponse(next.sent[0].id, answers.current)
+      expect(await again).toBe(true)
+      expect([sent.length, next.sent.length]).toEqual([1, 1])
+    }
+  })
+
+  test("a check whose answer was lost is asked again, never remembered as an answer", async () => {
+    const { sent, ws } = fakeSocket()
+    const ch = new RunnerChannel(ws)
+    const lost = ch.checksTargets()
+    ch.failInflight()
+    await expect(lost).rejects.toThrow("disconnected")
+    const again = ch.checksTargets()
+    ch.handleResponse(sent[1].id, { success: true, data: { alive: true } })
+    expect(await again).toBe(false)
   })
 
   test("fresh daemon processes cannot reuse the same request id", () => {

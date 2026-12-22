@@ -27,6 +27,52 @@
 </head>
 <body>
 <main>
+  <section data-sparkle-version="2.1.34">
+    <h2>Interceptor 2.1.34</h2>
+    <time datetime="2026-12-22">December 22, 2026</time>
+    <h3>If you use an iPhone</h3>
+    <ul>
+      <li>Run <code>interceptor ios setup</code> once after this update. One of the fixes below, the one for slow connections, lives in the helper on the phone, and <code>interceptor ios type &lt;ref&gt;</code> now refuses a helper that is too old to check which app is in front, instead of typing into the wrong one.</li>
+    </ul>
+    <h3>Interceptor Live</h3>
+    <ul>
+      <li>A first agent that is signed out, or fails to start, no longer closes Live. The pill shows the reason. Pick another agent, or sign in and pick the same one again. (With <code>--no-pill</code> there is nothing to pick from, so Live ends as before.) Pi, and Claude Code with <code>--no-warm</code>, are asked nothing at startup. Ready means their program was started. Your first request is the first check that they can answer. If it fails, the next request tries again.</li>
+      <li>Live opens while the helper app is restarting, which a Full install or update makes it do. A loop that is already running also starts a missing daemon by itself.</li>
+      <li><code>interceptor live start</code> waits about 30 seconds for the agent, and tells you to talk only when it has started. For an agent that starts anew for every request, such as Cursor, that means it is installed. For Pi, and for Claude Code with <code>--no-warm</code>, it means that the program was started. If the agent failed in that time, it prints the reason and exits 1 while Live stays open for another pick. If the agent is still starting, it says so, and <code>interceptor live status</code> has the outcome later.</li>
+      <li><code>interceptor live status --json</code> reports the agent and the voice setting of the session that is running. It reported the saved defaults before. It also says whether the agent is ready, in the same sense.</li>
+      <li><code>interceptor live use &lt;id&gt; --path &lt;file&gt;</code> refuses a folder or a file that cannot be run and keeps your earlier setting. <code>--path ""</code> goes back to the copy on your PATH. A saved path that has gone is named in the error.</li>
+      <li>The installed <code>interceptor</code> no longer starts a program called <code>daemon/interceptor-daemon</code> from the folder you are in when its own daemon is not running. It starts the one it was installed with.</li>
+      <li>If Live was open during this update, close it and open it again. Until then the earlier version keeps running, without these fixes, and <code>live status</code> cannot say whether its agent is ready.</li>
+    </ul>
+    <h3>Mac helper app</h3>
+    <ul>
+      <li>The daemon keeps one connection to the helper. It could open a second one, and closing the first then failed a request the helper was still handling.</li>
+      <li>When that connection closes in the middle of a request, the message says what was seen: no reply arrived, and the action may or may not have run. It no longer says the helper crashed.</li>
+      <li>A Full install or update no longer starts the new helper, stops it at once, and waits five seconds before the next start. In our update tests the helper was back within about a second.</li>
+      <li>If macOS does not answer when an update checks your browsers' folders, the installer now goes on after about 20 seconds. It used to stand still.</li>
+    </ul>
+    <h3>Browser</h3>
+    <ul>
+      <li>One element with a numeric value, such as a numbered list row you can click, no longer costs you the whole element tree in <code>open</code> and <code>read</code>, and no longer makes <code>act</code>, <code>state</code> and <code>find</code> fail for that page.</li>
+      <li>Compact trees show states such as checked, disabled and expanded, after the name and attributes: <code>[e5|button|Save|disabled]</code>. If a script of yours looks for a line that ends right after the name, let it also accept <code>|</code> there.</li>
+      <li><code>open</code> shows where a redirect ended. <code>act</code> names a 404 or 500 that loaded quickly (Safari does not report it). <code>read</code> of a whole page warns when another page replaced it halfway through.</li>
+      <li><code>act --dialog</code> lists the dialogs it answered (the first 20, and how many more) even when the action failed or the page moved on.</li>
+      <li><code>check</code> sets native checkboxes and radio buttons, and says so when the control is a custom switch. It reported success there without changing anything.</li>
+      <li>Trees include a visible control inside a hidden parent, and <code>scroll &lt;ref&gt;</code> no longer reports success for an element with <code>visibility: hidden</code>.</li>
+      <li><code>scene slide next</code> and <code>prev</code> work, and Interceptor finds the slides of decks it did not recognize before (it uses the thumbnails the page has drawn). <code>scene notes --slide</code> refuses a slide that is not open, where it used to return the open slide's notes.</li>
+    </ul>
+    <h3>iPhone</h3>
+    <ul>
+      <li>A slow connection no longer shortens the time every later command gets.</li>
+      <li><code>interceptor ios type &lt;ref&gt; -- &lt;text&gt;</code> and <code>interceptor ios keys -- &lt;text&gt;</code> type text that starts with <code>--</code>. Put flags such as <code>--on</code> before it.</li>
+      <li>Starting an app, ending an app and setting a location are not sent once the command's own time has run out.</li>
+    </ul>
+    <h3>Libraries</h3>
+    <ul>
+      <li>Updated libraries that had published security flaws: Sparkle, Apple's Containerization and the Swift networking packages on the Mac, PDFium, the Brotli decoder and the engine that runs scripts (QuickJS) on Windows and Linux.</li>
+      <li>Mac updates now need a signed update feed, and the signature is checked before a package is opened.</li>
+    </ul>
+  </section>
   <section data-sparkle-version="2.1.33">
     <h2>Interceptor 2.1.33</h2>
     <time datetime="2026-12-21">December 21, 2026</time>

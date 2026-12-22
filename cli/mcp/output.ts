@@ -38,6 +38,8 @@ const SAVED_RE = /saved:\s*(\S+)/i
 // (hiddenThinHint, cli/commands/compound.ts). Matched whole, so no other stderr
 // line leaves the fence by beginning the same way.
 export const HIDDEN_HINT = /^hint: this tab is hidden and (?:returned only \d+ characters of text; if the page renders lazily, run 'interceptor tab keepalive (?:\d+|<id>)' and read again|its page has controls but no text after a \d+\.\d s wait; if more is expected, wait for it \('interceptor wait --text "<text>"' or 'interceptor wait --selector "<css>"'\) or run 'interceptor tab keepalive (?:\d+|<id>)' and read again)$/
+// What `act` prints when its navigation check got no answer (runAct). Matched whole, like the hint above.
+export const NAV_NOTE = /^note: the navigation check got no answer \(.*\); this may still be the page from before the action$/
 const IMG_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|tiff?)$/i
 
 function tryJson(s: string): Record<string, unknown> | undefined {
@@ -93,7 +95,9 @@ export async function toResult(o: ToResultOpts): Promise<McpResult> {
     const msg = [stdout.trim(), stderr.trim()].filter(Boolean).join("\n") || `exit ${code}`
     // Native refusal details can include target-provided names or captured
     // post-action data. Preserve their contract and mark the text as data.
-    const text = o.fenceEnabled && o.surface === "desktop" ? fence(o.verb, msg) : msg
+    // So can a failed browser `act` that lists the dialogs it answered: the page wrote their words.
+    const quotesPage = o.surface === "browser" && o.verb === "act" && /^--- dialogs ---$|^\s*"dialogs": \[/m.test(msg)
+    const text = o.fenceEnabled && (o.surface === "desktop" || quotesPage) ? fence(o.verb, msg) : msg
     return { ...nativeStructured, content: [{ type: "text", text }], isError: true }
   }
 
@@ -103,7 +107,9 @@ export async function toResult(o: ToResultOpts): Promise<McpResult> {
   // blank page with nothing to explain it.
   const hint = o.surface === "browser" && (o.verb === "open" || o.verb === "read")
     ? stderr.split("\n").find(line => HIDDEN_HINT.test(line)) : undefined
-  const warnings = [...stderr.split("\n").filter(line => line.startsWith("warning: ")), ...(hint ? [hint] : [])].join("\n")
+  // And the one note that says `act` may have read the page from before the action.
+  const keep = (line: string) => line.startsWith("warning: ") || (o.surface === "browser" && o.verb === "act" && NAV_NOTE.test(line))
+  const warnings = [...stderr.split("\n").filter(keep), ...(hint ? [hint] : [])].join("\n")
   const warningContent = warnings ? [{ type: "text" as const, text: warnings }] : []
 
   // Image payload — dataUrl in JSON, or a saved image file.

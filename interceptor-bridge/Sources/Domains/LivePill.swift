@@ -295,6 +295,10 @@ final class LivePill: NSObject {
         }
     }
 
+    /// The loop can tell a choice of the agent already shown from a change. One from 2.1.33, which can go on
+    /// through an update, would start its agent anew.
+    var repicks = true
+
     func set(state: String, text: String) {
         let color = LiveTheme.stateColor(state)
         dot.layer?.backgroundColor = color.cgColor
@@ -323,7 +327,8 @@ final class LivePill: NSObject {
             voiceOn.toggle()
             select(selected)
             onVoice(voiceOn)
-        } else if id != selected {
+        } else if id != selected || repicks {
+            // Also the agent already shown: choosing it again is how to retry one that did not start.
             selected = id
             onPick(id)
         }

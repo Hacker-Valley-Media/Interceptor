@@ -279,7 +279,7 @@ Compound (agent-optimized):
   interceptor read --markdown                Render page text as markdown (preserves headings/bold/lists/tables)
   interceptor read --include-style           Inline computed styles per element
   interceptor read --include-frames          Walk all reachable frames (non-top refs are e<frameId>_<n>)
-  interceptor read --tree-format compact     Compact tree (>-depth + [ref|role|name|attr=val]); agent context economy
+  interceptor read --tree-format compact     Compact tree (>-depth + [ref|role|name|attr=val|state], states such as disabled or expanded=false after the attributes)
   interceptor read --tree-format verbose     Indented legacy tree (default; humans prefer this)
   interceptor read --viewport                Only refs on screen now, plus a count of refs above and below (also on open, tree)
   interceptor style inject --css "<rules>"  Inject a stylesheet; returns a handle (all frames by default)
@@ -288,7 +288,7 @@ Compound (agent-optimized):
   interceptor act <ref>                      Click + wait + what changed (text, element states, new refs); same page: no tree, your refs still work
   interceptor act <ref> "value"              Type into field + wait + what changed
   interceptor act <ref> --tree               Also print the whole tree (always printed after a navigation)
-  interceptor act <ref> --tree-format compact   Read and print the tree in the compact form (as open and read take it)
+  interceptor act <ref> --tree --tree-format compact   Also print the whole tree, in the compact form
   interceptor act <ref> --until "<text>"     After the action, wait (default 10 s) for that text to appear
   interceptor act <ref> --dialog accept      Answer the confirm/prompt/alert this action triggers (or: dismiss; --dialog-text "<t>" fills a prompt) and list each one; a background tab otherwise gets Cancel from the browser with no trace
   interceptor act <ref> "value" --submit     Type, then submit the field's form (what Enter would do); 'act <ref> --submit' submits only
@@ -318,7 +318,7 @@ State:
   interceptor tree --filter all              Include landmarks + headings
   interceptor tree --depth N --max-chars N   Limit depth and output size
   interceptor tree --viewport                Only refs on screen now, plus a count of refs above and below
-  interceptor tree --tree-format compact     The compact form ([e5|button|Save]), as open and read take it
+  interceptor tree --tree-format compact     The compact form ([e5|button|Save], or [e5|button|Save|disabled]), as open and read take it
   interceptor diff                           Changes since last state/tree read
   interceptor find "query"                   Find current-page text + accessible elements
   interceptor find "query" --text-only       Return bounded rendered-text snippets only
@@ -352,7 +352,7 @@ Page meta and data (one call each):
   interceptor regions                        Landmark regions (header, nav, main, aside, footer) with refs
   interceptor frames                         List frames in the active tab (ids for --frame <id>)
   interceptor what-at <x,y>                  Element under viewport coordinates (ref, role, name, rect)
-  interceptor check <ref|role:name> [true|false]  Check a box or switch (false unchecks); "checkbox:Remember me" targets by role and name
+  interceptor check <ref|role:name> [true|false]  Set a native checkbox or radio button (false unchecks); "checkbox:Remember me" targets by role and name; a custom switch or box is refused, so click it with act
   interceptor blur                           Remove focus from the active element
   interceptor wait_for <css> [timeout-ms]    Wait until a selector matches (default 10000 ms)
   interceptor reload                         Reload the extension (an unpacked copy picks up installed files; a store copy asks the store for an update)
@@ -582,7 +582,8 @@ Scene Graph (Rich Editors):
   interceptor scene slide list                 List all slides in a Google Slides deck
   interceptor scene slide current              Show the currently-displayed slide
   interceptor scene slide goto <index>         Navigate to slide N (0-indexed)
-  interceptor scene notes [--slide N]          Read speaker notes for a slide
+  interceptor scene slide next|prev            Move one slide from the open one; refused when the page does not say which slide is open
+  interceptor scene notes [--slide N]          Read the open slide's speaker notes; --slide N is refused unless slide N is open ('scene slide goto N' first)
   interceptor scene render <id> [--save]       Render a scene object as PNG
   interceptor scene zoom                       Read current editor zoom factor
   interceptor scene ... --profile <name>       Force a profile (bypasses detection)
@@ -807,9 +808,9 @@ macOS Bridge (full install only):
 
   Talk to your own agent (voice):
   interceptor live                           Hold Control+Option+Space and speak, or press it twice to talk hands-free: your agent does it through Interceptor and answers aloud
-  interceptor live start|stop|toggle|status  Run the loop in the background, stop it, flip it, or see whether it is on
-  interceptor live harnesses                 Agents found on this Mac, how each connects, its model and what it may run
-  interceptor live use <id> [--model <m>] [--args "<flags>"] [--path <binary>]   Choose the agent; save its model and extra flags
+  interceptor live start|stop|toggle|status  Run the loop in the background, stop it, flip it, or see whether it is starting, on, or open with no agent running. start waits about 30 s: exit 0 when the agent is ready or still starting, exit 1 with the reason when it did not start (Live stays open for another pick). With --no-pill Live ends then. For an agent that gets a new process per request (live harnesses says which), ready means only that it is installed; for Pi, and for Claude Code with --no-warm, that its program was started
+  interceptor live harnesses                 Agents installed on this Mac, how each connects, its model and what it may run. Installed does not mean signed in: sign in with the agent's own command, then pick it again in the pill's dropdown, or pick another there. From a terminal: live stop, then live --harness <id> for one run, or live use <id> to keep it
+  interceptor live use <id> [--model <m>] [--args "<flags>"] [--path <binary>]   Choose the agent; save its model, extra flags and program. An empty value clears one: --path "" goes back to the agent on PATH
   interceptor live use [--key <combo>] [--voice <name>] [--vocab <a,b,c>]     Save the key, the voice, and names to listen for
   interceptor live use --no-open-key | --open-key   Stop or resume the key opening Interceptor Live while it is off (it opens it by default)
   interceptor live use --no-speak | --speak  Stop or resume speaking replies; "Respond With Voice" on the pill does the same
@@ -944,6 +945,7 @@ const HELP_IOS = `  iOS — automate your iPhone (Xcode-signed device runner):
   interceptor ios tree|find|inspect|read [--on <name>]              read shows on-screen text, tree returns JSON (auto-connects)
   interceptor ios scroll [up|down|left|right] [--x N --y N] | ios scroll [<ref>] [--dir up|down|left|right]
   interceptor ios click|type|keys|drag|press [--on <name>]   Trusted XCUITest input
+  interceptor ios type <ref> -- <text> | keys -- <text>       Type text that starts with --; flags such as --on go before the --
   interceptor ios gesture <finger> [<finger>...] [--hold ms]        Multi-touch: x,y[@ms][>x,y@ms...] per finger
   interceptor ios stream start|stop|status [--fps N] [--out <path>] Continuous JPEG frames from the phone
   interceptor ios frame [--out <path>]                              Save the newest streamed frame

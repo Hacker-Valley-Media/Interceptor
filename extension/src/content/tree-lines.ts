@@ -1,5 +1,6 @@
 // The last whole-page tree per read scope (filter and viewport), as trimmed
-// ref lines in the format that read used.
+// ref lines in the format that read used. content.ts always passes the page at
+// full depth and without styles, whatever the read itself printed.
 // Its own module: content.ts is a classic content script and must export nothing.
 type TreeRead = { format: string; lines: Set<string> }
 const lastTreeRead = new Map<string, TreeRead>()

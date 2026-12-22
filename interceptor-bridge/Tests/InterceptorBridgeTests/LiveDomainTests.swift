@@ -213,6 +213,17 @@ final class LiveDomainTests: XCTestCase {
         XCTAssertEqual(queue.events.map { $0["event"] as? String }, ["voice", "harness", "utterance"])
     }
 
+    func testTheSameAgentChosenAgainTakesNothingBack() {
+        var queue = LiveEventQueue()
+        queue.push(["event": "utterance", "text": "said while it was starting", "agent": "claude"])
+        queue.push(["event": "harness", "id": "claude"])
+        XCTAssertEqual(queue.events.map { $0["event"] as? String }, ["utterance", "harness"])
+        // Away and back: what was said before the first change is still taken back.
+        queue.push(["event": "harness", "id": "codex"])
+        queue.push(["event": "harness", "id": "claude"])
+        XCTAssertEqual(queue.events.map { $0["event"] as? String }, ["harness", "harness", "harness"])
+    }
+
     func testAChoiceThePersonMadeIsNeverTheEventDropped() {
         var queue = LiveEventQueue()
         queue.push(["event": "harness", "id": "codex"])
@@ -253,6 +264,152 @@ final class LiveDomainTests: XCTestCase {
     func testStatusBeforeStartIsInactive() {
         let reply = call(LiveDomain(speak: SpeakDomain()), "live", [:])
         XCTAssertEqual((reply["data"] as? [String: Any])?["active"] as? Bool, false)
+    }
+
+    func testStatusSaysWhetherRepliesAreSpokenAndFollowsThePillsSwitch() {
+        let live = LiveDomain(speak: SpeakDomain())
+        let speaks = { (self.call(live, "live", [:])["data"] as? [String: Any])?["speak"] as? Bool }
+        XCTAssertEqual(speaks(), true)
+        live.voiceSwitched(false)
+        XCTAssertEqual(speaks(), false)
+        live.voiceSwitched(true)
+        XCTAssertEqual(speaks(), true)
+    }
+
+    func testChoosingTheSameAgentAgainStopsNothing() {
+        let live = LiveDomain(speak: SpeakDomain())
+        let stops = { Mirror(reflecting: live).children.first { $0.label == "stopCount" }?.value as? Int ?? -1 }
+        live.picked("claude")
+        let before = stops()
+        live.picked("claude")
+        XCTAssertEqual(stops(), before)
+        XCTAssertEqual((call(live, "live", [:])["data"] as? [String: Any])?["selected"] as? String, "claude")
+        live.picked("codex")
+        XCTAssertEqual(stops(), before + 1)
+        live.picked("claude")
+        XCTAssertEqual(stops(), before + 2)
+    }
+
+    func testStatusSaysWhenThePersonLastStoppedSomething() {
+        let live = LiveDomain(speak: SpeakDomain())
+        let stoppedAt = { (self.call(live, "live", [:])["data"] as? [String: Any])?["stoppedAt"] as? UInt64 ?? .max }
+        XCTAssertEqual(stoppedAt(), 0)
+        _ = live.register(loop: getpid(), selected: "claude", speak: true)
+        live.picked("claude")
+        XCTAssertEqual(stoppedAt(), 0, "a new loop and the same agent chosen again stop nothing")
+        let asked = LiveDomain.clock()
+        live.tapped()
+        let tapped = stoppedAt()
+        XCTAssertGreaterThanOrEqual(tapped, asked)
+        live.picked("codex")
+        XCTAssertGreaterThanOrEqual(stoppedAt(), tapped)
+    }
+
+    func testWordsBelongToTheAgentTheMicrophoneOpenedFor() {
+        let live = LiveDomain(speak: SpeakDomain())
+        live.picked("claude")
+        live.captureBegan()
+        XCTAssertEqual(live.captureEnded()?.agent, "claude")
+
+        // Changed while it was being said: nobody gets it, also not after coming back.
+        live.captureBegan()
+        live.picked("codex")
+        XCTAssertNil(live.captureEnded())
+        live.captureBegan()
+        live.picked("claude")
+        live.picked("codex")
+        XCTAssertNil(live.captureEnded())
+
+        // Pressing twice is a tap and then hands-free listening in the same capture: it is sent.
+        live.captureBegan()
+        live.tapped()
+        XCTAssertEqual(live.captureEnded()?.agent, "codex")
+        // But not when the agent was changed during it, before the tap or after.
+        live.captureBegan()
+        live.tapped()
+        live.picked("claude")
+        XCTAssertNil(live.captureEnded())
+        live.captureBegan()
+        live.picked("codex")
+        live.tapped()
+        XCTAssertNil(live.captureEnded())
+        // The same agent chosen again changes nothing.
+        live.captureBegan()
+        live.picked("codex")
+        XCTAssertEqual(live.captureEnded()?.agent, "codex")
+    }
+
+    func testALoopThatRegistersAgainKeepsWhatThePersonChoseMeanwhile() {
+        let live = LiveDomain(speak: SpeakDomain())
+        let first = live.register(loop: getpid(), selected: "codex", speak: true)
+        XCTAssertEqual(first.selected, "codex")
+        XCTAssertTrue(first.speak)
+        live.picked("gemini")
+        live.voiceSwitched(false)
+        // The answer was lost, so the loop asks again with what it knew.
+        let again = live.register(loop: getpid(), selected: "codex", speak: true)
+        XCTAssertEqual(again.selected, "gemini")
+        XCTAssertFalse(again.speak)
+        let status = call(live, "live", [:])["data"] as? [String: Any]
+        XCTAssertEqual(status?["selected"] as? String, "gemini")
+        XCTAssertEqual(status?["speak"] as? Bool, false)
+        // A loop from 2.1.33 does not read the answer, so the pill shows what that loop does.
+        let older = live.register(loop: getpid(), selected: "codex", speak: true, readsAnswer: false)
+        XCTAssertEqual(older.selected, "codex")
+        XCTAssertTrue(older.speak)
+        // Another loop brings its own, and gets nothing that was said to this one.
+        live.push(["event": "utterance", "text": "hello", "agent": "codex"])
+        let stops = { Mirror(reflecting: live).children.first { $0.label == "stopCount" }?.value as? Int ?? -1 }
+        let before = stops()
+        let other = live.register(loop: getppid(), selected: "claude", speak: true)
+        // Words the microphone heard before that, recognized only now, are not for the new loop either.
+        XCTAssertGreaterThan(stops(), before)
+        XCTAssertFalse(live.push(["event": "utterance", "text": "late", "agent": "claude"], unlessStoppedSince: before))
+        XCTAssertEqual(other.selected, "claude")
+        XCTAssertTrue(other.speak)
+        XCTAssertEqual((call(live, "live", [:])["data"] as? [String: Any])?["queued"] as? Int, 0)
+    }
+
+    func testRegisteringAgainDropsNothingAndSaysWhichChoicesStillWait() {
+        let live = LiveDomain(speak: SpeakDomain())
+        /// Everything the loop would read next.
+        let waiting = { () -> [String] in
+            var kinds: [String] = []
+            while let kind = (self.call(live, "live", ["sub": "next", "timeoutMs": 100])["data"] as? [String: Any])?["event"] as? String, kind != "timeout" { kinds.append(kind) }
+            return kinds
+        }
+        XCTAssertEqual(live.register(loop: getpid(), selected: "codex", speak: true).waiting, [])
+        live.picked("gemini")
+        live.voiceSwitched(false)
+        live.push(["event": "tap"])
+        live.push(["event": "utterance", "text": "hello", "agent": "gemini"])
+        live.push(["event": "quit"])
+        // The first of these answers can be lost too: the second says the same.
+        for _ in 1...2 { XCTAssertEqual(live.register(loop: getpid(), selected: "codex", speak: true).waiting, ["harness", "voice"]) }
+        XCTAssertEqual(waiting(), ["harness", "voice", "tap", "utterance", "quit"])
+
+        // Read, or gone with a poll nobody was waiting for any more: the answer is all there is.
+        let after = live.register(loop: getpid(), selected: "codex", speak: true)
+        XCTAssertEqual(after.waiting, [])
+        XCTAssertEqual(after.selected, "gemini")
+        XCTAssertFalse(after.speak)
+    }
+
+    /// Never shown. The row is chosen the way AppKit does it, through the menu item's action.
+    func testThePillPassesOnEveryAgentPickAlsoTheOneItShows() async {
+        await MainActor.run {
+            final class Heard: @unchecked Sendable { var picks: [String] = []; var voice: [Bool] = [] }
+            let heard = Heard()
+            let pill = LivePill(onPick: { heard.picks.append($0) }, onClose: {}, onVoice: { heard.voice.append($0) })
+            pill.set(harnesses: [("claude", "Claude Code"), ("codex", "Codex")], selected: "claude")
+            guard let popup = Mirror(reflecting: pill).children.first(where: { $0.label == "popup" })?.value as? NSPopUpButton else { return XCTFail("the pill has no dropdown") }
+            for id in ["claude", "codex", "codex", LivePill.voiceID, "claude"] {
+                guard let row = popup.itemArray.firstIndex(where: { $0.representedObject as? String == id }) else { return XCTFail("no row for (id)") }
+                popup.menu?.performActionForItem(at: row)
+            }
+            XCTAssertEqual(heard.picks, ["claude", "codex", "codex", "claude"])
+            XCTAssertEqual(heard.voice, [false])
+        }
     }
 
     func testBadKeyStateAndFeedAreRefusedWithTheFix() {
