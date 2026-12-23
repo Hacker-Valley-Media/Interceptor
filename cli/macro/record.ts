@@ -76,6 +76,8 @@ class Recording {
   private textBefore = ""
   private lastAnswer = Date.now()
   private withHelper = false
+  /** A picture or a text that was asked for before one of these and came after it is not kept. */
+  private pauses = 0
   private video?: Film
   /** The video, once it has ended. */
   private filmed?: Promise<{ path: string; seconds: number } | undefined>
@@ -146,6 +148,7 @@ class Recording {
     else if (order === "pause" && s.phase === "recording") {
       // Nothing at all from here on: no picture that was due, and no video. A film cannot leave a part out, so it ends.
       this.due.clear()
+      this.pauses++
       const filming = !!this.video
       if (filming) this.endVideo("The video ends where the recording was paused.")
       this.activity.set({ phase: "paused", pausedAt: Date.now(), warning: undefined, line: `Paused. Nothing is being recorded.${filming ? " The video ends here." : ""}` })
@@ -222,8 +225,6 @@ class Recording {
     await this.shoot(now)
   }
 
-  private get paused(): boolean { return this.activity.state.phase === "paused" }
-
   private async watchVideo(now: number): Promise<void> {
     this.watching = true
     try {
@@ -243,10 +244,11 @@ class Recording {
     if (!this.steps.some(s => (this.due.get(s.key) ?? Infinity) <= now)) return
     this.due.clear()
     this.shooting = true
+    const pauses = this.pauses
     try {
       await this.takePicture()
-      const text = this.paused ? "" : await this.pageText()
-      if (text && !this.paused && text !== this.text) { this.textBefore = this.text; this.text = text }
+      const text = this.pauses === pauses ? await this.pageText() : ""
+      if (text && this.pauses === pauses && text !== this.text) { this.textBefore = this.text; this.text = text }
     } finally { this.shooting = false }
   }
 
@@ -256,10 +258,10 @@ class Recording {
    */
   private async takePicture(): Promise<void> {
     const from = Date.now(), last = this.steps.at(-1)
-    const path = join(this.dir, `${from}.jpg`)
+    const path = join(this.dir, `${from}.jpg`), pauses = this.pauses
     const shot = await this.picture(path, !!last && from - last.until < JUST_USED_MS)
     // Paused while it was being taken: it may show what the person did not want kept.
-    if (this.paused) { rmSync(path, { force: true }); return }
+    if (this.pauses !== pauses) { rmSync(path, { force: true }); return }
     const to = Date.now()
     const steps = this.build()
     const step = steps.findLast(s => s.t <= from)

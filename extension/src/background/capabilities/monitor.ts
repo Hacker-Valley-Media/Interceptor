@@ -541,8 +541,6 @@ async function handleFocusActivated(tabId: number): Promise<void> {
   // Recheck — async gap above could have racing onCreated handoff
   if (pendingChildTabs.has(tabId)) return
   if (current && current.tabId === tabId) return
-  // A tab a macro is recorded in stays with that recording.
-  if (getActiveSessionForTab(tabId)?.macro) return
 
   // Avoid a thrash if a focus_switch on this same tab just happened
   if (current && current.attachedAt && current.tabId === tabId &&
@@ -555,6 +553,9 @@ async function handleFocusActivated(tabId: number): Promise<void> {
   if (!tabUrl) {
     try { const tab = await chrome.tabs.get(tabId); tabUrl = tab.url } catch {}
   }
+
+  // A tab a macro is recorded in stays with that recording.
+  if (getActiveSessionForTab(tabId)?.macro) return
 
   const next = createAttachment(
     tabId,

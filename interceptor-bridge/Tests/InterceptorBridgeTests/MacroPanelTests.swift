@@ -475,8 +475,14 @@ final class MacroPanelTests: XCTestCase {
         XCTAssertEqual(panel.model.problem, "Your choices could not be saved, so nothing was recorded: the disk is full")
         commands.answers["macro use"] = "{}"
         panel.act(.record)
+        XCTAssertEqual(panel.face, .starting)
+        panel.close()
         settle()
-        XCTAssertEqual(commands.count("macro use"), 2, "tried again")
+        XCTAssertEqual(commands.count("macro record start"), 0, "closed before it began")
+        _ = panel.open("record", record: nil)
+        panel.model.setup.describe.toggle()
+        panel.act(.record)
+        settle()
         XCTAssertEqual(commands.count("macro record start"), 1)
     }
 

@@ -11,7 +11,7 @@ var __esm = (fn, res, err) => () => {
 };
 
 // extension/src/page-channel.ts
-var prefix = "wmlkqlulyy", CH;
+var prefix = "raxbujahhe", CH;
 var init_page_channel = __esm(() => {
   CH = {
     net: `${prefix}.n`,

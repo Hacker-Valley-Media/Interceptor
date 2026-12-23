@@ -53,7 +53,7 @@ test("a film on another disk is copied and the first one goes; any other failure
 
 test("only a command that acts on one control is taken for not done by what it says", () => {
   const said = 'Error: no element matching button:Next'
-  expect([["click", "button:Next"], ["--json", "select", "combobox:Meal", "ml"], ["macos", "click", "AXButton:Next"]].map(a => targetGone(a, said))).toEqual([true, true, true])
+  expect([["click", "button:Next"], ["--json", "select", "combobox:Meal", "ml"], ["macos", "click", "AXButton:Next"], ["macos", "--json", "click", "AXButton:Next"]].map(a => targetGone(a, said))).toEqual([true, true, true, true])
   expect([["eval", "--main", "send()"], ["macos", "script", "x"], ["wait", "--text", "a"]].map(a => targetGone(a, said))).toEqual([false, false, false])
 })
 
@@ -101,13 +101,14 @@ describe.skipIf(process.platform !== "darwin")("recording the tab in front", () 
     expect(Object.keys(JSON.parse(bed.read("again.json"))).filter(k => k.startsWith("last"))).toEqual([])
   }, 40_000)
 
-  test("a pause while a picture is being taken keeps neither the picture nor the page's text", async () => {
+  test.each(["pause", "pause and resume"])("a %s while a picture is being taken keeps neither the picture nor the page's text", async how => {
     const base = bed.page.also!
     let paused = 0
     bed.page.also = a => {
       if (a.type === "screenshot" && !paused) {
         paused = Date.now()
         bed.order({ control: join(bed.DATA, "active", bed.active().find(f => f.endsWith(".control"))!) }, { do: "pause" })
+        if (how !== "pause") setTimeout(() => bed.order({ control: join(bed.DATA, "active", bed.active().find(f => f.endsWith(".control"))!) }, { do: "resume" }), 300)
         return Bun.sleep(700).then(() => { bed.page.seen.length = 0; return { success: true, data: { dataUrl: `data:image/jpeg;base64,${Buffer.from("x").toString("base64")}`, width: 1, height: 1 } } })
       }
       return base(a)

@@ -2352,7 +2352,7 @@ async function handleCaptureStreamActions(action, tabId) {
 }
 
 // extension/src/page-channel.ts
-var prefix = "wmlkqlulyy";
+var prefix = "raxbujahhe";
 var CH = {
   net: `${prefix}.n`,
   captureRequest: `${prefix}.br`,
@@ -5722,8 +5722,6 @@ async function handleFocusActivated(tabId) {
     return;
   if (current && current.tabId === tabId)
     return;
-  if (getActiveSessionForTab(tabId)?.macro)
-    return;
   if (current && current.attachedAt && current.tabId === tabId && Date.now() - current.attachedAt < FOCUS_SWITCH_GUARD_MS)
     return;
   let ctx = {};
@@ -5737,6 +5735,8 @@ async function handleFocusActivated(tabId) {
       tabUrl = tab.url;
     } catch {}
   }
+  if (getActiveSessionForTab(tabId)?.macro)
+    return;
   const next = createAttachment(tabId, ctx.documentId, 0, tabUrl, ctx.lifecycle, "focus_switch");
   switchToAttachment(session, next, "focus_switch");
   const armRes = await rearmTabForSession(tabId, session, ctx.documentId);

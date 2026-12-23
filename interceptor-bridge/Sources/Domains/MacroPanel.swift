@@ -664,12 +664,16 @@ final class MacroPanel {
         struct Started: Decodable, Sendable { var id: String }
         let head = MacroHeads.waiting("Starting", "Getting ready to record"), arguments = model.setup.recordArguments(window: model.window)
         waiting = head
+        refresh()
         remember(failed: { [weak self] in
+            guard self?.waiting == head else { return }
             self?.waiting = nil
             self?.opened = .setup
             self?.model.problem = "Your choices could not be saved, so nothing was recorded: \($0)"
             self?.refresh()
         }) { [weak self] in
+            // Closed meanwhile, or something else was started: then this is not wanted any more.
+            guard self?.waiting == head else { return }
             self?.start(arguments, head, back: .setup, as: Started.self) { [weak self] in self?.expected.insert($0.id) }
         }
     }

@@ -95,7 +95,7 @@ remove_user_folder() {
   if [[ ${#kept[@]} -eq 0 ]]; then rm -rf "$dir"; return 0; fi
   for name in "$dir"/* "$dir"/.[!.]*; do
     [[ -e "$name" || -L "$name" ]] || continue
-    case " ${kept[*]} " in *" $(basename "$name") "*) ;; *) rm -rf "$name" ;; esac
+    case " ${kept[*]} " in *" $(basename "$name") "*) ;; *) rm -rf "$name" || echo "    could not remove $name" ;; esac
   done
   echo "    kept what you made: ${kept[*]} in $dir"
   echo "    delete that folder yourself if you no longer want it"
@@ -223,7 +223,7 @@ echo "==> Removing Interceptor's own files in $USER_HOME/.interceptor..."
 # As the person, not as root: the folder is theirs, and what stands at that path can change while this runs.
 if [[ "$(id -u)" == "0" && -n "${SUDO_USER:-}" ]]; then
   sudo -u "$SUDO_USER" /bin/bash -euo pipefail -c "$(declare -f remove_user_folder); remove_user_folder \"\$1\"" _ "$USER_HOME/.interceptor" \
-    || echo "    some files in $USER_HOME/.interceptor belong to root and are still there"
+    || echo "    some files in $USER_HOME/.interceptor could not be removed"
 else
   remove_user_folder "$USER_HOME/.interceptor"
 fi

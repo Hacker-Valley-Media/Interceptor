@@ -409,7 +409,7 @@ export function editMacro(text: string, e: MacroEdits): string {
 }
 
 /** What a command does: `click`, also of `macos click` and behind global flags. */
-export const verbOf = (argv: string[]): string => { const command = commandWord(argv) ?? ""; return natives.has(command) ? argv[argv.indexOf(command) + 1] ?? "" : command }
+export const verbOf = (argv: string[]): string => { const words = buildFilteredArgs(argv), command = commandWord(words) ?? ""; return natives.has(command) ? words[words.indexOf(command) + 1] ?? "" : command }
 
 /** A typed value turned into an input: named after its field, with an id no other input has. */
 export function inputOf(argv: string[], taken: string[] = []): { input: MacroInput; argv: string[] } | undefined {
