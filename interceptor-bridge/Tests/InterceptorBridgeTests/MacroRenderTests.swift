@@ -17,8 +17,12 @@ final class MacroRenderTests: XCTestCase {
         let model = MacroTrayModel()
         model.face = face
         fill(model)
-        let paths = model.rows.map(\.picture) + (model.review?.rows.map(\.step.picture) ?? []) + (model.detail?.steps.map(\.picture) ?? [])
-            + (model.record?.steps.map { $0.picture?.path } ?? []) + [model.ask?.was?.picture, model.ask?.now?.picture]
+        // One list at a time: Swift 6.2 gives up on the sum.
+        var paths: [String?] = model.rows.map(\.picture)
+        paths += model.review?.rows.map(\.step.picture) ?? []
+        paths += model.detail?.steps.map(\.picture) ?? []
+        paths += model.record?.steps.map { $0.picture?.path } ?? []
+        paths += [model.ask?.was?.picture, model.ask?.now?.picture]
         for path in paths.compactMap({ $0 }) { for size: CGFloat in [178, 132, 414, 474, 220] { MacroPictures.keep(MacroPictures.read(path, size), path, size) } }
         let pill = LivePill(onPick: { _ in }, onClose: {}, onVoice: { _ in })
         pill.set(harnesses: [("claude", "Claude Code"), ("codex", "Codex")], selected: "claude")
