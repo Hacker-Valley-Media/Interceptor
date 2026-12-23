@@ -76,9 +76,11 @@ describe("interceptor run on a recorded plan", () => {
 
   test("a recorded ref is found where the command line finds it, with flags before it", () => {
     for (const line of ["click --trusted e3", "click --at 5,5 e3", "type --secret=pw e3", "type --secret pw e3", "type --append e3 more", "dblclick --os e3"]) expect(planProblems(`interceptor ${line}`, "macro").map(p => p.kind), line).toEqual(["ref"])
+    for (const line of ["check e3 true", "select e3 Meals", "focus e3", "hover e3", "drag e3 --to 5,5", "act e3", "macos type e3 --secret login --app Notes"]) expect(planProblems(`interceptor ${line}`, "macro").map(p => p.kind), line).toEqual(["ref"])
+    for (const line of ['check "checkbox:Agree" true', 'select "combobox:Meal" e3', "focus", "macos type e3 --app Notes", 'macos type "AXTextField:To" --secret login']) expect(planProblems(`interceptor ${line}`, "macro"), line).toEqual([])
     for (const line of ['click --selector "e3"', 'click --trusted "button:Save"', 'type "textbox:Name" e3']) expect(planProblems(`interceptor ${line}`, "macro"), line).toEqual([])
     // Every flag of these commands that takes a value is known here.
-    for (const command of ["click", "dblclick", "rightclick", "type"]) for (const flag of FLAG_INVENTORY.value[command]) expect(planProblems(`interceptor ${command} ${flag} "button:Save" e3`, "macro"), `${command} ${flag}`).toHaveLength(1)
+    for (const command of ["click", "dblclick", "rightclick", "type", "act", "check", "select", "focus", "hover", "drag"]) for (const flag of FLAG_INVENTORY.value[command] ?? []) expect(planProblems(`interceptor ${command} ${flag} "button:Save" e3`, "macro"), `${command} ${flag}`).toHaveLength(1)
   })
 
   test("text after -- is a value, even when it spells a scope flag or looks like a ref", () => {

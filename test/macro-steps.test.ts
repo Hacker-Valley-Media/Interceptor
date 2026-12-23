@@ -65,6 +65,11 @@ describe("steps from a page's events", () => {
       .toEqual([["select", "combobox:Meal", "ml"], ["type", "slider:Level", "8"], ["click", "button:Add"], ["select", "combobox:Meal", "ml"], ["click", "button:Add"]])
   })
 
+  test("a button that opened a tab stays a step of its own: it can have sent something", () => {
+    const steps = browserSteps([start(), at("click", button("Submit expense")), at("mon_attach", { reason: "child_tab", u: "https://harbor.example/receipts/9" }, 200)])
+    expect(steps.map(s => [s.argv.join(" "), s.label, !!s.asks])).toEqual([["click button:Submit expense", "Submit expense", true], ["tab new https://harbor.example/receipts/9", expect.stringContaining("Open"), false]])
+  })
+
   test("boxes and lists are set to what they ended as, whatever was clicked on the way", () => {
     const tick = { ...field("Remember me", "checkbox"), kind: "checkbox" }, list = { ...field("Category", "combobox"), kind: "select" }
     expect(argv([start(), at("click", field("Remember me", "checkbox")), at("change", { ...tick, v: "true" }, 5), at("click", field("Category", "combobox")), at("change", { ...list, v: "ml", opt: "Meals" })])).toEqual([["check", "checkbox:Remember me", "true"], ["select", "combobox:Category", "ml"]])

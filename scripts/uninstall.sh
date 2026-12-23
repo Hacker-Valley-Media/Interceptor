@@ -220,7 +220,13 @@ if [[ "$PLATFORM" == "Darwin" ]]; then
 fi
 
 echo "==> Removing Interceptor's own files in $USER_HOME/.interceptor..."
-remove_user_folder "$USER_HOME/.interceptor"
+# As the person, not as root: the folder is theirs, and what stands at that path can change while this runs.
+if [[ "$(id -u)" == "0" && -n "${SUDO_USER:-}" ]]; then
+  sudo -u "$SUDO_USER" /bin/bash -euo pipefail -c "$(declare -f remove_user_folder); remove_user_folder \"\$1\"" _ "$USER_HOME/.interceptor" \
+    || echo "    some files in $USER_HOME/.interceptor belong to root and are still there"
+else
+  remove_user_folder "$USER_HOME/.interceptor"
+fi
 
 echo "==> Removing legacy shell PATH hooks if present..."
 for target in "$USER_HOME/.zprofile" "$USER_HOME/.zshrc" "$USER_HOME/.bash_profile" "$USER_HOME/.bashrc"; do

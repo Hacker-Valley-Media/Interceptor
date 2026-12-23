@@ -141,6 +141,7 @@ describe("a crash", () => {
     const w = crashed()
     appendFileSync(join(w.dir, "steps.jsonl"), '{"n":2,"label":"Tw')
     expect(sealLeftovers()).toEqual([]) // this process is the writer, and it runs
+    writeFileSync(join(w.dir, "open.json.tmp"), "{") // it ended while it wrote this
     const [id] = sealLeftovers(() => false)
     const r = readRecord(id)
     expect(r).toMatchObject({ result: "incomplete", confirmed: false, end: stamp(new Date("2026-12-22T10:00:00Z")) })

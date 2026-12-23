@@ -11,7 +11,7 @@ var __esm = (fn, res, err) => () => {
 };
 
 // extension/src/page-channel.ts
-var prefix = "kmvthutobi", CH;
+var prefix = "wmlkqlulyy", CH;
 var init_page_channel = __esm(() => {
   CH = {
     net: `${prefix}.n`,
@@ -1566,13 +1566,14 @@ function controlOf(target) {
   return target.closest("label")?.control ?? null;
 }
 function formButtons(el) {
-  const form = el.closest("form");
+  const form = el.form ?? el.closest("form");
   if (!form)
     return [];
-  return Array.from(form.querySelectorAll('button, input[type="submit"], input[type="image"]')).filter((b) => !(b instanceof HTMLButtonElement) || b.type === "submit").map((b) => lineName(getAccessibleName(b) || (b instanceof HTMLButtonElement ? buttonText(b) : "")).slice(0, NAME_MAX)).filter(Boolean).slice(0, 5);
+  return Array.from(form.getRootNode().querySelectorAll('button, input[type="submit"], input[type="image"]')).filter((b) => b.form === form && (!(b instanceof HTMLButtonElement) || b.type === "submit")).map((b) => lineName(getAccessibleName(b) || (b instanceof HTMLButtonElement ? buttonText(b) : "")).slice(0, NAME_MAX)).filter(Boolean).slice(0, 5);
 }
+var nameOf = (el) => lineName(getAccessibleName(el)).slice(0, NAME_MAX);
 function describe(el) {
-  const role = getEffectiveRole(el), name = lineName(getAccessibleName(el)).slice(0, NAME_MAX);
+  const role = getEffectiveRole(el), name = nameOf(el);
   const out = { ref: getOrAssignRef(el), r: role };
   if (name)
     out.n = name;
@@ -1599,7 +1600,7 @@ function replayTarget(target, now = Date.now()) {
   const el = controlOf(target);
   if (!el)
     return { ni: true };
-  const fresh = last && last.el === el && now - last.at < REUSE_MS ? last.said : describe(el);
+  const fresh = last && last.el === el && now - last.at < REUSE_MS && (last.said.n ?? "") === nameOf(el) ? last.said : describe(el);
   last = { el, at: now, said: fresh };
   const box = el.getBoundingClientRect();
   return { ...fresh, box: [box.x, box.y, box.width, box.height, innerWidth, innerHeight, outerWidth - innerWidth, outerHeight - innerHeight, screenX, screenY].map(Math.round) };

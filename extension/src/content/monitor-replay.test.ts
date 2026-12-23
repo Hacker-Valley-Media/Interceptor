@@ -72,6 +72,20 @@ describe("recording a macro", () => {
     expect(only("key")[0].fb).toEqual(["Send"])
   })
 
+  test("Enter also names a button that stands outside the form and belongs to it", async () => {
+    await record('<form id="f"><label>Message<input id="m"></label></form><button form="f">Send</button><form><button>Other</button></form>')
+    document.querySelector("input")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+    expect(only("key")[0].fb).toEqual(["Send"])
+  })
+
+  test("a button that the page renames between two clicks is recorded by the name it had each time", async () => {
+    await record("<button>Next</button>")
+    click("button")
+    document.querySelector("button")!.textContent = "Delete account"
+    click("button")
+    expect(only("click").map(e => e.q)).toEqual(["button:Next", "button:Delete account"])
+  })
+
   test("requests are written only when asked for, and then as method, masked address and status", async () => {
     const { CH } = await import("../page-channel")
     const request = { url: "https://a.example/api/login?access_token=SECRET-URL-789", method: "POST", status: 200, body: '{"token":"SECRET-BODY"}', type: "fetch", timestamp: Date.now(), contentType: "application/json" }

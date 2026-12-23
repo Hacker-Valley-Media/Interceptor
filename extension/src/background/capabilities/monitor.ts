@@ -541,6 +541,8 @@ async function handleFocusActivated(tabId: number): Promise<void> {
   // Recheck — async gap above could have racing onCreated handoff
   if (pendingChildTabs.has(tabId)) return
   if (current && current.tabId === tabId) return
+  // A tab a macro is recorded in stays with that recording.
+  if (getActiveSessionForTab(tabId)?.macro) return
 
   // Avoid a thrash if a focus_switch on this same tab just happened
   if (current && current.attachedAt && current.tabId === tabId &&
@@ -842,6 +844,7 @@ export async function handleMonitorActions(
         type: "event",
           event: "mon_start",
           sid: sessionId,
+          ...(session.macro ? { macro: true } : {}),
           ...(taskId ? { taskId } : {}),
           s: nextSeq(session),
         t: startedAt,
@@ -997,6 +1000,7 @@ export async function handleMonitorActions(
         type: "event",
         event: "mon_pause",
         sid,
+        ...(session.macro ? { macro: true } : {}),
         ...(session.taskId ? { taskId: session.taskId } : {}),
         s: nextSeq(session),
         t: Date.now(),
@@ -1020,6 +1024,7 @@ export async function handleMonitorActions(
         type: "event",
         event: "mon_resume",
         sid,
+        ...(session.macro ? { macro: true } : {}),
         ...(session.taskId ? { taskId: session.taskId } : {}),
         s: nextSeq(session),
         t: Date.now(),

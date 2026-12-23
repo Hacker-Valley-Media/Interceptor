@@ -36,15 +36,18 @@ export function controlOf(target: Element): Element | null {
 
 /** The buttons that send the form a field is in: Enter there presses the first one. */
 function formButtons(el: Element): string[] {
-  const form = el.closest("form")
+  const form = (el as HTMLInputElement).form ?? el.closest("form")
   if (!form) return []
-  return Array.from(form.querySelectorAll('button, input[type="submit"], input[type="image"]'))
-    .filter(b => !(b instanceof HTMLButtonElement) || b.type === "submit")
+  // A button can sit outside the form and belong to it by its form attribute.
+  return Array.from((form.getRootNode() as Document).querySelectorAll<HTMLButtonElement | HTMLInputElement>('button, input[type="submit"], input[type="image"]'))
+    .filter(b => b.form === form && (!(b instanceof HTMLButtonElement) || b.type === "submit"))
     .map(b => lineName(getAccessibleName(b) || (b instanceof HTMLButtonElement ? buttonText(b) : "")).slice(0, NAME_MAX)).filter(Boolean).slice(0, 5)
 }
 
+const nameOf = (el: Element): string => lineName(getAccessibleName(el)).slice(0, NAME_MAX)
+
 function describe(el: Element): Record<string, unknown> {
-  const role = getEffectiveRole(el), name = lineName(getAccessibleName(el)).slice(0, NAME_MAX)
+  const role = getEffectiveRole(el), name = nameOf(el)
   const out: Record<string, unknown> = { ref: getOrAssignRef(el), r: role }
   if (name) out.n = name
   assignInteractiveRefs()
@@ -66,7 +69,7 @@ export function replayTarget(target: EventTarget | null, now = Date.now()): Reco
   if (!(target instanceof Element)) return { ni: true }
   const el = controlOf(target)
   if (!el) return { ni: true }
-  const fresh = last && last.el === el && now - last.at < REUSE_MS ? last.said : describe(el)
+  const fresh = last && last.el === el && now - last.at < REUSE_MS && (last.said.n ?? "") === nameOf(el) ? last.said : describe(el)
   last = { el, at: now, said: fresh }
   const box = el.getBoundingClientRect()
   return { ...fresh, box: [box.x, box.y, box.width, box.height, innerWidth, innerHeight, outerWidth - innerWidth, outerHeight - innerHeight, screenX, screenY].map(Math.round) }

@@ -58,7 +58,8 @@ export async function ask(q: Question, ctx: AskContext): Promise<Answer> {
         resolve({ answer: order.answer as Answer["answer"], ...(q.fields ? { values } : {}) })
       }))
       ctx.activity.set({ ask: { id, ...q } })
-      await ctx.activity.send()
+      const early = await Promise.race([ctx.activity.send().then(() => undefined), answered, stop])
+      if (early) return early
       // The state is sent again every two seconds, so a pill that comes back shows the question, and one that went is noticed.
       for (let seen = ctx.activity.shown ? Date.now() : 0; ctx.activity.shown || Date.now() - seen < SILENT_MS;) {
         if (ctx.activity.shown) seen = Date.now()

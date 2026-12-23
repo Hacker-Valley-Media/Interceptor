@@ -334,6 +334,8 @@ export function stepLabel(step: Pick<MacroStep, "label" | "inputs" | "argv" | "t
 export type MacroEdits = {
   title?: string; goal?: string | null; app?: string; browser?: string | null; keep?: Level; network?: boolean; doneWhen?: string | null
   ask?: number[]; noAsk?: number[]; input?: number[]; noInput?: number[]; drop?: number[]; labels?: Record<number, string>
+  /** What an input made from a step's typed value is called, when somebody found a better name than the field's. */
+  inputLabels?: Record<number, string>
   /** A new target for one line of the file (an approved repair). */
   retarget?: { line: number; from: string; to: string }
 }
@@ -368,7 +370,7 @@ export function editMacro(text: string, e: MacroEdits): string {
     if (s.inputs.length) continue
     const made = inputOf(s.argv, inputs.map(i => i.id))
     if (!made) throw new Error(`step ${n} (${stepLabel(s, inputs)}) has no typed value to ask for`)
-    inputs.push(made.input)
+    inputs.push({ ...made.input, label: e.inputLabels?.[n] ?? made.input.label })
     rewrite(s, made.argv)
   }
   for (const n of e.noInput ?? []) {
@@ -406,10 +408,12 @@ export function editMacro(text: string, e: MacroEdits): string {
   return out.flat().join("\n")
 }
 
+/** What a command does: `click`, also of `macos click` and behind global flags. */
+export const verbOf = (argv: string[]): string => { const command = commandWord(argv) ?? ""; return natives.has(command) ? argv[argv.indexOf(command) + 1] ?? "" : command }
+
 /** A typed value turned into an input: named after its field, with an id no other input has. */
 export function inputOf(argv: string[], taken: string[] = []): { input: MacroInput; argv: string[] } | undefined {
-  const command = commandWord(argv) ?? ""
-  const verb = natives.has(command) ? argv[argv.indexOf(command) + 1] : command
+  const command = commandWord(argv) ?? "", verb = verbOf(argv)
   if (!["type", "select", "act"].includes(verb) || argv.some(a => /^--(?:secret|browser-login)/.test(a))) return undefined
   const from = argv.indexOf(verb) + 1
   const words = argv.map((w, i) => ({ w, i })).slice(from).filter(({ w, i }) => w !== "--" && (!w.startsWith("--") || argv.indexOf("--") >= 0 && i > argv.indexOf("--")) && !["--app", "--pid", "--window"].includes(argv[i - 1]))

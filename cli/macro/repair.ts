@@ -5,14 +5,17 @@
  * the name and both pictures and decides. The agent has no tools while it looks (cli/macro/describe.ts).
  */
 import { proposeTarget } from "./describe"
-import { nameOf, stepLabel, type MacroFile, type MacroStep } from "./macro-file"
+import { nameOf, stepLabel, verbOf, type MacroFile, type MacroStep } from "./macro-file"
 import { appControls, pageControls, placeOf, type Scope } from "./pictures"
 import { macroSettings } from "./settings"
 
 /** The page said the target is not there, and that nothing was sent. Any other failure may have done something. */
 const NOT_THERE = /no control has exactly that role and name; nothing was sent|no element matching [\w-]+:|no control is exactly AX\w+:[^\n]*; nothing was sent/
 
-export const targetGone = (said: string): boolean => NOT_THERE.test(said)
+/** The commands that act on one named control. Another one, such as `eval`, can print these words after it did something. */
+const ON_ONE = new Set(["click", "type", "act", "check", "select", "dblclick", "rightclick", "focus", "hover", "drag"])
+
+export const targetGone = (argv: string[], said: string): boolean => ON_ONE.has(verbOf(argv)) && NOT_THERE.test(said)
 
 /** The word of a command that names a control as `role:name`. */
 export const targetWord = (argv: string[]): string | undefined => argv.find((w, i) => i > 0 && /^[a-z][\w-]*:(?!\/\/)./i.test(w))

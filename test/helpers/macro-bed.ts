@@ -5,7 +5,7 @@ import { createServer, type Server } from "node:net"
 import { WebSocket } from "ws"
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { delimiter, join } from "node:path"
 
 const JPEG = "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA="
 const GONE = { success: false, delivered: false, error: "no control has exactly that role and name; nothing was sent. Use the control's full name as the page read shows it, or its ref." }
@@ -22,7 +22,7 @@ export async function macroBed() {
   const wsPort = freePort()
   const env: Record<string, string | undefined> = {
     ...process.env, INTERCEPTOR_TEMP: TEMP, INTERCEPTOR_BRIDGE_RUNTIME_DIR: TEMP, INTERCEPTOR_WS_PORT: String(wsPort), INTERCEPTOR_IPC_PORT: String(freePort()), INTERCEPTOR_DATA_DIR: DATA,
-    INTERCEPTOR_CONFIG: join(DATA, "config.json"), INTERCEPTOR_TIMEOUT: "10000", INTERCEPTOR_GROUP: undefined, PATH: `${BIN}:${process.env.PATH}`,
+    INTERCEPTOR_CONFIG: join(DATA, "config.json"), INTERCEPTOR_TIMEOUT: "10000", INTERCEPTOR_GROUP: undefined, PATH: `${BIN}${delimiter}${process.env.PATH}`,
   }
   // The shell that runs the tests may belong to an agent session.
   for (const key of ["INTERCEPTOR_SESSION_ID", "MAESTRO_COWORKING_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_SESSION_ID", "CODEX_THREAD_ID"]) env[key] = undefined
@@ -75,11 +75,13 @@ export async function macroBed() {
     /** The helper app sees the browser's window, 55, and can take its picture. */
     screen: false, films: [] as Array<Record<string, any>>, onShot: undefined as undefined | (() => void),
     up: true, liveAnswering: false as boolean | undefined, shows: [] as Show[],
+    /** It is there and gives no answer to what it is shown. */
+    mute: false,
     /** Answers the test plays itself, before the ones below. */
     also: undefined as undefined | ((a: Record<string, any>) => unknown),
     /** What the person clicks when a question comes up. */
     click: undefined as undefined | ((q: NonNullable<Show["ask"]>, s: Show) => Record<string, unknown> | undefined),
-    reset() { this.screen = false; this.films = []; this.onShot = undefined; this.up = true; this.liveAnswering = false; this.shows = []; this.click = undefined },
+    reset() { this.screen = false; this.films = []; this.onShot = undefined; this.up = true; this.mute = false; this.liveAnswering = false; this.shows = []; this.click = undefined },
     last(): Show | undefined { return this.shows.at(-1) },
   }
   const asked = new Set<string>()
@@ -96,6 +98,7 @@ export async function macroBed() {
         if (action.type === "macos_macro" && action.sub === "status") result = { success: true, data: { liveAnswering: pill.liveAnswering } }
         if (action.type === "macos_macro" && action.sub === "show") {
           pill.shows.push(action)
+          if (pill.mute) continue
           result = { success: true, data: { shown: pill.up } }
           if (pill.up && action.ask && !asked.has(action.ask.id) && pill.click) {
             asked.add(action.ask.id)

@@ -175,6 +175,7 @@ describe("changing a macro", () => {
 
   test("a typed value becomes an input, and goes back", () => {
     const on = editMacro(EXPENSE, { input: [1] })
+    expect(readMacroFile(editMacro(EXPENSE, { input: [1], inputLabels: { 1: "Name of the place" } })).inputs.at(-1)).toMatchObject({ id: readMacroFile(on).inputs.at(-1)!.id, label: "Name of the place" })
     expect(readMacroFile(on).inputs).toEqual([{ id: "amount", label: "Amount", value: "18.40" }, { id: "merchant", label: "Merchant", value: "Blue Bottle" }])
     expect(step(on, 1).argv).toEqual(["type", "textbox:Merchant", "{{merchant}}"])
     const off = editMacro(on, { noInput: [1, 2] })

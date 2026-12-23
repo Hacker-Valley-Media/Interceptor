@@ -183,9 +183,10 @@ export function browserSteps(events: RecEvent[]): RecStep[] {
         const to = str(ev.u)
         if (to) url = to
         if (ev.reason !== "child_tab" || !/^https?:/.test(to)) break
-        // The click that opened a tab of its own is the same act: replayed, it would open a second one.
-        if (last && t - last.until < CAUSED_MS && last.argv[0] === "click") steps.pop()
-        add(ev, ["tab", "new", to], { settle: true, where: at(to), label: last?.label || labelFor(["tab", "new", to]) })
+        // A link that opened a tab of its own is the same act: replayed, it would open a second one. A button can have sent something too, so it stays.
+        const link = last && t - last.until < CAUSED_MS && last.argv[0] === "click" && /^link:/.test(last.argv[1])
+        if (link) steps.pop()
+        add(ev, ["tab", "new", to], { settle: true, where: at(to), label: link ? last.label : labelFor(["tab", "new", to]) })
         break
       }
       case "mut": if (last) last.settle = true; break

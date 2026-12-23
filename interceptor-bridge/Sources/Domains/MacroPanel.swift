@@ -6,7 +6,8 @@ enum MacroAction: Equatable, Sendable {
     case macros, setup, close, resized
     case record, run(String), steps(String), keep(String)
     case save(andRun: Bool), discardDraft
-    case answer(String), stop
+    /// The question it answers goes along: another one can be in front by the time the button comes up.
+    case answer(String, to: String), stop
     case proof(String), export, reveal
 }
 
@@ -63,8 +64,8 @@ enum MacroHeads {
         head.tools = []
         if inRow(ask) {
             head.tools = ask.kind == "judge"
-                ? [.text("No, it didn't", action: "wrong", style: .plain), .text(ask.yes, action: "right", style: .main)]
-                : [.text("Stop", action: "stop", style: .plain), .text(ask.yes, action: "yes", style: .main)]
+                ? [.text("No, it didn't", action: "wrong#\(ask.id)", style: .plain), .text(ask.yes, action: "right#\(ask.id)", style: .main)]
+                : [.text("Stop", action: "stop", style: .plain), .text(ask.yes, action: "yes#\(ask.id)", style: .main)]
         }
         return head
     }
@@ -548,7 +549,7 @@ final class MacroPanel {
             if face == .ask { byPerson = false; refresh() } else { close() }
         case .run(let index): act(.run(model.rows[index].name))
         case .record: act(.record)
-        case .yes: act(.answer(model.ask?.kind == "judge" ? "right" : "yes"))
+        case .yes: if let ask = model.ask { act(.answer(ask.kind == "judge" ? "right" : "yes", to: ask.id)) }
         case .pass: return false
         }
         return true
@@ -573,7 +574,9 @@ final class MacroPanel {
             order(["do": "discard"], it)
         case "proof": if let id = board.front?.record { showProof(id, byPerson: true) }
         case "reveal": act(.reveal)
-        default: act(.answer(action))
+        default:
+            let words = action.split(separator: "#", maxSplits: 1).map(String.init)
+            if words.count == 2 { act(.answer(words[0], to: words[1])) }
         }
     }
 
@@ -617,8 +620,8 @@ final class MacroPanel {
                 if case .failure(let failure) = $0 { self?.tell("Not discarded", failure.text, .rec) }
             }
             close()
-        case .answer(let answer):
-            guard let it = board.front, let ask = it.ask else { return }
+        case .answer(let answer, let question):
+            guard let it = board.front, let ask = it.ask, ask.id == question else { return }
             var line: [String: Any] = ["do": "answer", "ask": ask.id, "answer": answer]
             if ask.kind == "inputs" { line["values"] = model.values }
             guard order(line, it) else { return }
@@ -642,18 +645,33 @@ final class MacroPanel {
         }
     }
 
-    /// Remember the choices for next time. Only the CLI writes the settings file.
-    private func remember() {
-        guard model.setup.useArguments != saved.useArguments else { return }
-        saved = model.setup
-        cli(model.setup.useArguments, 20) { if case .failure(let failure) = $0 { Platform.log("macro setup not saved: \(failure.text)") } }
+    /// Remember the choices for next time, then go on. Only the CLI writes the settings file.
+    private func remember(failed: @escaping (String) -> Void = { _ in }, then: @escaping () -> Void = {}) {
+        let wanted = model.setup
+        guard wanted.useArguments != saved.useArguments else { return then() }
+        command(wanted.useArguments, as: Nothing.self) { [weak self] in
+            switch $0 {
+            case .success: self?.saved = wanted; then()
+            case .failure(let failure): Platform.log("macro setup not saved: \(failure.text)"); failed(failure.text)
+            }
+        }
     }
 
+    /// One of the choices is whether an agent gets the page's text, and the recording reads it from the settings.
+    /// So nothing is recorded with choices that could not be saved.
     private func record() {
         guard waiting == nil else { return }
-        remember()
         struct Started: Decodable, Sendable { var id: String }
-        start(model.setup.recordArguments(window: model.window), MacroHeads.waiting("Starting", "Getting ready to record"), back: .setup, as: Started.self) { [weak self] in self?.expected.insert($0.id) }
+        let head = MacroHeads.waiting("Starting", "Getting ready to record"), arguments = model.setup.recordArguments(window: model.window)
+        waiting = head
+        remember(failed: { [weak self] in
+            self?.waiting = nil
+            self?.opened = .setup
+            self?.model.problem = "Your choices could not be saved, so nothing was recorded: \($0)"
+            self?.refresh()
+        }) { [weak self] in
+            self?.start(arguments, head, back: .setup, as: Started.self) { [weak self] in self?.expected.insert($0.id) }
+        }
     }
 
     private func run(_ name: String) {

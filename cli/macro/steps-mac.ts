@@ -39,9 +39,11 @@ function readKey(kc: string): { mods: string[]; key: string; char: string } | un
   return { mods: m[1].split("+").filter(Boolean), key: KEYS[m[2]] ?? m[2], char: m[2] in KEYS || /[\uf700-\uf8ff]/.test(m[2]) ? "" : m[2] }
 }
 
+const HIDDEN = /^\*\*\*.*\*\*\*$/s
+
 export function macSteps(events: RecEvent[], skip: (ev: RecEvent) => boolean = () => false): RecStep[] {
   const steps: RecStep[] = []
-  const list = events.filter(e => !skip(e)).sort((a, b) => (a.t ?? 0) - (b.t ?? 0) || (a.s ?? 0) - (b.s ?? 0))
+  const list = [...events].sort((a, b) => (a.t ?? 0) - (b.t ?? 0) || (a.s ?? 0) - (b.s ?? 0))
   let app = "", menu = "", shortcutAt = -Infinity, choiceAt = -Infinity, secret = false
   let typing: { step: RecStep; text: string } | undefined
 
@@ -60,7 +62,11 @@ export function macSteps(events: RecEvent[], skip: (ev: RecEvent) => boolean = (
     typing = { step, text }
   }
 
+  const focused = (ev: RecEvent): void => { const r = str(ev.r); if (r && !MENU.test(r)) secret = /Secure/.test(r) || /Secure/.test(str(ev.sr)) }
+
   for (const ev of list) {
+    // What the page's own recorder has is no step here. That the field hides its text still counts for the keys that come after.
+    if (skip(ev)) { if (ev.event === "focus") focused(ev); else if (HIDDEN.test(str(ev.v))) secret = true; continue }
     const t = ev.t ?? 0, now = str(ev.app)
     let role = str(ev.r), name = str(ev.n).trim()
     if (now && now !== app && ["click", "rclick", "dblclick", "key", "frontmost"].includes(str(ev.event))) {
@@ -101,12 +107,10 @@ export function macSteps(events: RecEvent[], skip: (ev: RecEvent) => boolean = (
         else add(ev, [], `Choose ${name}`, { todo: `enter this choice by hand: ${name} came from a menu that has no name` })
         break
       }
-      case "focus":
-        if (role && !MENU.test(role)) secret = /Secure/.test(role) || /Secure/.test(str(ev.sr))
-        break
+      case "focus": focused(ev); break
       case "input": case "change": {
         const value = str(ev.v)
-        if (/^\*\*\*.*\*\*\*$/s.test(value)) {
+        if (HIDDEN.test(value)) {
           secret = true
           // Keys that came before the field said that it hides them are the hidden value too.
           if (typing && t - typing.step.until < VALUE_MS) { steps.pop(); typing = undefined }

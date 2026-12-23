@@ -5,6 +5,7 @@
  * daemon's run list, and decides by itself: a stop from either is final, a second stop ends the step in flight too,
  * and between a pause and a resume the last line of the control file counts. It then tells the daemon what it did.
  */
+import { maskSecrets } from "../../shared/mask"
 import { quoteArg } from "../../shared/plan-words"
 import { macroPlanError, readMacro, recordedPageLoads, recordedPageWarning, assertMacroName, writeMacro } from "../../shared/macros"
 import { applyStart, daemon, failureReason, liveRuns, must } from "../commands/macro"
@@ -16,7 +17,7 @@ import { Activity, helper, helperHere, type ActivityState, type Order } from "./
 import { ask, ANSWER_LIMIT_MS, atTerminal, type Answer, type AskContext, type Question } from "./ask"
 import { sayStarted, startAlone } from "./detach"
 import { levelOf, readFacts, stepPictures, writeFacts, type Facts, type RunResult } from "./facts"
-import { asksFirst, commandLine, editMacro, fillInputs, LEVELS, nameOf, readMacroFile, refusal, stepLabel, type AskRule, type Level, type MacroFile, type MacroStep } from "./macro-file"
+import { asksFirst, commandLine, editMacro, fillInputs, inputOf, LEVELS, nameOf, readMacroFile, refusal, stepLabel, type AskRule, type Level, type MacroFile, type MacroStep } from "./macro-file"
 import { ask as askPage, closeOwnTab, drawPage, pageNow, placeOf, shootApp, shootBrowserWindow, spotOf, type Scope } from "./pictures"
 import { lookAgain, targetGone, targetWord } from "./repair"
 import { RunFilm } from "./run-film"
@@ -113,6 +114,7 @@ class Run {
   private readonly prefix: string[]
   private readonly facts
   private values: Record<string, string> = {}
+  private secrets: string[] = []
   private steps: Ready[] = []
   private runId = ""
   private activity!: Activity<RunState>
@@ -172,6 +174,8 @@ class Run {
   }
 
   private get stopping(): boolean { return this.halt.signal.aborted }
+  /** What was typed into a password field for this run is in no label, no record and no pill. */
+  private hush(text: string): string { return this.secrets.reduce((t, s) => t.replaceAll(s, "[masked]"), text) }
   private fresh() { return { at: new Date(), label: "", commands: [], results: [] } }
 
   // ---- being told what to do -----------------------------------------------
@@ -261,6 +265,7 @@ class Run {
       const argv = fillInputs(step.argv, this.values)
       return { line: step.line, text: argv === step.argv ? step.text : commandLine(argv), argv, step, template: step.argv }
     })
+    this.secrets = this.steps.flatMap(s => { const typed = inputOf(s.argv)?.input; return typed && typed.value.length > 3 && maskSecrets(`${typed.label}: x`) !== `${typed.label}: x` ? [typed.value] : [] })
     return true
   }
 
@@ -273,7 +278,7 @@ class Run {
       // What came before the first step (opening the page) belongs to it.
       if (this.now.step) await this.close()
       this.now.step = it
-      this.now.label = stepLabel(it.step, this.file.inputs, this.values)
+      this.now.label = this.hush(stepLabel(it.step, this.file.inputs, this.values))
       if (!this.now.results.length) this.now.at = new Date()
       this.activity.set({ phase: "running", step: it.step.n, line: this.now.label })
       this.progress({ label: this.now.label })
@@ -302,10 +307,11 @@ class Run {
         this.now.why = `waited for an OK, and ${a.answer === "nobody" ? "nobody was there to give it" : a.answer === "late" ? "nobody answered in time" : "the run was stopped instead"}`
         if (a.answer === "nobody") { this.needs = `step ${it.step.n} (${this.now.label}) waits for a person, because ${rule.why}: answer it in the pill, or in the terminal the run is started in`; return "stop" }
         if (a.answer !== "yes") return "stop"
-        this.now.why = "the run was stopped before it"
-        if (await this.hold() === "stop") return "stop"
         await this.requests()
       }
+      // Once more: the picture, the video and the question all take time, and Stop or Pause can have come meanwhile.
+      this.now.why = "the run was stopped before it"
+      if (await this.hold() === "stop") return "stop"
       this.now.why = undefined
       this.causing = undefined
       this.now.sent = Date.now()
@@ -324,7 +330,7 @@ class Run {
     if (result.code === 0) {
       this.done.push(n)
       if (this.repair) this.update()
-    } else if (!targetGone(`${result.stdout}\n${result.stderr}`)) this.failed.push(n)
+    } else if (!targetGone(this.steps[i].argv, `${result.stdout}\n${result.stderr}`)) this.failed.push(n)
     this.progress({ step: n, label: this.now.label })
   }
 
@@ -375,7 +381,7 @@ class Run {
     if (own?.code === 0) return { outcome: "done" }
     if (own) {
       const why = failureReason(own.stdout, own.stderr)
-      if (!targetGone(`${own.stdout}\n${own.stderr}`)) return { outcome: "failed", why: why.replace(/^(?:error|failed): /, "") || `exit code ${own.code}` }
+      if (!targetGone(main.argv, `${own.stdout}\n${own.stderr}`)) return { outcome: "failed", why: why.replace(/^(?:error|failed): /, "") || `exit code ${own.code}` }
       return { outcome: "not done", why: this.now.why ?? `"${nameOf(targetWord(main.argv) ?? main.text)}" was not ${"app" in (placeOf(main.argv) ?? {}) ? "in the app" : "on the page"}` }
     }
     if (this.going === this.steps.indexOf(main)) return { outcome: "unclear", why: this.signalExit ? "cut short when the run was ended" : this.stopping ? "cut short by a second stop" : "the run broke off" }
@@ -401,9 +407,9 @@ class Run {
     const said = own ?? results.find(r => r.code !== 0) ?? results.at(-1)
     this.written++
     this.record?.addStep({
-      n: main.step.n ?? 1, outcome, why, at: at.toISOString(), label: label || stepLabel(main.step, this.file.inputs, this.values), said: main.step.said, command: commands.join("\n"),
+      n: main.step.n ?? 1, outcome, why: why && this.hush(why), at: at.toISOString(), label: label || this.hush(stepLabel(main.step, this.file.inputs, this.values)), said: main.step.said, command: this.hush(commands.join("\n")),
       where: place && "app" in place ? place.app : place ? this.at?.url : undefined,
-      code: own?.code, ms: results.reduce((sum, r) => sum + r.ms, 0), answer: said && `${said.stdout}${said.stderr}`.trim(),
+      code: own?.code, ms: results.reduce((sum, r) => sum + r.ms, 0), answer: said && this.hush(`${said.stdout}${said.stderr}`.trim()),
       picture: waited ?? after, before: waited ? undefined : before,
       note: [this.now.note, late && `A wait after it failed: ${failureReason(late.stdout, late.stderr)}`, cut && this.level !== "steps" && "No picture was taken after it, because the run was ended."].filter(Boolean).join(" ") || undefined,
     })
@@ -415,10 +421,10 @@ class Run {
   // ---- a target that is gone -----------------------------------------------
 
   private async again(i: number, step: Step, r: StepResult): Promise<Step | undefined> {
-    if (this.o.keepGoing || this.stopping || !targetGone(`${r.stdout}\n${r.stderr}`)) return undefined
+    if (this.o.keepGoing || this.stopping || !targetGone(step.argv, `${r.stdout}\n${r.stderr}`)) return undefined
     const tried = this.tries.get(i) ?? 0
     this.tries.set(i, tried + 1)
-    if (tried < AGAIN_MS.length) { await Promise.race([sleep(AGAIN_MS[tried]), this.stopped]); return this.stopping ? undefined : step }
+    if (tried < AGAIN_MS.length) { await Promise.race([sleep(AGAIN_MS[tried]), this.stopped]); return await this.hold() === "stop" ? undefined : step }
     const it = this.steps[i]
     if (tried > AGAIN_MS.length || !it.step.n) return undefined
     this.activity.set({ phase: "fixing", line: "This step looks different. Looking for it on the page." })
@@ -561,8 +567,8 @@ class Run {
     // After the finish check: a page says "Sent" when the answer is there.
     await this.requests()
     const why = e.failed && failureReason(e.failed.stdout, e.failed.stderr)
-    const gone = e.failed && targetGone(why ?? "")
     const failedStep = this.steps.find(s => s.line === e.failed?.line)
+    const gone = failedStep && targetGone(failedStep.argv, why ?? "")
     const line = this.needs ? `Stopped: ${this.needs}`
       : e.result === "done" ? this.file.doneWhen!
       : e.result === "finished" ? "Every step ran"

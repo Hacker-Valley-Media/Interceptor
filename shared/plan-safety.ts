@@ -17,7 +17,7 @@ export type PlanProblem = { line: number; kind: "ref" | "manual" | "scope" | "pl
 /** A saved macro is always checked strictly; a plain `run` script only where the text says it was recorded. */
 export type PlanMode = "macro" | "recorded"
 
-const REF_ACTIONS = new Set(["click", "dblclick", "rightclick", "type"])
+const REF_ACTIONS = new Set(["click", "dblclick", "rightclick", "type", "act", "check", "select", "focus", "hover", "drag"])
 const REF_RE = /^\[?e\d+(?:_\d+)?(?:\]|\||$)/
 const SCOPE_VALUE_FLAGS = new Set(["--tab", "--context", "--group", "--frame", "--group-color"])
 const SCOPE_BOOL_FLAGS = new Set(["--any-tab", "--shared-group"])
@@ -52,7 +52,7 @@ function stepShape(argv: string[]): { command?: string; args: string[]; scoped: 
 }
 
 /** The flags of these actions that take a value; the command line's own table (test/plan-safety.test.ts holds them together). */
-const ACTION_VALUE_FLAGS = new Set(["--at", "--browser", "--browser-login", "--duration", "--from", "--secret", "--steps", "--to", "--nth", "--selector"])
+const ACTION_VALUE_FLAGS = new Set(["--at", "--browser", "--browser-login", "--duration", "--from", "--secret", "--steps", "--to", "--nth", "--selector", "--filter", "--keys", "--limit", "--timeout", "--tree-format", "--until", "--dialog", "--dialog-text"])
 
 const MAC_SCOPE = new Set(["--window", "--pid"])
 
@@ -61,7 +61,8 @@ function macProblem(args: string[]): { kind: PlanProblem["kind"]; why: string } 
   const [verb, target = ""] = args
   if (!["click", "type", "keys", "scroll", "drag", "act"].includes(verb)) return undefined
   if (verb === "drag" || (verb === "click" && (/^-?\d+(?:\.\d+)?,-?\d+/.test(target) || !target || target.startsWith("--")))) return { kind: "place", why: "acts on a place on the screen, where something else can be the next time; use the control's name, such as AXButton:Save" }
-  if (REF_RE.test(target) && (verb !== "type" || (args[2] !== undefined && !args[2].startsWith("--"))) || args.includes("--ref")) return { kind: "ref", why: "acts on a recorded element ref, which can be a different element on replay; use the control's name, such as AXButton:Save" }
+  // `type e3` types those two letters. With a saved secret, e3 is the field.
+  if (REF_RE.test(target) && (verb !== "type" || args.some(a => /^--secret(?:=|$)/.test(a)) || (args[2] !== undefined && !args[2].startsWith("--"))) || args.includes("--ref")) return { kind: "ref", why: "acts on a recorded element ref, which can be a different element on replay; use the control's name, such as AXButton:Save" }
   if (args.some(a => MAC_SCOPE.has(a.split("=", 1)[0]))) return { kind: "scope", why: "aims at a recorded window or process, which does not exist in the run that replays it; use --app" }
   return undefined
 }

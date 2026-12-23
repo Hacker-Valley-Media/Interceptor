@@ -3,6 +3,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:tes
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { filmLeft } from "../cli/macro/native"
+import { moveFile } from "../cli/macro/record"
+import { targetGone } from "../cli/macro/repair"
 import { readRecord } from "../cli/macro/sealed-records"
 import { macroBed } from "./helpers/macro-bed"
 
@@ -41,6 +43,20 @@ const did = (event: string, more: Record<string, unknown>): void => bed.tell({ e
 const start = (...more: string[]) => bed.cli(["macro", "record", "start", "--tab", "front", "--any-tab", "--json", ...more])
 const data = (out: string): any => JSON.parse(out).data
 
+test("a film on another disk is copied and the first one goes; any other failure is said", () => {
+  const from = join(bed.TEMP, "from.mp4"), to = join(bed.TEMP, "to.mp4"), refuse = (code: string) => () => { throw Object.assign(new Error(code), { code }) }
+  writeFileSync(from, "film")
+  expect(() => moveFile(from, to, refuse("EACCES"))).toThrow("EACCES")
+  moveFile(from, to, refuse("EXDEV"))
+  expect([existsSync(from), readFileSync(to, "utf8")]).toEqual([false, "film"])
+})
+
+test("only a command that acts on one control is taken for not done by what it says", () => {
+  const said = 'Error: no element matching button:Next'
+  expect([["click", "button:Next"], ["--json", "select", "combobox:Meal", "ml"], ["macos", "click", "AXButton:Next"]].map(a => targetGone(a, said))).toEqual([true, true, true])
+  expect([["eval", "--main", "send()"], ["macos", "script", "x"], ["wait", "--text", "a"]].map(a => targetGone(a, said))).toEqual([false, false, false])
+})
+
 describe.skipIf(process.platform !== "darwin")("recording the tab in front", () => {
   test("from start to a saved macro, and nothing is left behind", async () => {
     const started = await start("--network")
@@ -71,6 +87,40 @@ describe.skipIf(process.platform !== "darwin")("recording the tab in front", () 
     expect(await bed.until(() => !bed.active().length)).toBe(true)
     expect(readdirSync(join(bed.DATA, "drafts"))).toEqual([])
     expect((await bed.cli(["macro", "list"])).out).toContain("Not tried yet")
+  }, 40_000)
+
+  test("a macro that is replaced keeps nothing of the runs of the one before it", async () => {
+    const { id } = data((await start()).out)
+    did("click", field("Meals", "button"))
+    expect(await bed.until(() => bed.pill.last()?.steps === 1)).toBe(true)
+    await bed.cli(["macro", "record", "stop", "--json"])
+    bed.write("again", 'interceptor click "button:Old"\n')
+    writeFileSync(join(bed.MACROS, "again.json"), JSON.stringify({ uses: 4, tried: true, lastRecord: "deadbeef", lastRun: "2026-12-01T10:00:00Z", lastResult: "done", lastTab: { tab: 3, url: URL } }))
+    const saved = await bed.cli(["macro", "save", "again", id, "--force", "--json"])
+    expect(saved.code, saved.all).toBe(0)
+    expect(Object.keys(JSON.parse(bed.read("again.json"))).filter(k => k.startsWith("last"))).toEqual([])
+  }, 40_000)
+
+  test("a pause while a picture is being taken keeps neither the picture nor the page's text", async () => {
+    const base = bed.page.also!
+    let paused = 0
+    bed.page.also = a => {
+      if (a.type === "screenshot" && !paused) {
+        paused = Date.now()
+        bed.order({ control: join(bed.DATA, "active", bed.active().find(f => f.endsWith(".control"))!) }, { do: "pause" })
+        return Bun.sleep(700).then(() => { bed.page.seen.length = 0; return { success: true, data: { dataUrl: `data:image/jpeg;base64,${Buffer.from("x").toString("base64")}`, width: 1, height: 1 } } })
+      }
+      return base(a)
+    }
+    await start("--keep", "pictures")
+    did("click", field("Meals", "button"))
+    expect(await bed.until(() => paused)).toBe(true)
+    await Bun.sleep(2000)
+    expect(bed.page.seen.filter(t => /screenshot|extract_text/.test(t))).toEqual([])
+    const folder = bed.active().find(f => !/\.(?:json|control)$/.test(f))!
+    expect(readdirSync(join(bed.DATA, "active", folder))).toEqual([])
+    bed.page.also = base
+    await bed.cli(["macro", "record", "discard"])
   }, 40_000)
 
   test("the macro says which browser it was recorded in, also when nobody had to name it, and runs there with no flag", async () => {

@@ -75,6 +75,7 @@ class Recording {
   private text = ""
   private textBefore = ""
   private lastAnswer = Date.now()
+  private withHelper = false
   private video?: Film
   /** The video, once it has ended. */
   private filmed?: Promise<{ path: string; seconds: number } | undefined>
@@ -110,6 +111,7 @@ class Recording {
     clearLeftovers()
     const target = await findTarget(o)
     const heard: Heard[] = []
+    let browser: string | undefined
     const notSeen: string[] = target.notice ? [target.notice.replace(/ Add --any-tab.*$/, "")] : []
     try {
       if (target.tab) heard.push(await listenToPage(target, o))
@@ -122,10 +124,11 @@ class Recording {
           notSeen.push("The microphone and the extras need the full install on a Mac. They were not kept.")
         } else heard.push(await listenToMac(target, o, extras, native))
       }
+      browser = await browserToName(target.context)
     } catch (err) { await Promise.all(heard.map(h => hush(h, "stop"))); throw err }
     const it = new Recording(o, target, heard)
     it.notSeen.push(...notSeen)
-    it.browser = await browserToName(target.context)
+    it.browser = browser
     process.once("SIGTERM", () => void it.finish("stopped"))
     process.once("SIGINT", () => void it.finish("stopped"))
     if (o.keep === "video") it.video = await film(target).catch(err => { it.notSeen.push(`There is no video: ${errorOf(err)}`); return undefined })
@@ -186,7 +189,9 @@ class Recording {
     if (this.ending) return
     const s = this.activity.state, now = Date.now()
     if (now - s.startedAt - s.heldMs > LIMIT_MS || (this.endsAt && now > this.endsAt)) return void this.finish("stopped")
-    if (helperHere()) {
+    // One that was there at the start and is gone counts as silent, also when its socket is gone with it.
+    this.withHelper ||= helperHere()
+    if (this.withHelper) {
       if (this.activity.shown !== undefined) this.lastAnswer = now
       if (now - this.lastAnswer > HELPER_SILENT_MS) { this.notSeen.push("The recording ended when the Interceptor app went away."); return void this.finish("incomplete") }
     }
@@ -217,6 +222,8 @@ class Recording {
     await this.shoot(now)
   }
 
+  private get paused(): boolean { return this.activity.state.phase === "paused" }
+
   private async watchVideo(now: number): Promise<void> {
     this.watching = true
     try {
@@ -238,8 +245,8 @@ class Recording {
     this.shooting = true
     try {
       await this.takePicture()
-      const text = await this.pageText()
-      if (text && text !== this.text) { this.textBefore = this.text; this.text = text }
+      const text = this.paused ? "" : await this.pageText()
+      if (text && !this.paused && text !== this.text) { this.textBefore = this.text; this.text = text }
     } finally { this.shooting = false }
   }
 
@@ -251,6 +258,8 @@ class Recording {
     const from = Date.now(), last = this.steps.at(-1)
     const path = join(this.dir, `${from}.jpg`)
     const shot = await this.picture(path, !!last && from - last.until < JUST_USED_MS)
+    // Paused while it was being taken: it may show what the person did not want kept.
+    if (this.paused) { rmSync(path, { force: true }); return }
     const to = Date.now()
     const steps = this.build()
     const step = steps.findLast(s => s.t <= from)
@@ -374,12 +383,21 @@ class Recording {
     if (video && existsSync(video.path)) {
       // Its own length, and only what is in it: the steps can go on after it.
       const end = video.seconds * 1000, inside = this.covered.filter(c => c.from < end).map(c => ({ from: c.from, to: Math.min(c.to, end) }))
-      renameSync(video.path, w.video({ seconds: video.seconds, marks: this.steps.map(s => Math.max(0, s.t - this.filmBegan)).filter(ms => ms <= end), covered: inside }))
+      moveFile(video.path, w.video({ seconds: video.seconds, marks: this.steps.map(s => Math.max(0, s.t - this.filmBegan)).filter(ms => ms <= end), covered: inside }))
       if (inside.length) this.notSeen.push("At times the video does not show the page: another tab was in front, or something covered the window. Those stretches are marked.")
     }
     for (const line of this.notSeen) w.notSeen(line)
     const sealed = w.seal({ result: draft.incomplete ? "incomplete" : "recorded", end: ended, claim: draft.doneWhen })
     return { ...draft, record: sealed.id }
+  }
+}
+
+/** Also to another disk, where a rename is refused. */
+export function moveFile(from: string, to: string, rename = renameSync): void {
+  try { rename(from, to) } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EXDEV") throw err
+    copyFileSync(from, to)
+    rmSync(from, { force: true })
   }
 }
 

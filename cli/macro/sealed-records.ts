@@ -252,6 +252,8 @@ export class RecordWriter {
 }
 
 function sealFolder(dir: string, info: Info, o: { result: string; confirmed?: boolean; claim?: string; end: string }, now: Date): { id: string; dir: string } {
+  // Left by a process that ended while it wrote: in a sealed folder it would count as added later.
+  for (const left of ["open.json.tmp", "manifest.json.tmp"]) rmSync(join(dir, left), { force: true })
   const files = walk(dir).filter(p => !/^(open|manifest)\.json/.test(p)).map(path => {
     const full = join(dir, path)
     chmodSync(full, 0o600)

@@ -100,15 +100,16 @@ export function nameFor(title: string, dir = macrosDir()): string {
 
 export function saveDraft(draft: Draft, name: string, edits: MacroEdits, force: boolean): { name: string; title: string; warnings: string[] } {
   const title = edits.title ?? (slug(draft.title) === name.replace(/-\d+$/, "") ? draft.title : name)
-  const labels = Object.fromEntries(draft.steps.map(s => [s.n, s.label]))
-  let text = editMacro(draft.text, { ...edits, title, labels, ...(edits.goal === undefined && draft.goal ? { goal: draft.goal } : {}), ...(edits.doneWhen === undefined ? { doneWhen: draft.doneWhen ?? null } : {}) })
+  const labels = Object.fromEntries(draft.steps.map(s => [s.n, s.label])), inputLabels = Object.fromEntries(draft.steps.flatMap(s => s.input ? [[s.n, s.input.label]] : []))
+  let text = editMacro(draft.text, { ...edits, title, labels, inputLabels, ...(edits.goal === undefined && draft.goal ? { goal: draft.goal } : {}), ...(edits.doneWhen === undefined ? { doneWhen: draft.doneWhen ?? null } : {}) })
   const old = parseMacroHeader(text)
   // The first lines again, now with its name.
   const first = formatMacro({ name, startUrl: old.startUrl, session: old.session }, "x").split("\n").filter(l => l.startsWith("# "))
   text = [...first, ...text.split("\n").filter(l => !/^# (?:Macro|Start URL|Source session|Saved): /.test(l))].join("\n")
   writeMacro(name, text, { force })
   const last = draft.record ? readDraft(draft.id).steps.findLast(s => s.picture) : undefined
-  writeFacts(name, { recording: draft.record, bundleId: draft.bundleId, uses: 0, tried: false, shot: last?.shot }, last?.picture)
+  // A macro of that name that was replaced leaves none of its runs behind: their pictures are of other steps.
+  writeFacts(name, { recording: draft.record, bundleId: draft.bundleId, uses: 0, tried: false, shot: last?.shot, lastRecord: undefined, lastRun: undefined, lastResult: undefined, lastTab: undefined }, last?.picture)
   rmSync(draftPath(draft.id), { force: true })
   return { name, title: readMacroFile(text).title ?? name, warnings: planProblems(text, "macro").map(p => p.message) }
 }

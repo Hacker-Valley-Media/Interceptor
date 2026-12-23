@@ -94,7 +94,9 @@ final class MacroPanelTests: XCTestCase {
         panel.keyPressed()
         XCTAssertEqual(LivePill.current?.mayHaveKeyboard, true)
         XCTAssertEqual(orders, [], "the key answers nothing")
-        panel.act(.answer("yes"))
+        panel.act(.answer("yes", to: "q0"))
+        XCTAssertEqual(orders, [], "a button of the question before it")
+        panel.act(.answer("yes", to: "q1"))
         XCTAssertEqual(orders, [#"{"answer":"yes","ask":"q1","do":"answer"}"#])
         XCTAssertEqual(LivePill.current?.mayHaveKeyboard, false)
         try says("run", "running", ask("q1"))
@@ -461,6 +463,23 @@ final class MacroPanelTests: XCTestCase {
         XCTAssertEqual(panel.model.problem, "the front window is Notes, which is not a connected browser")
     }
 
+    func testNothingIsRecordedWithChoicesThatCouldNotBeSaved() {
+        _ = panel.open("record", record: nil)
+        settle()
+        panel.model.setup.describe.toggle()
+        commands.answers["macro use"] = "!the disk is full"
+        panel.act(.record)
+        settle()
+        XCTAssertEqual(commands.count("macro record start"), 0)
+        XCTAssertEqual(panel.face, .setup)
+        XCTAssertEqual(panel.model.problem, "Your choices could not be saved, so nothing was recorded: the disk is full")
+        commands.answers["macro use"] = "{}"
+        panel.act(.record)
+        settle()
+        XCTAssertEqual(commands.count("macro use"), 2, "tried again")
+        XCTAssertEqual(commands.count("macro record start"), 1)
+    }
+
     func testChoicesAreRememberedOnlyWhenTheyChanged() {
         _ = panel.open("record", record: nil)
         panel.close()
@@ -476,6 +495,7 @@ final class MacroPanelTests: XCTestCase {
         _ = panel.open("record", record: nil)
         panel.model.setup.source = "screen"
         panel.act(.record)
+        settle()
         XCTAssertEqual(commands.count("macro use --source screen"), 1)
         XCTAssertEqual(commands.count("macro record start --screen --any-tab"), 1)
     }

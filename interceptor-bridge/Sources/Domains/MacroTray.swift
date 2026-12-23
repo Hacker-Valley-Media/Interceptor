@@ -663,37 +663,40 @@ private struct StepList: View {
 private struct MacroAskFace: View {
     @Bindable var model: MacroTrayModel
     var body: some View {
-        if let ask = model.ask {
-            switch ask.kind {
-            case "inputs":
-                let fields = ask.fields ?? []
-                if fields.count > 1 {
-                    VStack(alignment: .leading, spacing: 8) { ForEach(fields, id: \.id) { field($0, ask, wide: true) } }.padding(.top, 8)
-                }
-                Foot(line: fields.count > 1) {
-                    if let only = fields.first, fields.count == 1 { field(only, ask, wide: false) }
-                    Spacer()
-                    WideButton(words: "Stop") { model.act(.stop) }
-                    WideButton(words: ask.yes, main: true) { model.act(.answer("yes")) }
-                }
-            case "repair":
-                HStack(alignment: .top, spacing: 10) {
-                    side(ask.was)
-                    side(ask.now)
-                }.padding(.top, 8)
-                if let detail = ask.detail { Text(detail).foregroundStyle(MacroLook.muted).fixedSize(horizontal: false, vertical: true).padding(.top, 8) }
-                Foot {
-                    WideButton(words: "Stop") { model.act(.stop) }
-                    Spacer()
-                    WideButton(words: "Use it once") { model.act(.answer("once")) }
-                    WideButton(words: ask.yes, main: true) { model.act(.answer("update")) }
-                }
-            default:
-                Foot(line: false) {
-                    Text(ask.detail ?? "").foregroundStyle(MacroLook.muted).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-                    if ask.kind == "judge" { WideButton(words: "No, it didn't") { model.act(.answer("wrong")) } } else { WideButton(words: ask.kind == "start" ? "Not now" : "Stop") { model.act(.stop) } }
-                    WideButton(words: ask.yes, main: true) { model.act(.answer(ask.kind == "judge" ? "right" : "yes")) }
-                }
+        // Of another question it is another face: a press that began on one does not count for the next.
+        if let ask = model.ask { face(ask).id(ask.id) }
+    }
+
+    @ViewBuilder private func face(_ ask: MacroActivity.Ask) -> some View {
+        switch ask.kind {
+        case "inputs":
+            let fields = ask.fields ?? []
+            if fields.count > 1 {
+                VStack(alignment: .leading, spacing: 8) { ForEach(fields, id: \.id) { field($0, ask, wide: true) } }.padding(.top, 8)
+            }
+            Foot(line: fields.count > 1) {
+                if let only = fields.first, fields.count == 1 { field(only, ask, wide: false) }
+                Spacer()
+                WideButton(words: "Stop") { model.act(.stop) }
+                WideButton(words: ask.yes, main: true) { model.act(.answer("yes", to: ask.id)) }
+            }
+        case "repair":
+            HStack(alignment: .top, spacing: 10) {
+                side(ask.was)
+                side(ask.now)
+            }.padding(.top, 8)
+            if let detail = ask.detail { Text(detail).foregroundStyle(MacroLook.muted).fixedSize(horizontal: false, vertical: true).padding(.top, 8) }
+            Foot {
+                WideButton(words: "Stop") { model.act(.stop) }
+                Spacer()
+                WideButton(words: "Use it once") { model.act(.answer("once", to: ask.id)) }
+                WideButton(words: ask.yes, main: true) { model.act(.answer("update", to: ask.id)) }
+            }
+        default:
+            Foot(line: false) {
+                Text(ask.detail ?? "").foregroundStyle(MacroLook.muted).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                if ask.kind == "judge" { WideButton(words: "No, it didn't") { model.act(.answer("wrong", to: ask.id)) } } else { WideButton(words: ask.kind == "start" ? "Not now" : "Stop") { model.act(.stop) } }
+                WideButton(words: ask.yes, main: true) { model.act(.answer(ask.kind == "judge" ? "right" : "yes", to: ask.id)) }
             }
         }
     }
@@ -701,7 +704,7 @@ private struct MacroAskFace: View {
     private func field(_ it: MacroActivity.Field, _ ask: MacroActivity.Ask, wide: Bool) -> some View {
         HStack(spacing: 10) {
             Small(words: it.label).frame(width: wide ? 150 : nil, alignment: .leading)
-            NameField(label: it.label, text: Binding(get: { model.values[it.id] ?? "" }, set: { model.values[it.id] = $0 }), width: wide ? nil : 200, first: it.id == ask.fields?.first?.id, keyboard: model.keyboard) { model.act(.answer("yes")) }
+            NameField(label: it.label, text: Binding(get: { model.values[it.id] ?? "" }, set: { model.values[it.id] = $0 }), width: wide ? nil : 200, first: it.id == ask.fields?.first?.id, keyboard: model.keyboard) { model.act(.answer("yes", to: ask.id)) }
         }
     }
 

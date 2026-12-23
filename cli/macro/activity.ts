@@ -115,7 +115,7 @@ export class Activity<S extends ActivityState = ActivityState> {
     writeFileSync(pathOf(state.id, "control"), "", { mode: 0o600, flag: "wx" })
     const it = new Activity(state, onOrder)
     it.save()
-    it.timers = [setInterval(() => it.takeOrders(), POLL_MS), setInterval(() => void it.send(), BEAT_MS)]
+    it.timers = [setInterval(() => it.takeOrders(), POLL_MS), setInterval(() => { if (!it.sending) void it.send() }, BEAT_MS)]
     void it.send()
     return it
   }

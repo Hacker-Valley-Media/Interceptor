@@ -43,6 +43,16 @@ describe("ask first", () => {
     expect(pressed()).toEqual([])
   }, 30_000)
 
+  test("a password given for this run is typed, and is in no record", async () => {
+    bed.write("login", `# Input: p | Password | x\n\ninterceptor type "textbox:Password" "{{p}}"\ninterceptor click "button:Meals"\n`)
+    bed.page.controls = ["textbox:Password", "button:Meals"]
+    const r = await run("login", ["--set", "p=hunter22", "--json"], NO_PILL)
+    expect(r.code, r.all).toBe(0)
+    expect(typed()).toEqual(["hunter22"])
+    expect(entries(json(r).record)[0]).toMatchObject({ outcome: "done", command: 'type -- "textbox:Password" "[masked]"', label: "Type [masked] in Password" })
+    expect(JSON.stringify([entries(json(r).record), manifest(json(r).record)])).not.toContain("hunter22")
+  }, 30_000)
+
   test("no command answers a question", async () => {
     const r = await bed.cli(["macro", "answer", "yes"])
     expect(r.code).toBe(1)
@@ -621,7 +631,7 @@ describe("a target that is gone", () => {
     expect(bed.read("app.plan")).toContain('interceptor macos click "AXButton:Send" --app "Notes"')
   }, 40_000)
 
-  test("the tile and the record show where the new control is, and the tile stays there when the press takes it away", async () => {
+  test.skipIf(!MAC)("the tile and the record show where the new control is, and the tile stays there when the press takes it away", async () => {
     bed.write("tile", EXPENSE.replace("interceptor click", "#: no-ask\ninterceptor click").replace("# Keep: steps", "# Keep: pictures"))
     bed.page.controls = ["textbox:Amount", "button:Send for approval"]
     bed.agent("button:Send for approval")
@@ -669,6 +679,46 @@ describe("a target that is gone", () => {
 
 describe("stopping", () => {
   const SLOW = `interceptor click "button:Meals"\n`.repeat(3)
+  const controlFile = (): string => join(bed.DATA, "active", bed.active().find(f => f.endsWith(".control"))!)
+
+  test("a stop that comes while the next step is made ready is a stop before it", async () => {
+    bed.write("between", SLOW)
+    let told = false
+    bed.page.also = a => {
+      if (a.type !== "page_info" || told || pressed().length !== 1) return undefined
+      told = true
+      bed.order({ control: controlFile() }, { do: "stop" })
+      return Bun.sleep(600).then(() => ({ success: true, data: { url: bed.page.url }, tabId: 7 }))
+    }
+    const r = await run("between", [], NO_PILL)
+    bed.page.also = undefined
+    expect(told).toBe(true)
+    expect(r.code, r.all).toBe(2)
+    expect(pressed().length).toBe(1)
+  }, 40_000)
+
+  test("a pause while a missing control is waited for holds the next try", async () => {
+    bed.write("waits", `interceptor click "button:Meals"\n`)
+    bed.page.controls = []
+    const p = bed.start(["macro", "run", "waits", "--group", "waits"], NO_PILL)
+    expect(await bed.until(() => bed.page.seen.includes("find_and_click"))).toBe(true)
+    bed.order({ control: controlFile() }, { do: "pause" })
+    bed.page.controls = ["button:Meals"]
+    await Bun.sleep(2500)
+    expect(pressed()).toEqual([])
+    bed.order({ control: controlFile() }, { do: "resume" })
+    const r = await bed.ended(p)
+    expect(r.code, r.all).toBe(0)
+    expect(pressed().length).toBe(1)
+  }, 40_000)
+
+  test.skipIf(!MAC)("a helper app that stops answering does not keep a question open for ever", async () => {
+    bed.write("mute", EXPENSE)
+    bed.pill.mute = true
+    const r = await run("mute", ["--yes"])
+    expect(r.code, r.all).toBe(3)
+    expect(pressed()).toEqual([])
+  }, 30_000)
 
   test("pause and resume through the control file alone hold the run and let it go on", async () => {
     bed.write("held", SLOW)

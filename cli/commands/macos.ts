@@ -797,7 +797,7 @@ export function parseMacosCommand(filtered: string[], extensionPrefixes?: Set<st
     case "click": {
       const target = filtered[2]
       if (!target) { if (desktop) throw new Error("click requires a ref or coordinates"); console.error("error: interceptor macos click requires a ref or coordinates"); process.exit(1) }
-      const isCoords = target.includes(",")
+      const isCoords = target.includes(",") && !(!desktop && isMacName(target))
       const action: Action = {
         type: "macos_click",
         ...(isCoords ? { coords: target } : { ref: target }),

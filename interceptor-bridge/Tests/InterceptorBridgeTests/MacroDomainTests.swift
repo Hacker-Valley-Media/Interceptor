@@ -289,7 +289,7 @@ final class MacroDomainTests: XCTestCase {
         XCTAssertTrue(MacroHeads.recording(recording, now: 0, sure: true).tools.contains(.text("Discard it?", action: "discard", style: .sure)))
         let ask = MacroHeads.run(try activity("u", "run", "running", question.merging(["step": 5, "total": 5]) { $1 }))
         XCTAssertEqual([ask.eyebrow, ask.time, ask.line], ["Your call", "5 of 5", "Ready to submit?"])
-        XCTAssertEqual(ask.tools, [.text("Stop", action: "stop", style: .plain), .text("Submit", action: "yes", style: .main)])
+        XCTAssertEqual(ask.tools, [.text("Stop", action: "stop", style: .plain), .text("Submit", action: "yes#q1", style: .main)])
         XCTAssertEqual(MacroHeads.ended(try activity("u", "run", "finished", ["record": "4f"])).eyebrow, "Finished")
         XCTAssertFalse(MacroHeads.ended(try activity("u", "run", "failed")).tools.contains(.text("See proof", action: "proof", style: .plain)))
     }

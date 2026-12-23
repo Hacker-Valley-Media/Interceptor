@@ -2352,7 +2352,7 @@ async function handleCaptureStreamActions(action, tabId) {
 }
 
 // extension/src/page-channel.ts
-var prefix = "kmvthutobi";
+var prefix = "wmlkqlulyy";
 var CH = {
   net: `${prefix}.n`,
   captureRequest: `${prefix}.br`,
@@ -5722,6 +5722,8 @@ async function handleFocusActivated(tabId) {
     return;
   if (current && current.tabId === tabId)
     return;
+  if (getActiveSessionForTab(tabId)?.macro)
+    return;
   if (current && current.attachedAt && current.tabId === tabId && Date.now() - current.attachedAt < FOCUS_SWITCH_GUARD_MS)
     return;
   let ctx = {};
@@ -5989,6 +5991,7 @@ async function handleMonitorActions(action, tabId) {
         type: "event",
         event: "mon_start",
         sid: sessionId,
+        ...session.macro ? { macro: true } : {},
         ...taskId ? { taskId } : {},
         s: nextSeq(session),
         t: startedAt,
@@ -6150,6 +6153,7 @@ async function handleMonitorActions(action, tabId) {
         type: "event",
         event: "mon_pause",
         sid,
+        ...session.macro ? { macro: true } : {},
         ...session.taskId ? { taskId: session.taskId } : {},
         s: nextSeq(session),
         t: Date.now(),
@@ -6176,6 +6180,7 @@ async function handleMonitorActions(action, tabId) {
         type: "event",
         event: "mon_resume",
         sid,
+        ...session.macro ? { macro: true } : {},
         ...session.taskId ? { taskId: session.taskId } : {},
         s: nextSeq(session),
         t: Date.now(),

@@ -1,6 +1,7 @@
 // Steps from the Mac's recorder. The first events are what TextEdit really gave on macOS 27 for: click in the text, type
 // "Hi Bob", Return, "ok", open the Edit menu and leave it, Command+S.
 import { describe, expect, test } from "bun:test"
+import { parseMacosCommand } from "../cli/commands/macos"
 import { refByName, isMacName } from "../cli/lib/mac-name"
 import { inputOf } from "../cli/macro/macro-file"
 import { browserSteps, type RecEvent } from "../cli/macro/steps"
@@ -76,6 +77,17 @@ describe("steps from a Mac app", () => {
     expect(JSON.stringify(late)).not.toContain("canary")
     expect(steps.filter(s => s.masked)).toHaveLength(1)
     expect(steps.at(-1)!.argv).toEqual(["macos", "click", "AXButton:OK", "--app", "TextEdit"])
+  })
+
+  test("a hidden field that the page's own recorder reported still hides the keys that come after it", () => {
+    const page = (e: RecEvent): boolean => e.event === "focus"
+    const steps = macSteps([at("click", { ...TE, r: "AXButton", n: "Sign in" }), at("focus", { r: "AXTextField", sr: "AXSecureTextField" }), ...typed("Zx9-canary-41")], page)
+    expect(steps.map(s => s.label)).toEqual(["Open TextEdit", "Sign in"])
+  })
+
+  test("a control with a comma in its name is a name and not a place", () => {
+    expect(parseMacosCommand(["macos", "click", "AXButton:Save, Close", "--app", "TextEdit"])).toMatchObject({ type: "macos_click", ref: "AXButton:Save, Close", app: "TextEdit" })
+    expect(parseMacosCommand(["macos", "click", "10,20"])).toMatchObject({ coords: "10,20" })
   })
 
   test("a click on something without a name is flagged; one on the window's background is nothing", () => {
