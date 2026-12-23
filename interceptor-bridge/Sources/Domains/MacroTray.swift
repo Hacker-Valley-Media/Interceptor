@@ -762,6 +762,7 @@ private struct MacroProofFace: View {
                 WideButton(words: "Save proof", main: true) { model.act(.export) }
             }
             .onAppear { if let path = record.video?.path { film.open(path) } }
+            .onChange(of: record.id) { film.pause(); film.showing = false; if let path = record.video?.path { film.open(path) } }
             .onDisappear { film.pause() }
         }
     }

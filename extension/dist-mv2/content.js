@@ -11,7 +11,7 @@ var __esm = (fn, res, err) => () => {
 };
 
 // extension/src/page-channel.ts
-var prefix = "ihvcrekpbu", CH;
+var prefix = "jftxojzawx", CH;
 var init_page_channel = __esm(() => {
   CH = {
     net: `${prefix}.n`,
@@ -1445,10 +1445,10 @@ var MASK = "[masked]";
 var NAME = "passw(?:or)?d|passcode|passphrase|pwd|secret|token|(?:api|private|access)[_ -]?key|credential|csrf|xsrf|jwt|session[_-]?id|signature";
 var SECRET_PARAM = new RegExp(`${NAME}|auth(?!or)|\\b(?:key|code|sig|sid|pass|pin|otp|session|cookie)$`, "i");
 var SECRET_PLACE = /reset|invit|token|magic|verif|confirm|activat|hook|auth|login|signin|session|share|unsubscribe/i;
-var RANDOM = /(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z0-9]{20,}|(?=[\w-]*\d)(?=[\w-]*[a-z])(?=[\w-]*[A-Z])[\w-]{20,}/;
+var RANDOM = /(?<![A-Za-z0-9])(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z0-9]{20,}|(?<![\w-])(?=[\w-]*\d)(?=[\w-]*[a-z])(?=[\w-]*[A-Z])[\w-]{20,}/;
 var KNOWN_KEY = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)|\b(?:eyJ[\w-]{8,}\.[\w.-]+|sk[-_][\w-]{16,}|gh[a-z]_\w{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|xox[a-z]-[\w-]{10,}|A[KS]IA[A-Z0-9]{16}|AIza[\w-]{30,}|ya29\.[\w-]{10,})/g;
 var ADDRESS = /(?:\b[a-z][\w+.-]{0,20}:\/\/|(?<![\w:/.])\/)[^\s"'<>\\]+/gi;
-var QUOTED = String.raw`\\["'](?:(?!\\["']).)*(?:\\["'])?|"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?`;
+var QUOTED = String.raw`\\["'](?:\\{4}|\\{3}["']|(?!\\["']).)*(?:\\["'])?|"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?`;
 var field = (names, bare) => new RegExp(String.raw`((?:${names})(?:\\?["'])?\s*[:=]\s*)(?!\s*\[masked\])(${QUOTED}|${bare})`, "gi");
 var HEADER = field("authorization|cookie", String.raw`[^\r\n"']+`);
 var FIELD = field(`(?:${NAME})[\\w-]*`, String.raw`[^\s"'\\,;&<>)}\]]+`);

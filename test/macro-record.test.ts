@@ -221,10 +221,30 @@ describe.skipIf(process.platform !== "darwin")("recording the tab in front", () 
       expect(await bed.until(() => !bed.active().length)).toBe(true)
       expect([...holding(bed.TEMP), ...holding(bed.DATA)]).toEqual([])
     }
+    // Also when the first event of the recording never arrived.
+    const lost = crypto.randomUUID()
+    bed.tell({ event: "input", sid: lost, macro: true, s: 4, t: Date.now(), v: "Zebra2Quill" })
     // Any other monitor's events are still in the shared file, where `monitor tail` reads them.
     const other = crypto.randomUUID()
     bed.tell({ event: "mon_start", sid: other, s: 0, t: Date.now(), tid: 7, url: URL, ins: "look at this" }); bed.tell({ event: "input", sid: other, s: 1, t: Date.now(), v: "Heron5" })
     expect(await bed.until(() => existsSync(join(bed.TEMP, "interceptor-events.jsonl")) && readFileSync(join(bed.TEMP, "interceptor-events.jsonl"), "utf8").includes("Heron5"))).toBe(true)
+    expect(readFileSync(join(bed.TEMP, "interceptor-events.jsonl"), "utf8")).not.toContain("Zebra2Quill")
+  }, 60_000)
+
+  test("the agent's better words reach the open review whole, and Discard after Stop takes the steps along", async () => {
+    const words: Array<Record<string, any>> = [], base = bed.pill.also!
+    bed.pill.also = a => { if (a.sub === "draft") words.push(a); return base(a) }
+    bed.agent(null, { title: "File a meal", labels: { 1: "Pick the category" } })
+    const { id } = data((await start()).out)
+    did("click", field("Meals", "button"))
+    expect(await bed.until(() => bed.pill.last()?.line === "Choose Meals")).toBe(true)
+    expect((await bed.cli(["macro", "record", "stop", "--json"])).code).toBe(0)
+    expect(await bed.until(() => words.length)).toBe(true)
+    // What the helper app's review cannot do without.
+    for (const key of ["id", "title", "name", "steps"]) expect(words[0].draft[key], key).toBeDefined()
+    bed.agent(null)
+    expect((await bed.cli(["macro", "record", "discard", id])).code).toBe(0)
+    expect(existsSync(join(bed.DATA, "drafts", `${id}.json`))).toBe(false)
   }, 60_000)
 
   test("a screen recording says at its start when the page in front is not recorded by itself", async () => {

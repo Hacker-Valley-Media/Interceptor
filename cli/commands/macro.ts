@@ -14,7 +14,7 @@ import { FLAG_INVENTORY } from "../normalize"
 import { active, order, type Entry } from "../macro/activity"
 import { sayStarted } from "../macro/detach"
 import { macroDetail, macroRows } from "../macro/facts"
-import { editMacro, LEVELS, readMacroFile, type Level, type MacroEdits } from "../macro/macro-file"
+import { commandLine, editMacro, LEVELS, readMacroFile, type Level, type MacroEdits } from "../macro/macro-file"
 import { deleteDraft, nameFor, readDraft, newestDraft, saveDraft } from "../macro/draft"
 import { discardRecording, endWhatIsLeft, recordingState, startRecording, stopRecording, tellRecording } from "../macro/record"
 import { runRecordsCommand } from "../macro/records"
@@ -205,8 +205,9 @@ export function applyStart<S extends Step>(steps: S[], opts: { url?: string; her
     try { parsed = new URL(opts.url) } catch { throw new Error(`--url '${opts.url}' is not a valid URL`) }
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error("--url must be an http or https URL")
     if (!opens) throw new Error("this macro has no opening `tab new` line to point at another URL; use --here to run it on the current tab")
-    const argv = ["tab", "new", opts.url, ...first.argv.slice(3)]
-    return [{ ...first, argv, text: `interceptor tab new ${JSON.stringify(opts.url)}` }, ...steps.slice(1)]
+    const at = first.argv.findIndex((a, i) => i > 1 && !a.startsWith("--"))
+    const argv = at < 0 ? [...first.argv, opts.url] : first.argv.with(at, opts.url)
+    return [{ ...first, argv, text: commandLine(argv) }, ...steps.slice(1)]
   }
   if (opts.here && opens) return steps.slice(1)
   return steps

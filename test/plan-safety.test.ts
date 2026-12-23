@@ -4,6 +4,7 @@ import { afterAll, describe, expect, test } from "bun:test"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { FLAG_INVENTORY } from "../cli/normalize"
 import { planProblems } from "../shared/plan-safety"
 import { captureShell } from "./helpers/shell-capture"
 
@@ -71,6 +72,13 @@ describe("interceptor run on a recorded plan", () => {
     const r = run(file)
     expect(r.code).toBe(1)
     expect(r.out).toContain("line 5 needs input that was not recorded")
+  })
+
+  test("a recorded ref is found where the command line finds it, with flags before it", () => {
+    for (const line of ["click --trusted e3", "click --at 5,5 e3", "type --secret=pw e3", "type --secret pw e3", "type --append e3 more", "dblclick --os e3"]) expect(planProblems(`interceptor ${line}`, "macro").map(p => p.kind), line).toEqual(["ref"])
+    for (const line of ['click --selector "e3"', 'click --trusted "button:Save"', 'type "textbox:Name" e3']) expect(planProblems(`interceptor ${line}`, "macro"), line).toEqual([])
+    // Every flag of these commands that takes a value is known here.
+    for (const command of ["click", "dblclick", "rightclick", "type"]) for (const flag of FLAG_INVENTORY.value[command]) expect(planProblems(`interceptor ${command} ${flag} "button:Save" e3`, "macro"), `${command} ${flag}`).toHaveLength(1)
   })
 
   test("text after -- is a value, even when it spells a scope flag or looks like a ref", () => {

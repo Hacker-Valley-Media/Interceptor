@@ -1,6 +1,6 @@
 // Uninstalling removes Interceptor's own files and keeps what the person made.
 import { expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { keepRecord, RecordWriter, verifyRecord } from "../cli/macro/sealed-records"
@@ -30,6 +30,16 @@ test.skipIf(process.platform === "win32")("a folder with neither is removed whol
   mkdirSync(join(dir, "macros"), { recursive: true })
   Bun.spawnSync(["/bin/bash", "-euo", "pipefail", "-c", `${remove}\nremove_user_folder "$1"`, "_", dir])
   expect(existsSync(dir)).toBe(false)
+  rmSync(home, { recursive: true, force: true })
+})
+
+test.skipIf(process.platform === "win32")("a folder that is a link to one kept elsewhere loses the link and nothing else", () => {
+  const home = mkdtempSync(join(tmpdir(), "interceptor-uninstall-")), dir = join(home, ".interceptor"), elsewhere = join(home, "dotfiles")
+  for (const f of ["macros/a.plan", "notes.txt"]) { mkdirSync(join(elsewhere, f, ".."), { recursive: true }); writeFileSync(join(elsewhere, f), "x") }
+  symlinkSync(elsewhere, dir)
+  expect(Bun.spawnSync(["/bin/bash", "-euo", "pipefail", "-c", `${remove}\nremove_user_folder "$1"`, "_", dir]).exitCode).toBe(0)
+  expect(existsSync(dir)).toBe(false)
+  expect(readdirSync(elsewhere).sort()).toEqual(["macros", "notes.txt"])
   rmSync(home, { recursive: true, force: true })
 })
 

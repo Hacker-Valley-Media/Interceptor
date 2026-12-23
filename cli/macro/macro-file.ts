@@ -18,6 +18,7 @@
  * only add a question or record that the person took one away.
  */
 import { commandWord } from "../commands/run"
+import { buildFilteredArgs } from "../global-flags"
 import { COMMAND_SPECS } from "../manifest"
 import { classify } from "../mcp/tiers"
 import { FLAG_INVENTORY, normalizeArgsSplit } from "../normalize"
@@ -226,13 +227,16 @@ export function askWord(name: string): string | undefined {
  * Whether a step waits for a person, by rule and never by an agent's judgement. `formButtons` are the names of the
  * buttons of the form an Enter goes to: the recorder knows them, a file does not, so it writes `#: ask` for that case.
  */
-export function askRule(argv: string[], formButtons: string[] = []): AskRule | undefined {
+export function askRule(words: string[], formButtons: string[] = []): AskRule | undefined {
+  // As the command itself reads them: `ios --json eval` is `ios eval`.
+  const argv = buildFilteredArgs(words)
   const command = commandWord(argv) ?? ""
   const at = argv.indexOf(command)
   const native = natives.has(command)
   const verb = native ? argv[at + 1] ?? "" : command
   const args = argv.slice(at + (native ? 2 : 1))
   const say = (word: string, why: string): AskRule => ({ yes: word[0].toUpperCase() + word.slice(1), why })
+  if (native && verb.startsWith("-")) return { yes: "Run it", why: `it is not certain what ${command} does with ${verb.slice(0, 40)} in front` }
 
   const surfaces = native ? [command as "macos" | "desktop" | "ios"] : ["browser", "local"] as const
   const tiers = surfaces.map(s => classify(s, verb, args).tier)
@@ -343,15 +347,14 @@ export function editMacro(text: string, e: MacroEdits): string {
     if (!s) throw new Error(`there is no step ${n}: this macro has ${file.steps.filter(x => x.n).length} steps (see: interceptor macro show)`)
     return s
   }
-  /** Index of the first line that belongs to the step: its own `#:` marks and the recorder's note about its ref. */
-  const start = (s: MacroStep): number => {
-    let i = s.line - 1
-    while (i > 0 && (MARK.test(lines[i - 1].trim()) || /^# ref e\d/.test(lines[i - 1]))) i--
-    return i
+  /** The lines above the step that are its own, as `readMacroFile` gives them to it: its `#:` marks, also over a blank line or a comment, and the recorder's note about its ref. */
+  const own = (s: MacroStep): number[] => {
+    const before = file.steps[file.steps.indexOf(s) - 1]?.line ?? 0
+    return lines.flatMap((l, i) => i >= before && i < s.line - 1 && (MARK.test(l.trim()) || /^# ref e\d/.test(l)) ? [i] : [])
   }
   const remark = (s: MacroStep, change: Pick<MacroStep, "label" | "mark">): void => {
     Object.assign(s, change)
-    for (let i = start(s); i < s.line - 1; i++) if (MARK.test(lines[i].trim())) out[i] = []
+    for (const i of own(s)) if (MARK.test(lines[i].trim())) out[i] = []
     out[s.line - 1] = [...markLines(s), out[s.line - 1].at(-1)!]
   }
   const rewrite = (s: MacroStep, argv: string[]): void => { s.argv = argv; out[s.line - 1] = [...out[s.line - 1].slice(0, -1), commandLine(argv)] }
@@ -381,7 +384,7 @@ export function editMacro(text: string, e: MacroEdits): string {
     rewrite(s, s.argv.with(at, e.retarget.to))
   }
   const dropped = new Set((e.drop ?? []).map(step))
-  for (const s of dropped) for (let i = start(s); i < s.line; i++) out[i] = []
+  for (const s of dropped) for (const i of [...own(s), s.line - 1]) out[i] = []
   const left = file.steps.filter(s => !dropped.has(s))
   // One that only opens a page and checks it has none to begin with, and runs.
   if (dropped.size && !left.some(s => s.n)) throw new Error("that would leave a macro with no steps")

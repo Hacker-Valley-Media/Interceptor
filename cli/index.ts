@@ -166,7 +166,8 @@ async function main() {
   const useWs = !carriesSecret && (globalArgs.includes("--ws") || isSaveCmd || (isScreenshotCmd && !globalArgs.includes("--no-ws")))
   const anyTab = globalArgs.includes("--any-tab")
   // `macro record start --tab front` names the tab someone is looking at, not an id.
-  const frontTab = globalArgs.includes("macro") && globalArgs[globalArgs.indexOf("--tab") + 1] === "front"
+  const [family, operation] = globalArgs.includes("macro") ? buildFilteredArgs(args) : []
+  const frontTab = family === "macro" && operation === "record" && globalArgs[globalArgs.indexOf("--tab") + 1] === "front"
   const globalTabId = frontTab ? undefined : parseTabFlag(globalArgs)
   const globalContextId = resolveContextId(globalArgs)
   // Explicit or automatic session scope is injected into every outgoing

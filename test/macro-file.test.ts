@@ -186,6 +186,16 @@ describe("changing a macro", () => {
     expect(inputOf(["type", "textbox:N", "--", "-5"])?.argv).toEqual(["type", "textbox:N", "--", "{{n}}"])
   })
 
+  test("a dropped step takes its marks along over a blank line and a comment, so the next step still asks", () => {
+    const next = readMacroFile(editMacro('#: no-ask\n\n# picked by hand\ninterceptor click "button:Meals"\ninterceptor click "button:Send"\n', { drop: [1] }))
+    expect(next.steps.map(s => [s.argv, s.mark, !!asksFirst(s, s.argv)])).toEqual([[["click", "button:Send"], undefined, true]])
+  })
+
+  test("a flag in front of a command does not hide what the command does", () => {
+    for (const line of ['ios eval "x"', 'ios --json eval "x"', '--json ios eval "x"', "ios --on phone eval x", 'macos --json sudo --secret a -- rm x']) expect(askRule(splitLine(line)), line).toBeDefined()
+    expect(askRule(splitLine("ios --json tree"))).toBeUndefined()
+  })
+
   test("a dropped step takes its marks and its input with it; numbers mean the macro before the change", () => {
     const next = editMacro(EXPENSE, { drop: [2], noAsk: [4] })
     expect(next).not.toContain("changes every week")

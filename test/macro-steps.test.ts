@@ -40,6 +40,24 @@ describe("steps from a page's events", () => {
     expect(steps).toHaveLength(2)
   })
 
+  test("one of two Delete buttons is pressed by its place and still asks", () => {
+    const [step] = browserSteps([start(), at("click", { r: "button", n: "Delete", ref: "e4", sel: "#row > button:nth-of-type(2)" })])
+    expect(step.argv).toEqual(["click", "--selector", "#row > button:nth-of-type(2)"])
+    expect(step.asks?.why).toBe('it presses "Delete"')
+  })
+
+  test("the same value in a field of the same name on the next page is a step of its own", () => {
+    const typedTwice = [["type", "textbox:Name", "Maya"], ["click", "button:Next"], ["type", "textbox:Name", "Maya"]]
+    // A new document, and a page that only changes its address.
+    for (const [typ, doc] of [["hard", "d2"], ["history", "d1"]]) {
+      expect(argv([start(), at("input", { ...field("Name"), v: "Maya" }), at("change", { ...field("Name"), v: "Maya" }), at("click", button("Next")), at("nav", { typ, u: "https://harbor.example/two" }, 200), at("input", { ...field("Name"), v: "Maya", doc }), at("change", { ...field("Name"), v: "Maya", doc })])).toEqual(typedTwice)
+    }
+  })
+
+  test("a field that is left after its own Enter changed the address is not typed into twice", () => {
+    expect(argv([start(), at("input", { ...field("Search", "searchbox"), v: "Maya" }), at("key", { ...field("Search", "searchbox"), kc: "Enter" }), at("nav", { typ: "history", u: "https://harbor.example/?q=Maya" }, 200), at("change", { ...field("Search", "searchbox"), v: "Maya" }), at("click", field("Maya", "link"))])).toEqual([["type", "searchbox:Search", "Maya"], ["keys", "Enter"], ["click", "link:Maya"]])
+  })
+
   test("boxes and lists are set to what they ended as, whatever was clicked on the way", () => {
     const tick = { ...field("Remember me", "checkbox"), kind: "checkbox" }, list = { ...field("Category", "combobox"), kind: "select" }
     expect(argv([start(), at("click", field("Remember me", "checkbox")), at("change", { ...tick, v: "true" }, 5), at("click", field("Category", "combobox")), at("change", { ...list, v: "ml", opt: "Meals" })])).toEqual([["check", "checkbox:Remember me", "true"], ["select", "combobox:Category", "ml"]])

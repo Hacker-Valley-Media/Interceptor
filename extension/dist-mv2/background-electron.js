@@ -2352,7 +2352,7 @@ async function handleCaptureStreamActions(action, tabId) {
 }
 
 // extension/src/page-channel.ts
-var prefix = "ihvcrekpbu";
+var prefix = "jftxojzawx";
 var CH = {
   net: `${prefix}.n`,
   captureRequest: `${prefix}.br`,
@@ -5437,6 +5437,7 @@ function emitMonEvent(session, kind, extra = {}, attachmentOverride) {
     type: "event",
     event: kind,
     sid: session.sessionId,
+    ...session.macro ? { macro: true } : {},
     ...session.taskId ? { taskId: session.taskId } : {},
     s: seq,
     t: Date.now(),
@@ -5482,6 +5483,8 @@ function switchToAttachment(session, nextAttachment, reason) {
     if (current.tabId !== nextAttachment.tabId) {
       activeSessionByTab.delete(current.tabId);
       sendDisarmToTab(current.tabId, current.documentId);
+      if (session.macro)
+        badge(current.tabId, "");
     }
   }
   activateAttachment(session, nextAttachment);

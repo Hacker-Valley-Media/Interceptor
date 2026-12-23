@@ -90,7 +90,9 @@ export function browserSteps(events: RecEvent[]): RecStep[] {
   /** `click "button:Save"`, or by selector, or nothing that would find it again. */
   const press = (ev: RecEvent, verb: "click" | "dblclick" | "rightclick"): RecStep => {
     if (ev.q) return add(ev, [verb, str(ev.q)])
-    if (ev.sel && verb === "click") return add(ev, ["click", "--selector", str(ev.sel), ...(ev.nth ? ["--nth", String(ev.nth)] : [])], { label: ev.n ? labelFor(["click", `${str(ev.r)}:${str(ev.n)}`]) : `Choose the ${str(ev.r) || "control"} without a name` })
+    // The selector does not say "Delete", and the person saw that it does.
+    const asks = ev.n ? askRule(["click", `${str(ev.r) || "button"}:${str(ev.n)}`]) : undefined
+    if (ev.sel && verb === "click") return add(ev, ["click", "--selector", str(ev.sel), ...(ev.nth ? ["--nth", String(ev.nth)] : [])], { ...(asks ? { asks } : {}), label: ev.n ? labelFor(["click", `${str(ev.r)}:${str(ev.n)}`]) : `Choose the ${str(ev.r) || "control"} without a name` })
     return add(ev, [], { todo: `enter this click by hand: ${nameless(ev)} has no name that finds it again`, label: `${verb === "click" ? "Choose" : verb === "dblclick" ? "Double-click" : "Right-click"} ${nameless(ev)}` })
   }
 
@@ -116,7 +118,7 @@ export function browserSteps(events: RecEvent[]): RecStep[] {
       }
       case "rclick": if (!ev.ni) press(ev, "rightclick"); break
       case "input": case "change": {
-        const id = targetId(ev), value = str(ev.v)
+        const id = `${str(ev.doc)} ${targetId(ev)}`, value = str(ev.v)
         if (ev.ni) break
         const kind = str(ev.kind)
         if (kind === "checkbox" || kind === "radio") {
@@ -129,8 +131,8 @@ export function browserSteps(events: RecEvent[]): RecStep[] {
           if (ev.event === "change") add(ev, [], { todo: `enter the file for ${nameless(ev)}: a page does not see where ${value || "it"} is kept`, label: `Attach ${value || "a file"}` })
           break
         }
-        // The field says its value once more when it is left. That is not another step.
-        if (values.get(id) === value && typing?.id !== id) break
+        // The field says its value once more when it is left. That is not another step. An input is: the next page can have a field of the same name.
+        if (ev.event === "change" && values.get(id) === value && typing?.id !== id) break
         values.set(id, value)
         if (MASKED.test(value)) {
           const step = typing?.id === id ? typing.step : add(ev, [], { todo: `type into ${str(ev.q) || nameless(ev)}: what was typed is hidden and was not recorded`, label: `Type the hidden value in ${nameless(ev)}`, masked: true })

@@ -243,8 +243,9 @@ export function classify(surface: Surface, verb: string, args: string[]): Classi
   if ((surface === "browser" || surface === "local") && verb === "macro") {
     const subcommand = args.find(a => MACRO_SUBCOMMANDS.has(a))
     if (subcommand === "record") {
-      const op = args.slice(args.indexOf("record") + 1).find(a => ["start", "pause", "resume", "stop", "discard", "status", "show"].includes(a))
-      return mk(op === "discard" ? "destructive" : op === "status" || op === "show" ? "read" : op === undefined || op === "start" ? "exec" : "mutate")
+      // One of these words can be a flag's value (`--title status start`), so the strictest of them counts.
+      const ops = args.slice(args.indexOf("record") + 1).filter(a => ["start", "pause", "resume", "stop", "discard", "status", "show"].includes(a))
+      return mk(!ops.length || ops.includes("start") ? "exec" : ops.includes("discard") ? "destructive" : ops.every(a => a === "status" || a === "show") ? "read" : "mutate")
     }
     if (subcommand === "run") return mk("exec")
     if (subcommand === "records" || subcommand === "verify") return mk("read")

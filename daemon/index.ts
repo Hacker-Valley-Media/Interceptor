@@ -969,9 +969,10 @@ function log(msg: string) {
   try { appendFileSync(LOG_PATH, line) } catch {}
 }
 
-/** Whether these events are what a person does while a macro is recorded. Its first event says so, and after a restart its saved session. */
+/** Whether these events are what a person does while a macro is recorded. The page's recorder says so with each one, the Mac's with its first, and after a restart the saved session does. */
 const macroSids = new Map<string, boolean>()
 function ofMacro(sid: string, data: Record<string, unknown>): boolean {
+  if (data.macro === true) { macroSids.set(sid, true); return true }
   const known = macroSids.get(sid)
   if (known !== undefined) return known
   let says: unknown, started = data.event === "mon_start" || data.ins !== undefined

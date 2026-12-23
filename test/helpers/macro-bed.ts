@@ -122,8 +122,8 @@ export async function macroBed() {
   writeFileSync(join(TEMP, "interceptor-bridge.pid"), String(process.pid))
 
   // ---- the agent: it answers with `target`, and leaves a mark when it is asked
-  const agent = (target: string | null): void => {
-    const said = JSON.stringify(JSON.stringify({ target }))
+  const agent = (target: string | null, words?: Record<string, unknown>): void => {
+    const said = JSON.stringify(JSON.stringify(words ?? { target }))
     writeFileSync(join(BIN, "claude"), `#!/bin/sh\ncat > "${TEMP}/asked"\necho '{"type":"system","subtype":"init","tools":[],"mcp_servers":[]}'\nprintf '%s\\n' '{"type":"result","is_error":false,"result":${said}}'\n`)
     chmodSync(join(BIN, "claude"), 0o755)
     rmSync(join(TEMP, "asked"), { force: true })

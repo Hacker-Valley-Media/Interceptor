@@ -162,6 +162,8 @@ function emitMonEvent(
     type: "event",
     event: kind,
     sid: session.sessionId,
+    // Said each time: the first event can be lost, and these must never reach the shared event file.
+    ...(session.macro ? { macro: true } : {}),
     ...(session.taskId ? { taskId: session.taskId } : {}),
     s: seq,
     t: Date.now(),
@@ -229,6 +231,7 @@ function switchToAttachment(
     if (current.tabId !== nextAttachment.tabId) {
       activeSessionByTab.delete(current.tabId)
       void sendDisarmToTab(current.tabId, current.documentId)
+      if (session.macro) badge(current.tabId, "")
     }
   }
 

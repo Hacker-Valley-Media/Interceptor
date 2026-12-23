@@ -180,6 +180,8 @@ describe("--url and --here on a plan built from a recorded session", () => {
     expect(out[0].argv).toEqual(["tab", "new", "https://groups.example.test/g/crochet?x=1&y=2"])
     expect(out[0].line).toBe(steps[0].line)
     expect(out.slice(1)).toEqual(steps.slice(1))
+    const [first] = applyStart(parseScript('interceptor tab new --reuse "https://old.example/"'), { url: "https://new.example/" })
+    expect([first.argv, first.text]).toEqual([["tab", "new", "--reuse", "https://new.example/"], 'interceptor tab new --reuse "https://new.example/"'])
   })
 
   test("--here drops the opening `tab new` and nothing else", () => {

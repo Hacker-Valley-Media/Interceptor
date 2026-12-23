@@ -87,6 +87,8 @@ remove_bridge_runtime_files() {
 # The person's macros, records and saved proofs stay. The rest of the folder is ours and goes.
 remove_user_folder() {
   local dir="$1" name kept=()
+  # Somebody keeps this folder elsewhere: the link goes, and nothing behind it is touched.
+  if [[ -L "$dir" ]]; then rm -f "$dir"; echo "    removed the link $dir; the folder it pointed to is as it was"; return 0; fi
   for name in macros records proof; do
     [[ -d "$dir/$name" && -n "$(ls -A "$dir/$name")" ]] && kept+=("$name")
   done

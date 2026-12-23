@@ -16,7 +16,7 @@ import { withoutMaskedKeystrokes } from "../commands/monitor"
 import { active, Activity, helper, helperHere, order, type ActivityState, type Entry, type Heard } from "./activity"
 import { deleteDraft, describeInBackground, draftPath, forgetSessions, newestDraft, readDraft, writeDraft, type Draft, type DraftStep } from "./draft"
 import { sayStarted, startAlone } from "./detach"
-import { headerLines, inputOf, markLines, type Level } from "./macro-file"
+import { askRule, headerLines, inputOf, markLines, type Level } from "./macro-file"
 import { ask, drawPage, paints, spotIn, type Scope } from "./pictures"
 import { dataDir, maskUrl, RecordWriter, sealLeftovers, stamp, type Picture } from "./sealed-records"
 import { macroSettings, type Extra, type Source } from "./settings"
@@ -342,7 +342,7 @@ class Recording {
     const open = target.tab && target.url ? [`interceptor tab new ${JSON.stringify(target.url)}`, "interceptor wait-stable"] : []
     const body = [
       `# Replay plan for session ${this.id}`, "", ...open,
-      ...stepLines(steps, { marks: s => markLines({ label: s.label, said: s.said, mark: s.asks && /Enter in a form/.test(s.asks.why) ? "ask" : undefined }) }),
+      ...stepLines(steps, { marks: s => markLines({ label: s.label, said: s.said, mark: s.asks && !askRule(s.argv) ? "ask" : undefined }) }),
     ].join("\n")
     const header = headerLines({ title, app: target.app, browser: this.browser, keep: o.keep, network: o.network, doneWhen })
     const text = formatMacro({ name: "recording", startUrl: target.url, session: this.id }, body).replace(/^(# Saved: .*)$/m, (_, line: string) => [line, ...header].join("\n"))
@@ -492,6 +492,9 @@ export async function discardRecording(id?: string): Promise<string> {
   if (now) {
     order(now.id, "discard")
     for (const until = Date.now() + 15_000; Date.now() < until && current(now.id); ) await Bun.sleep(50)
+    if (current(now.id)) throw new Error(`the recording ${now.id} has not ended yet, so it is not thrown away; try again: interceptor macro record discard ${now.id}`)
+    // It was being stopped when this came, and wrote its steps down.
+    if (existsSync(draftPath(now.id))) deleteDraft(now.id, true)
     return now.id
   }
   await endTheDead()

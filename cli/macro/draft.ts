@@ -135,5 +135,6 @@ export async function describeInBackground(draft: Draft, pageText: string): Prom
   }).catch(() => null)
   if (!words || !existsSync(draftPath(draft.id))) return // saved or thrown away meanwhile
   writeDraft(applyWords(draft, words.by, words.described))
-  await helper("draft", { id: draft.id, draft: readDraft(draft.id) })
+  const now = readDraft(draft.id)
+  await helper("draft", { id: draft.id, draft: { name: nameFor(now.title), ...now } })
 }

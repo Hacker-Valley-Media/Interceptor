@@ -188,6 +188,9 @@ describe("masking", () => {
       ["password: hunter22, next", "password: [masked], next"],
       ['{"token":"a\\"b c","page":2}', '{"token":"[masked]","page":2}'],
       ['"{\\"api_key\\":\\"abc d\\"}"', '"{\\"api_key\\":\\"[masked]\\"}"'],
+      // JSON in a JSON string, with a quote and with a backslash in the value.
+      [JSON.stringify(JSON.stringify({ token: 'pre"suffix-stays-hidden', page: 2 })), '"{\\"token\\":\\"[masked]\\",\\"page\\":2}"'],
+      [JSON.stringify(JSON.stringify({ token: "ends\\", page: 2 })), '"{\\"token\\":\\"[masked]\\",\\"page\\":2}"'],
       ["Cookie: a=b; c=d\nHost: x", "Cookie: [masked]\nHost: x"],
       ["Authorization: Basic abc", "Authorization: [masked]"],
       ["sent Bearer abc123def456", "sent Bearer [masked]"],
