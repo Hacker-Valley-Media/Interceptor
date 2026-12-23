@@ -58,6 +58,13 @@ describe("steps from a page's events", () => {
     expect(argv([start(), at("input", { ...field("Search", "searchbox"), v: "Maya" }), at("key", { ...field("Search", "searchbox"), kc: "Enter" }), at("nav", { typ: "history", u: "https://harbor.example/?q=Maya" }, 200), at("change", { ...field("Search", "searchbox"), v: "Maya" }), at("click", field("Maya", "link"))])).toEqual([["type", "searchbox:Search", "Maya"], ["keys", "Enter"], ["click", "link:Maya"]])
   })
 
+  test("a page's own list and slider, with the events a browser sends: one step each, and the same choice again counts", () => {
+    const list = { ...field("Meal", "combobox"), kind: "select", opt: "Meals" }, level = field("Level", "slider")
+    const choose = (): RecEvent[] => [at("input", { ...list, v: "" }), at("change", { ...list, v: "ml" }, 2), at("click", field("Meal", "combobox"), 1)]
+    expect(argv([start(), ...choose(), at("input", { ...level, v: "8" }), at("change", { ...level, v: "8" }, 40), at("click", level, 1), at("click", button("Add")), ...choose(), at("click", button("Add"))]))
+      .toEqual([["select", "combobox:Meal", "ml"], ["type", "slider:Level", "8"], ["click", "button:Add"], ["select", "combobox:Meal", "ml"], ["click", "button:Add"]])
+  })
+
   test("boxes and lists are set to what they ended as, whatever was clicked on the way", () => {
     const tick = { ...field("Remember me", "checkbox"), kind: "checkbox" }, list = { ...field("Category", "combobox"), kind: "select" }
     expect(argv([start(), at("click", field("Remember me", "checkbox")), at("change", { ...tick, v: "true" }, 5), at("click", field("Category", "combobox")), at("change", { ...list, v: "ml", opt: "Meals" })])).toEqual([["check", "checkbox:Remember me", "true"], ["select", "combobox:Category", "ml"]])

@@ -3,6 +3,7 @@ import { getShadowRoot } from "../element-discovery"
 import { getOrAssignRef } from "../ref-registry"
 import { isSensitive, markSensitive } from "../sensitive"
 import { markDocumentEdited } from "../document-edits"
+import { targetOf } from "./click"
 
 type Action = { type: string; [key: string]: unknown }
 type ActionResult = { success: boolean; error?: string; warning?: string; data?: unknown; delivered?: boolean }
@@ -133,8 +134,9 @@ export async function handleSubmitForm(action: Action): Promise<ActionResult> {
 }
 
 export async function handleSelectOption(action: Action): Promise<ActionResult> {
-  const el = resolveElement(action.index as number | undefined, action.ref as string | undefined) as HTMLSelectElement | null
-  if (!el) return staleElementError(action, "selected")
+  const found = targetOf(action, "selected")
+  if (!(found instanceof Element)) return found
+  const el = found as HTMLSelectElement
   if (el.tagName !== "SELECT") return { success: false, error: "select requires a native <select>; use click/read for a custom dropdown" }
   if (typeof action.value !== "string") return { success: false, error: "select requires an option value or label" }
   if (el.matches(":disabled") || el.getAttribute("aria-disabled") === "true") return { success: false, error: "select is disabled" }

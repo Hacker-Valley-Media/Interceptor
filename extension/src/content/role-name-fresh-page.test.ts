@@ -6,7 +6,7 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator"
 
 try { GlobalRegistrator.register() } catch { /* already registered by another test file */ }
 beforeAll(() => { ;(globalThis as any).chrome = { runtime: { onMessage: { addListener() {} } } } })
-afterEach(() => { document.body.innerHTML = "" })
+afterEach(() => { document.body.innerHTML = ""; delete (document as any).__interceptorEdited })
 
 // happy-dom has no layout; the visibility checks need a rendered box.
 function render(html: string): void {
@@ -47,6 +47,19 @@ describe("role:name on a page that was never read", () => {
     for (const id of ["a", "b"]) document.getElementById(id)!.addEventListener("dblclick", () => fired.push(id))
     expect((await handleDblclick(parseActionsCommand(["dblclick", "button:Delete"], 1))).success).toBe(true)
     expect(fired).toEqual(["b"])
+  })
+
+  test("select finds a list by its name, as the CLI sends it, and refuses anything else of that name", async () => {
+    const { handleSelectOption } = await import("./actions/type")
+    const { parseActionsCommand } = await import("../../../cli/commands/actions")
+    render('<select aria-label="Meal"><option value="">Pick one</option><option value="ml">Meals</option></select><button>Archive</button>')
+    // happy-dom has no live selectedOptions, as in actions/type.test.ts.
+    const list = document.querySelector("select")!
+    Object.defineProperty(list, "selectedOptions", { get: () => Array.from(list.options).filter(o => o.selected) })
+    expect(await handleSelectOption(parseActionsCommand(["select", "combobox:Meal", "ml"], 1))).toMatchObject({ success: true, data: { value: "ml", changed: true } })
+    expect(list.value).toBe("ml")
+    expect(await handleSelectOption(parseActionsCommand(["select", "combobox:Lunch", "ml"], 1))).toMatchObject({ success: false, error: "no element matching combobox:Lunch" })
+    expect((await handleSelectOption(parseActionsCommand(["select", "button:Archive", "ml"], 1))).error).toContain("requires a native <select>")
   })
 
   test("two controls with one name are refused, not guessed", async () => {

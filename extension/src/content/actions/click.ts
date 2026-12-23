@@ -75,8 +75,8 @@ export async function handleClickSelector(action: Action): Promise<ActionResult>
   return { success: true, data: msg, refId: clickedRef }
 }
 
-/** The element a dblclick or rightclick names: by ref or index, or by `role:name` (the CLI sends it as `semantic`), as click and type resolve it. */
-function targetOf(action: Action, done: string): Element | ActionResult {
+/** The element a dblclick, rightclick or select names: by ref or index, or by `role:name` (the CLI sends it as `semantic`), as click and type resolve it. */
+export function targetOf(action: Action, done: string): Element | ActionResult {
   const { role, name } = (action.semantic ?? action) as { role?: string; name?: string }
   if (action.ref === undefined && action.index === undefined && (name !== undefined || role !== undefined)) {
     assignInteractiveRefs()

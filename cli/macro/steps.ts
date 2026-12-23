@@ -64,6 +64,7 @@ function boxOf(ev: RecEvent): Pick<RecStep, "at"> {
 }
 
 const targetId = (ev: RecEvent): string => str(ev.q) || str(ev.sel) + (ev.nth ?? "") || `${str(ev.r)}:${str(ev.n)}:${str(ev.ref)}`
+const fieldId = (ev: RecEvent): string => `${str(ev.doc)} ${targetId(ev)}`
 
 /** The steps of one browser recording. `skipSynthetic` is off when the person did nothing: then an agent's own clicks are the recording. */
 export function browserSteps(events: RecEvent[]): RecStep[] {
@@ -73,6 +74,7 @@ export function browserSteps(events: RecEvent[]): RecStep[] {
   const steps: RecStep[] = []
   /** The value each field was left with. */
   const values = new Map<string, string>()
+  const lists = new Set(list.filter(e => e.event === "change" && e.kind === "select").map(fieldId))
   let url = str(list.find(e => e.event === "mon_start")?.url)
   let typing: { id: string; step: RecStep } | undefined
 
@@ -104,6 +106,8 @@ export function browserSteps(events: RecEvent[]): RecStep[] {
         const next = list.slice(i + 1).find(e => e.event === "change" || e.event === "input" || e.event === "click")
         // A click into a field, on a list that then gets a value, or on a box that then is ticked: the value says it.
         if (TEXT_ROLES.has(str(ev.r))) break
+        // The click on a page's own list comes after the choice, the one on a slider after its value.
+        if (lists.has(fieldId(ev)) || (ev.r === "slider" && values.has(fieldId(ev)))) break
         if (next && next.event !== "click" && targetId(next) === targetId(ev) && ["select", "checkbox", "radio", "file"].includes(str(next.kind))) break
         if (ev.r === "checkbox" || ev.r === "radio" || str(ev.r) === "combobox") {
           if (list.slice(i + 1).some(e => e.event === "change" && targetId(e) === targetId(ev) && (e.t ?? 0) - t < 300_000 && ["select", "checkbox", "radio"].includes(str(e.kind)))) break
@@ -118,7 +122,7 @@ export function browserSteps(events: RecEvent[]): RecStep[] {
       }
       case "rclick": if (!ev.ni) press(ev, "rightclick"); break
       case "input": case "change": {
-        const id = `${str(ev.doc)} ${targetId(ev)}`, value = str(ev.v)
+        const id = fieldId(ev), value = str(ev.v)
         if (ev.ni) break
         const kind = str(ev.kind)
         if (kind === "checkbox" || kind === "radio") {
@@ -131,8 +135,10 @@ export function browserSteps(events: RecEvent[]): RecStep[] {
           if (ev.event === "change") add(ev, [], { todo: `enter the file for ${nameless(ev)}: a page does not see where ${value || "it"} is kept`, label: `Attach ${value || "a file"}` })
           break
         }
+        // A list says "input" without a value and then "change" with the choice. Every change is a choice, also the same one again on an emptied form.
+        if (kind === "select" && ev.event !== "change") break
         // The field says its value once more when it is left. That is not another step. An input is: the next page can have a field of the same name.
-        if (ev.event === "change" && values.get(id) === value && typing?.id !== id) break
+        if (ev.event === "change" && kind !== "select" && values.get(id) === value && typing?.id !== id) break
         values.set(id, value)
         if (MASKED.test(value)) {
           const step = typing?.id === id ? typing.step : add(ev, [], { todo: `type into ${str(ev.q) || nameless(ev)}: what was typed is hidden and was not recorded`, label: `Type the hidden value in ${nameless(ev)}`, masked: true })

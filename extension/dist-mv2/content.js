@@ -11,7 +11,7 @@ var __esm = (fn, res, err) => () => {
 };
 
 // extension/src/page-channel.ts
-var prefix = "jftxojzawx", CH;
+var prefix = "kmvthutobi", CH;
 var init_page_channel = __esm(() => {
   CH = {
     net: `${prefix}.n`,
@@ -2763,9 +2763,10 @@ async function handleSubmitForm(action) {
   return { success: true, data: { submitted: true, action: form.getAttribute("action") ?? "", method: (form.getAttribute("method") || "get").toLowerCase(), submitter: submitter ? (submitter.value || submitter.textContent || "").trim() : null } };
 }
 async function handleSelectOption(action) {
-  const el = resolveElement(action.index, action.ref);
-  if (!el)
-    return staleElementError(action, "selected");
+  const found = targetOf(action, "selected");
+  if (!(found instanceof Element))
+    return found;
+  const el = found;
   if (el.tagName !== "SELECT")
     return { success: false, error: "select requires a native <select>; use click/read for a custom dropdown" };
   if (typeof action.value !== "string")
