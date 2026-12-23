@@ -1,0 +1,169 @@
+/**
+ * cli/macro/steps-mac.ts: steps from the Mac's recorder, and one list from two recorders.
+ *
+ * A control is pressed by its role and name (`AXButton:Save`), which the CLI looks up in the app when the step runs
+ * (cli/lib/mac-name.ts). One known only by where it was on the screen is flagged and never replayed: the window can
+ * be somewhere else the next time, and the click would land on another thing.
+ */
+import { readSessionEvents } from "../../shared/monitor-artifacts"
+import { askRule, labelFor, markLines } from "./macro-file"
+import { keyWords, stepLines, type RecEvent, type RecStep } from "./steps"
+
+const str = (v: unknown): string => typeof v === "string" ? v : ""
+/** Clicking in these only puts the cursor there; what is typed is its own step. */
+const TEXT = /^AX(?:TextArea|TextField|SearchField|ComboBox)$/
+const MENU = /^AX(?:MenuBarItem|MenuItem|Menu|MenuBar)$/
+/** The app's own background. */
+const NOTHING = /^AX(?:Window|ScrollArea|SplitGroup|Splitter|Application|ScrollBar|WebArea|Unknown)$/
+/** A browser says this of a click anywhere in a page while nothing has asked for the page's controls. */
+const PAGE = /^AX(?:ScrollArea|WebArea)$/
+/** The same browsers as in the helper app, and Firefox, which the page's own recorder never covers. */
+const BROWSER = /^(?:com\.google\.chrome|com\.brave\.browser|com\.microsoft\.edgemac|com\.apple\.safari|company\.thebrowser|com\.vivaldi|com\.operasoftware|org\.chromium|org\.mozilla)/i
+export const isBrowser = (bundleId: unknown): boolean => BROWSER.test(str(bundleId))
+const KEYS: Record<string, string> = { "\r": "Return", "\u0003": "Enter", "\u001b": "Escape", "\t": "Tab", "\u0019": "Tab", "\u007f": "Backspace", "\uf728": "Delete", "\uf700": "Up", "\uf701": "Down", "\uf702": "Left", "\uf703": "Right", "\uf729": "Home", "\uf72b": "End", "\uf72c": "PageUp", "\uf72d": "PageDown" }
+const SHORTCUT_MS = 250
+/** An app's own report of a new value follows the key within this time. */
+const VALUE_MS = 1500
+
+/** The recorder's own look at the control under the pointer, and at its window. */
+function boxOf(ev: RecEvent): Pick<RecStep, "at"> {
+  const b = ev.box as number[] | undefined
+  if (!Array.isArray(b) || b.length !== 8 || !(b[6] > 0) || !(b[7] > 0)) return {}
+  return { at: { box: { x: b[0], y: b[1], w: b[2], h: b[3] }, window: { x: b[4], y: b[5], w: b[6], h: b[7] } } }
+}
+
+/** "Meta+Shift+s" as the recorder writes it, in modifiers and one key by name. */
+function readKey(kc: string): { mods: string[]; key: string; char: string } | undefined {
+  const m = /^((?:(?:Meta|Control|Alt|Shift)\+)*)([\s\S]+)$/.exec(kc)
+  if (!m || /^key#/.test(m[2])) return undefined
+  return { mods: m[1].split("+").filter(Boolean), key: KEYS[m[2]] ?? m[2], char: m[2] in KEYS || /[\uf700-\uf8ff]/.test(m[2]) ? "" : m[2] }
+}
+
+export function macSteps(events: RecEvent[], skip: (ev: RecEvent) => boolean = () => false): RecStep[] {
+  const steps: RecStep[] = []
+  const list = events.filter(e => !skip(e)).sort((a, b) => (a.t ?? 0) - (b.t ?? 0) || (a.s ?? 0) - (b.s ?? 0))
+  let app = "", menu = "", shortcutAt = -Infinity, choiceAt = -Infinity, secret = false
+  let typing: { step: RecStep; text: string } | undefined
+
+  const add = (ev: RecEvent, argv: string[], label: string, more: Partial<RecStep> = {}): RecStep => {
+    const step: RecStep = { key: `${str(ev.sid)}:mac:${ev.s ?? ev.t}`, t: ev.t ?? 0, until: ev.t ?? 0, argv, label, where: app || undefined, settle: false, native: true, net: [], notes: [], ...boxOf(ev), ...(argv.length ? { asks: askRule(argv) } : {}), ...more }
+    steps.push(step)
+    typing = undefined
+    return step
+  }
+  const inApp = (argv: string[]): string[] => app ? [...argv, "--app", app] : argv
+  const typed = (ev: RecEvent, text: string): void => {
+    const step = typing?.step ?? add(ev, [], "")
+    step.argv = inApp(["macos", "type", text])
+    step.label = labelFor(["type", text]).replace(/^Type (.*)$/s, "Type $1")
+    step.until = ev.t ?? step.until
+    typing = { step, text }
+  }
+
+  for (const ev of list) {
+    const t = ev.t ?? 0, now = str(ev.app)
+    let role = str(ev.r), name = str(ev.n).trim()
+    if (now && now !== app && ["click", "rclick", "dblclick", "key", "frontmost"].includes(str(ev.event))) {
+      app = now
+      // Not on a key: it can be the first one into a password field of an app that just came to the front.
+      if (ev.event !== "key") secret = false
+      add(ev, ["macos", "open", app], `Open ${app}`)
+    }
+    switch (ev.event) {
+      case "click": case "dblclick": case "rclick": {
+        if (role === "AXMenuBarItem") { menu = name; break }
+        if (role === "AXMenuItem" && ev.event === "click") {
+          const path = Array.isArray(ev.mp) ? ev.mp.map(String) : menu && name ? [menu, name] : []
+          menu = ""
+          choiceAt = t
+          if (path.length > 1) add(ev, inApp(["macos", "menu", ...path]), `Choose ${path.join(" > ")}`)
+          else add(ev, [], `Choose ${name || "from a menu"}`, { todo: `enter this choice by hand: ${name || "it"} came from a menu that has no name` })
+          break
+        }
+        // An icon or a word inside a button is the button.
+        if (!name && ev.pn) { role = str(ev.pr); name = str(ev.pn).trim() }
+        const page = PAGE.test(role) && isBrowser(ev.bundleId)
+        if (MENU.test(role) || (NOTHING.test(role) && !page) || (TEXT.test(role) && ev.event === "click")) { typing = undefined; break }
+        const flags = ev.event === "dblclick" ? ["--double"] : ev.event === "rclick" ? ["--right"] : []
+        if (ev.event === "dblclick" && steps.at(-1)?.argv[2] === `${role}:${name}` && t - steps.at(-1)!.t < 700) steps.pop()
+        const words = ev.event === "dblclick" ? "Double-click" : ev.event === "rclick" ? "Right-click" : ""
+        if (page) add(ev, [], `${words || "Click"} something without a name in ${app || "the browser"}`, { todo: `enter this click by hand: the page in ${app || "the browser"} was not recorded by itself, so what was clicked there has no name` })
+        else if (role && name) add(ev, inApp(["macos", "click", `${role}:${name}`, ...flags]), words ? `${words} ${name}` : labelFor(["click", `${role === "AXLink" ? "link" : "button"}:${name}`]))
+        else add(ev, [], `${words || "Click"} something without a name in ${app || "the app"}`, { todo: `enter this click by hand: the ${role.replace(/^AX/, "").toLowerCase() || "control"} in ${app || "the app"} has no name, only a place on the screen` })
+        break
+      }
+      case "menu_select": {
+        // A shortcut also reports the menu item it stands for.
+        if (t - shortcutAt < SHORTCUT_MS || t - choiceAt < VALUE_MS || !name) break
+        const top = menu
+        menu = ""
+        if (top) add(ev, inApp(["macos", "menu", top, name]), `Choose ${top} > ${name}`)
+        else add(ev, [], `Choose ${name}`, { todo: `enter this choice by hand: ${name} came from a menu that has no name` })
+        break
+      }
+      case "focus":
+        if (role && !MENU.test(role)) secret = /Secure/.test(role) || /Secure/.test(str(ev.sr))
+        break
+      case "input": case "change": {
+        const value = str(ev.v)
+        if (/^\*\*\*.*\*\*\*$/s.test(value)) {
+          secret = true
+          // Keys that came before the field said that it hides them are the hidden value too.
+          if (typing && t - typing.step.until < VALUE_MS) { steps.pop(); typing = undefined }
+          if (!steps.at(-1)?.masked) add(ev, [], `Type the hidden value${name ? ` in ${name}` : ""}`, { masked: true, todo: `type into ${name || "the password field"} in ${app}: what was typed is hidden and was not recorded` })
+          else steps.at(-1)!.until = t
+          break
+        }
+        // A named field says its whole value, which is surer than the keys that made it.
+        if (!typing || !TEXT.test(role) || !name || t - typing.step.until > VALUE_MS || value.endsWith("…") && value.length > 256) break
+        typing.step.argv = inApp(["macos", "type", `${role}:${name}`, value])
+        typing.step.label = labelFor(["type", `textbox:${name}`, value])
+        break
+      }
+      case "key": {
+        const k = readKey(str(ev.kc))
+        if (!k || secret) break
+        const held = k.mods.filter(m => m !== "Shift")
+        if (!held.length && k.char) { typed(ev, (typing?.text ?? "") + k.char); break }
+        // Option makes letters too ("å"), which the recorder does not see. The app's own value says them when it has a name.
+        if (held.length === 1 && held[0] === "Alt" && k.char) { typed(ev, (typing?.text ?? "") + k.char); typing!.step.todo ??= undefined; break }
+        if (!k.mods.length && k.key === "Backspace" && typing && typing.text) { typed(ev, [...typing.text].slice(0, -1).join("")); if (!typing!.text) { steps.pop(); typing = undefined } break }
+        if (held.length) shortcutAt = t
+        const combo = [...k.mods, k.char ? k.key.toLowerCase() : k.key].join("+")
+        add(ev, inApp(["macos", "keys", combo]), `Press ${keyWords(combo, "darwin")}`)
+        break
+      }
+    }
+  }
+  return steps
+}
+
+/**
+ * What happened in the page that has its own recorder is taken from that one: the Mac's recorder saw the same click
+ * and the same keys, by other names. Everything else is put in order of time.
+ */
+export function mergeSteps(page: RecStep[], pageEvents: RecEvent[], mac: RecEvent[], browser?: { bundleId: string }): RecStep[] {
+  if (!mac.length) return page
+  const acts = pageEvents.filter(e => ["click", "dblclick", "rclick", "key", "input", "change"].includes(str(e.event)) && e.tr !== false).map(e => e.t ?? 0)
+  const seen = (t: number, within: number): boolean => { let lo = 0, hi = acts.length; while (lo < hi) { const m = (lo + hi) >> 1; if (acts[m] < t - within) lo = m + 1; else hi = m } return lo < acts.length && acts[lo] <= t + within }
+  acts.sort((a, b) => a - b)
+  // The page hears a click when the button is let go, which can be long after it was pressed.
+  const ups = mac.filter(e => e.event === "mouseup").map(e => e.t ?? 0).sort((a, b) => a - b)
+  const own = (e: RecEvent): boolean => {
+    if (!browser || !acts.length) return false
+    const up = /click$/.test(str(e.event)) ? ups.find(t => t >= (e.t ?? 0)) : undefined
+    if (up !== undefined && str(e.bundleId) === browser.bundleId && seen(up, 400)) return true
+    if (str(e.bundleId) === browser.bundleId || (!e.bundleId && ["input", "change", "focus"].includes(str(e.event)))) return seen(e.t ?? 0, str(e.event) === "input" ? 1000 : 400)
+    return false
+  }
+  const native = macSteps(mac, own)
+  // Going to the browser is not a step when what was done there was done in the page.
+  const real = native.filter((s, i) => !(browser && s.argv[1] === "open" && (native[i + 1]?.argv[1] === "open" || !native[i + 1] || page.some(p => p.t >= s.t && p.t <= (native[i + 1]?.t ?? Infinity))) && s.where && native.filter(x => x.where === s.where).every(x => x.argv[1] === "open")))
+  return [...page, ...real].sort((a, b) => a.t - b.t)
+}
+
+/** A recording made with `macos monitor`, as the lines of a macro. */
+export function macPlan(sid: string): string {
+  const steps = macSteps(readSessionEvents(sid) as RecEvent[])
+  return [`# Replay plan for session ${sid}`, "", ...stepLines(steps, { marks: s => markLines({ label: s.label }) })].join("\n")
+}

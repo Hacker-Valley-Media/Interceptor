@@ -139,3 +139,17 @@ describe("content monitor masks secret-typed fields of every kind", () => {
     }
   })
 })
+
+test("a macro's messages and a monitor's events are logged without what the person typed", () => {
+  const typed = "Type Zebra2Quill in Merchant"
+  const rows = [
+    actionLogSummary({ id: "r1", kind: "recording", phase: "recording", line: typed, type: "macos_macro", sub: "show" }),
+    actionLogSummary({ type: "macos_macro", sub: "draft", id: "r1", draft: { title: typed } }),
+    actionLogSummary({ type: "macro", op: "progress", runId: "u1", step: 2, total: 4, label: typed }),
+    inboundLogSummary({ type: "event", event: "input", sid: "s1", s: 4, v: "Zebra2Quill" }),
+  ]
+  for (const row of rows) expect(row).not.toContain("Zebra2Quill")
+  expect(JSON.parse(rows[0])).toEqual({ type: "macos_macro", sub: "show", id: "r1", kind: "recording", phase: "recording" })
+  expect(JSON.parse(rows[2])).toEqual({ type: "macro", op: "progress", runId: "u1", step: 2, total: 4 })
+  expect(actionLogSummary({ type: "click", ref: "e5" })).toBe('{"type":"click","ref":"e5"}')
+})

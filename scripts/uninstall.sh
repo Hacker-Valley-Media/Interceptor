@@ -84,6 +84,21 @@ remove_bridge_runtime_files() {
   rm -f "$USER_RUNTIME_DIR"/interceptor-bridge.sock "$USER_RUNTIME_DIR"/interceptor-bridge.pid "$USER_RUNTIME_DIR"/interceptor-bridge.lock
 }
 
+# The person's macros, records and saved proofs stay. The rest of the folder is ours and goes.
+remove_user_folder() {
+  local dir="$1" name kept=()
+  for name in macros records proof; do
+    [[ -d "$dir/$name" && -n "$(ls -A "$dir/$name")" ]] && kept+=("$name")
+  done
+  if [[ ${#kept[@]} -eq 0 ]]; then rm -rf "$dir"; return 0; fi
+  for name in "$dir"/* "$dir"/.[!.]*; do
+    [[ -e "$name" || -L "$name" ]] || continue
+    case " ${kept[*]} " in *" $(basename "$name") "*) ;; *) rm -rf "$name" ;; esac
+  done
+  echo "    kept what you made: ${kept[*]} in $dir"
+  echo "    delete that folder yourself if you no longer want it"
+}
+
 # ── Bridge-only path (downgrade) ──────────────────────────────────────────────
 if [[ "$BRIDGE_ONLY" == "1" ]]; then
   echo "==> Downgrading to browser-only mode (--bridge-only)..."
@@ -202,8 +217,8 @@ if [[ "$PLATFORM" == "Darwin" ]]; then
   done
 fi
 
-echo "==> Removing legacy CLI install directory if present..."
-rm -rf "$USER_HOME/.interceptor"
+echo "==> Removing Interceptor's own files in $USER_HOME/.interceptor..."
+remove_user_folder "$USER_HOME/.interceptor"
 
 echo "==> Removing legacy shell PATH hooks if present..."
 for target in "$USER_HOME/.zprofile" "$USER_HOME/.zshrc" "$USER_HOME/.bash_profile" "$USER_HOME/.bashrc"; do

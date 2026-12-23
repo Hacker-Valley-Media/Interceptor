@@ -12,7 +12,7 @@
  */
 import { splitLine } from "./plan-words"
 
-export type PlanProblem = { line: number; kind: "ref" | "manual" | "scope"; message: string }
+export type PlanProblem = { line: number; kind: "ref" | "manual" | "scope" | "place"; message: string }
 
 /** A saved macro is always checked strictly; a plain `run` script only where the text says it was recorded. */
 export type PlanMode = "macro" | "recorded"
@@ -54,6 +54,18 @@ function stepShape(argv: string[]): { command?: string; args: string[]; scoped: 
 const TYPE_BARE_FLAGS = new Set(["--append", "--user", "--trusted", "--os"])
 const TYPE_VALUE_FLAGS = new Set(["--secret", "--browser-login", "--browser"])
 
+const MAC_SCOPE = new Set(["--window", "--pid"])
+
+/** A Mac step that would act on whatever is in that place, or under that number, the next time. */
+function macProblem(args: string[]): { kind: PlanProblem["kind"]; why: string } | undefined {
+  const [verb, target = ""] = args
+  if (!["click", "type", "keys", "scroll", "drag", "act"].includes(verb)) return undefined
+  if (verb === "drag" || (verb === "click" && (/^-?\d+(?:\.\d+)?,-?\d+/.test(target) || !target || target.startsWith("--")))) return { kind: "place", why: "acts on a place on the screen, where something else can be the next time; use the control's name, such as AXButton:Save" }
+  if (REF_RE.test(target) && (verb !== "type" || (args[2] !== undefined && !args[2].startsWith("--"))) || args.includes("--ref")) return { kind: "ref", why: "acts on a recorded element ref, which can be a different element on replay; use the control's name, such as AXButton:Save" }
+  if (args.some(a => MAC_SCOPE.has(a.split("=", 1)[0]))) return { kind: "scope", why: "aims at a recorded window or process, which does not exist in the run that replays it; use --app" }
+  return undefined
+}
+
 /** The element a step acts on: `type` takes its own flags before the target (`type --append e3 text`), the other actions take the first argument. */
 function targetOf(command: string, args: string[]): string {
   if (command !== "type") return args[0] ?? ""
@@ -88,6 +100,8 @@ export function planProblems(text: string, mode: PlanMode): PlanProblem[] {
     if (target && REF_RE.test(target) && (mode === "macro" || fromMarker)) {
       out.push({ line, kind: "ref", message: `line ${line} (${command} ${target}) acts on a recorded element ref, which can match a different element on replay; record it again on a page where the element has an accessible name, or replace it with a role:name target` })
     }
+    const mac = mode === "macro" && command === "macos" ? macProblem(args) : undefined
+    if (mac) out.push({ line, kind: mac.kind, message: `line ${line} (${t.slice(0, 80)}) ${mac.why}` })
     const recordedTab = mode === "macro" ? scoped.length > 0 : scoped.includes("--tab")
     const tabCommand = command === "tab" && ["switch", "close", "keepalive", "duplicate"].includes(args[0] ?? "") && /^\d+$/.test(args[1] ?? "")
     if (recordedTab || tabCommand) {

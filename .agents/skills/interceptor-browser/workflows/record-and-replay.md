@@ -56,6 +56,22 @@ interceptor monitor export <sid> --json            # Raw JSONL (for piping into 
 
 **The `--plan` export is the most useful artifact.** It collapses raw events into the minimum steps needed to reproduce the flow — selectors, values, waits — without the noise of mousemove tracks and intermediate keystrokes.
 
+## A task the person shows you once
+
+"Watch what I do and then repeat it" is four commands. The person does the task between the first and the second:
+
+```bash
+interceptor macro record start --tab front --any-tab     # the tab they are looking at; add --mic when they want to explain as they go
+interceptor macro record stop                            # when they say they are done: the steps in words, and the recording's id
+interceptor macro save file-expense --input 2 --done-when "Sent for approval"   # step 2's value is asked for each time
+interceptor macro run file-expense --set amount=22.10
+```
+
+- Start a recording only when the person asked for it. It is their own tab, which is what `--any-tab` says. Read the steps back to them before you save.
+- `run` waits for a person before a step that sends, buys, deletes or runs code. Exit code 3 names what it needs: a `--set`, or a person. Do not take the question off with `--no-ask` unless they tell you to.
+- Exit code 0 with a finish text means the text was on the page. 4 means every step ran and the text was not there: read the page before you say it worked.
+- **When the request goes beyond the saved inputs** ("the episode before that one"), do not bend the macro. Read it with `interceptor macro show <name>` and follow its steps yourself, changing what the request changes.
+
 ## Replay
 
 Check for a saved macro first: `interceptor macro list`. A macro is a replay plan kept by name, so a flow the user already demonstrated is one command instead of a rediscovery.
@@ -79,7 +95,7 @@ interceptor macro run sort-newest --here           # skip the opening tab; act o
 - `macro save` keeps a macro whose plan has a step that cannot be replayed as written, with one warning per line, so the file can be edited; `macro run` refuses it, naming the line and running nothing, until then. `macro save` itself refuses only a plan with no steps or one the runner cannot read back. The steps are: an element with no accessible name (recorded as a ref such as `click "e3"`, which can match a different element on replay), a masked field (password, card number) whose value was never recorded, or a step aimed at a recorded tab, group or context. Typed characters in a masked field are not recorded at all, and older recordings are cleaned when exported. `monitor export --plan | interceptor run -` stops on the same lines for a recorded plan; scripts written by hand are not checked.
 - A value with a line break or other control character is written as `$'...'` (`\n`, `\r`, `\t`, `\\`, `\'`, `\xHH`), which `run` reads back exactly.
 - `macro save` takes the session id: sessions do not record which context or group started them, so "the newest" could be another agent's recording. Files are owner-only and replaced atomically.
-- `Ctrl-C` or a kill during a run ends the step in flight, waits for its process to exit, starts no other step and reports the run stopped. A stop asked for during the last step finds nothing left to cancel, so that run ends done.
+- `Ctrl-C` or a kill during a run ends the step in flight, waits for its process to exit, starts no other step and reports the run stopped; so does a second `macro stop`. A stop asked for during the last step finds nothing left to cancel, so that run ends done.
 - Replay skips scrolling, focus and hover, and a step that clicks a page-specific title will not carry over to other pages. Read the page after the macro for anything it does not capture; loop over many pages by running the macro with `--url` for each.
 - A typed value that starts with a dash is written as `type <target> -- "<value>"`; after `--` the command reads the rest as text, even when it spells a flag such as `--append`.
 - Two macro runs cannot share one tab group, because they would share its target tab: a second `macro run` in a group that already has an active run, or on a tab that has one (`--tab`), is refused before any step, naming the first run. Give it its own `--group <label>`, or wait for or stop the first (`macro stop <runId>`).

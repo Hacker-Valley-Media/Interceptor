@@ -210,6 +210,7 @@ final class MonitorDomain: DomainHandler, @unchecked Sendable {
         let runtime = MonitorRuntime(session: session, domain: self)
         // stash capture config on the runtime.
         runtime.speechMode = speechMode
+        runtime.skipTalking = action["skipTalking"] as? Bool ?? false
         runtime.framePixelScale = framePixelScale
         runtime.frameBudget = frameBudget
         runtime.frameDiskCapBytes = frameDiskCapBytes
@@ -240,14 +241,20 @@ final class MonitorDomain: DomainHandler, @unchecked Sendable {
             guard let r = runtime else { return }
             self?.recordEvent(runtime: r, event: event, data: data)
         }
+        // `attachAsUsed` (a macro's recording of the whole screen): an app is listened to from the moment it comes to
+        // the front. Attaching to every open app first took 20 s on a busy Mac, and the first clicks were lost meanwhile.
+        let asUsed = scope.mode == .all && (action["attachAsUsed"] as? Bool ?? false)
         runtime.workspaceBridge.setCallback { [weak self, weak runtime] event, data in
             guard let r = runtime else { return }
             self?.recordEvent(runtime: r, event: event, data: data)
+            if asUsed, event == "frontmost", let pid = data["pid"] as? Int {
+                DispatchQueue.global(qos: .userInitiated).async { self?.attachIfNew(runtime: r, pid: pid_t(pid)) }
+            }
         }
         runtime.workspaceBridge.setAppLifecycleHooks(
             launch: { [weak self, weak runtime] pid, bundleId, name in
                 guard let self = self, let r = runtime else { return }
-                if r.session.scope.mode == .all, !self.isExcludedApp(runtime: r, bundleId: bundleId, name: name) {
+                if r.session.scope.mode == .all, !asUsed, !self.isExcludedApp(runtime: r, bundleId: bundleId, name: name) {
                     self.attachToPid(runtime: r, pid: pid, bundleId: bundleId, appName: name)
                 }
             },
@@ -332,8 +339,12 @@ final class MonitorDomain: DomainHandler, @unchecked Sendable {
             defer { runtime.captureLock.unlock() }
             guard runtime.session.endTime == nil else { return }
 
+            if asUsed {
+                runtime.workspaceBridge.start()
+                runtime.inputBridge.start(includeMouseMoved: includeMouseMoved, excludeKey: excludeKey, scrollCoalesceMs: scrollCoalesceMs)
+            }
             // Initial AX attachments (scope-hygiene filtered).
-            let initialPids = self.resolveInitialPids(scope: scope)
+            let initialPids = self.resolveInitialPids(scope: asUsed ? .frontmost() : scope)
             if initialPids.isEmpty && scope.mode != .all {
                 self.recordEvent(runtime: runtime, event: "scope_warning", data: ["reason": "no apps matched initial scope"])
             }
@@ -341,8 +352,10 @@ final class MonitorDomain: DomainHandler, @unchecked Sendable {
                 self.attachToPid(runtime: runtime, pid: pid, bundleId: bundleId, appName: appName)
             }
 
-            runtime.workspaceBridge.start()
-            runtime.inputBridge.start(includeMouseMoved: includeMouseMoved, excludeKey: excludeKey, scrollCoalesceMs: scrollCoalesceMs)
+            if !asUsed {
+                runtime.workspaceBridge.start()
+                runtime.inputBridge.start(includeMouseMoved: includeMouseMoved, excludeKey: excludeKey, scrollCoalesceMs: scrollCoalesceMs)
+            }
 
             if useTap {
                 let okTap = runtime.tapBridge.start(excludeKey: excludeKey)
@@ -665,7 +678,7 @@ final class MonitorDomain: DomainHandler, @unchecked Sendable {
                 if let taskId = s.taskId { marker["taskId"] = taskId }
                 marker["s"] = s.nextSeq()
                 s.tally(event: "capture_backpressure")
-                Platform.appendMonitorEvent(sid: s.id, event: "capture_backpressure", data: marker)
+                Platform.appendMonitorEvent(sid: s.id, event: "capture_backpressure", data: marker, shared: !runtime.skipTalking)
             }
             return
         }
@@ -678,7 +691,15 @@ final class MonitorDomain: DomainHandler, @unchecked Sendable {
         if let taskId = s.taskId { enriched["taskId"] = taskId }
         enriched["s"] = s.nextSeq()
         s.tally(event: event)
-        Platform.appendMonitorEvent(sid: s.id, event: event, data: enriched)
+        Platform.appendMonitorEvent(sid: s.id, event: event, data: enriched, shared: !runtime.skipTalking)
+    }
+
+    private func attachIfNew(runtime: MonitorRuntime, pid: pid_t) {
+        runtime.captureLock.lock()
+        defer { runtime.captureLock.unlock() }
+        guard runtime.session.endTime == nil, !runtime.session.attachments.contains(where: { $0.pid == pid && $0.detachedAt == nil }),
+              let app = NSRunningApplication(processIdentifier: pid), !isExcludedApp(runtime: runtime, bundleId: app.bundleIdentifier, name: app.localizedName) else { return }
+        attachToPid(runtime: runtime, pid: pid, bundleId: app.bundleIdentifier, appName: app.localizedName)
     }
 
     private func attachToPid(runtime: MonitorRuntime, pid: pid_t, bundleId: String?, appName: String?) {
@@ -1244,6 +1265,9 @@ final class MonitorDomain: DomainHandler, @unchecked Sendable {
 
         input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self, weak r] buffer, _ in
             guard let r = r else { return }
+            MacroMic.shared.hear(buffer)
+            // Said to the agent while the talk key is held: not a note of the recording.
+            guard r.hearsNotes else { return }
             r.speechRequest?.append(buffer)
             if writeCaf { try? r.speechAudioFile?.write(from: buffer) }
             self?.pushSpeechRing(runtime: r, buffer: buffer)

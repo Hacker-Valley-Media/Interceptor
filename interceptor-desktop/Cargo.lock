@@ -1873,7 +1873,7 @@ dependencies = [
 
 [[package]]
 name = "interceptor-desktop"
-version = "2.1.34"
+version = "2.1.35"
 dependencies = [
  "base64 0.22.1",
  "cpal",
@@ -3793,9 +3793,9 @@ dependencies = [
 
 [[package]]
 name = "tao"
-version = "0.37.1"
+version = "0.37.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f37f381f4e048e6cdf038b5705f8cf14ad108279d46eb968140a7b291aba9400"
+checksum = "d5777b06fe6435126ae8d816eba269e050e1e10d302cf5461e9c49eccabc3548"
 dependencies = [
  "bitflags 2.13.2",
  "block2",

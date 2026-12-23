@@ -124,6 +124,9 @@ final class CaptureDomain: DomainHandler, @unchecked Sendable {
         let mode = action["mode"] as? String  // "display" forces full-display capture
         let requestedCwd = action["cwd"] as? String
         let region = action["region"].map { $0 as? [String: NSNumber] ?? [:] }
+        // A picture of a whole display without this app's own windows (the pill), when asked.
+        let excludeSelf = action["excludeSelf"] as? Bool ?? false
+        let own: @Sendable (SCShareableContent) -> [SCRunningApplication] = { StreamDomain.ownApplications($0, ["excludeSelf": excludeSelf]) }
         // cap longest edge at this value before encode. Defaults to 1568 —
         // matches Anthropic vision auto-resize ceiling for Sonnet (Opus is 2576). Set to
         // 0 to disable. The default keeps payloads <300 KB on a 1728×1084 display.
@@ -163,7 +166,7 @@ final class CaptureDomain: DomainHandler, @unchecked Sendable {
                         completion(WireFormat.error(displayId.map { "display not found: \($0)" } ?? "no capturable display found"))
                         return nil
                     }
-                    filter = SCContentFilter(display: display, excludingApplications: [], exceptingWindows: [])
+                    filter = SCContentFilter(display: display, excludingApplications: own(content), exceptingWindows: [])
                     targetDisplay = display
                 } else if let windowId = windowId {
                     guard let window = content.windows.first(where: { Int($0.windowID) == windowId }) else {
@@ -197,7 +200,7 @@ final class CaptureDomain: DomainHandler, @unchecked Sendable {
                         completion(WireFormat.error("display not found: \(displayId)"))
                         return nil
                     }
-                    filter = SCContentFilter(display: display, excludingApplications: [], exceptingWindows: [])
+                    filter = SCContentFilter(display: display, excludingApplications: own(content), exceptingWindows: [])
                     targetDisplay = display
                 } else {
                     let frontApp = FrontmostResolver.frontmostApplication()
@@ -208,7 +211,7 @@ final class CaptureDomain: DomainHandler, @unchecked Sendable {
                         filter = SCContentFilter(desktopIndependentWindow: window)
                         targetWindow = window
                     } else if let display = content.displays.first {
-                        filter = SCContentFilter(display: display, excludingApplications: [], exceptingWindows: [])
+                        filter = SCContentFilter(display: display, excludingApplications: own(content), exceptingWindows: [])
                         targetDisplay = display
                     } else {
                         completion(WireFormat.error("no capturable content found"))

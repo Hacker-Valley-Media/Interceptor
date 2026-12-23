@@ -528,7 +528,7 @@ export function renderSession(sid: string, includeBodies = false): string {
 export { escapeArg }
 
 /** A character key whose text reaches the field as an input event, so the plan types it from there: no modifier, Alt (Option), or Control+Alt (AltGraph). Control or Meta alone make a shortcut. */
-function isTypedCharacter(kc: string | undefined): boolean {
+export function isTypedCharacter(kc: string | undefined): boolean {
   if (!kc) return false
   // The key itself may be "+", which the joined form writes as a trailing "+" (or "Control++").
   const key = kc === "+" ? "+" : kc.endsWith("++") ? "+" : kc.split("+").pop() as string

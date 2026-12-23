@@ -50,6 +50,8 @@ interface SessionRecord {
   rootTabId: number
   startedAt: number
   instruction?: string
+  /** A macro is being recorded: this tab and the ones it opens, never another the person looks at. */
+  macro?: { network: boolean }
   paused: boolean
   seq: number
   counts: { evt: number; mut: number; net: number; nav: number }
@@ -98,7 +100,7 @@ function getActiveSessionForTab(tabId: number): SessionRecord | undefined {
  */
 function findFirstActiveSession(): SessionRecord | undefined {
   for (const session of sessions.values()) {
-    if (!session.paused) return session
+    if (!session.paused && !session.macro) return session
   }
   return undefined
 }
@@ -277,12 +279,12 @@ async function sendArmToTab(
   sessionId: string,
   startedAt: number,
   documentId?: string,
-  armOpts?: { persistBodies?: boolean; bodyCapBytes?: number },
+  armOpts?: { persistBodies?: boolean; bodyCapBytes?: number; macro?: { network: boolean } },
 ): Promise<{ success: boolean; error?: string }> {
   const check = await ensureContentScript(tabId, documentId)
   if (!check.connected) return { success: false, error: check.error }
   try {
-    await sendTabMessage(
+    const armed = await sendTabMessage(
       tabId,
       {
         type: "monitor_arm",
@@ -290,9 +292,15 @@ async function sendArmToTab(
         startedAt,
         ...(armOpts?.persistBodies ? { persistBodies: true } : {}),
         ...(armOpts?.bodyCapBytes ? { bodyCapBytes: armOpts.bodyCapBytes } : {}),
+        ...(armOpts?.macro ? { macro: armOpts.macro } : {}),
       },
       documentId,
-    )
+    ) as { hidesPasswords?: boolean } | undefined
+    if (armOpts?.macro && armed?.hidesPasswords !== true) {
+      await sendDisarmToTab(tabId, documentId)
+      return { success: false, error: "this tab still runs an older recorder, which writes password keys down; reload this tab and record again" }
+    }
+    if (armOpts?.macro) badge(tabId, "REC")
     return { success: true }
   } catch (err) {
     return { success: false, error: (err as Error).message }
@@ -315,8 +323,17 @@ async function rearmTabForSession(
     session.sessionId,
     session.startedAt,
     documentId,
-    { persistBodies: sRec._persistBodies, bodyCapBytes: sRec._bodyCapBytes },
+    { persistBodies: sRec._persistBodies, bodyCapBytes: sRec._bodyCapBytes, macro: session.macro },
   )
+}
+
+/** The sign on Interceptor's icon that this tab is being recorded. A page load clears it, and arming the new page sets it again. */
+function badge(tabId: number, text: "REC" | "" | "II"): void {
+  const quiet = (p: unknown): void => { if (p instanceof Promise) p.catch(() => {}) }
+  try {
+    quiet(chrome.action?.setBadgeText({ tabId, text }))
+    if (text) quiet(chrome.action?.setBadgeBackgroundColor({ tabId, color: "#d70015" }))
+  } catch {}
 }
 
 async function sendDisarmToTab(tabId: number, documentId?: string): Promise<unknown> {
@@ -790,6 +807,7 @@ export async function handleMonitorActions(
         startedAt,
         instruction,
         paused: false,
+        ...(action.macro && typeof action.macro === "object" ? { macro: { network: (action.macro as { network?: unknown }).network === true } } : {}),
         seq: 0,
         counts: { evt: 0, mut: 0, net: 0, nav: 0 },
         url: initialAttachment.url || url,
@@ -804,7 +822,7 @@ export async function handleMonitorActions(
         sessionId,
         startedAt,
         initialAttachment.documentId,
-        { persistBodies, bodyCapBytes },
+        { persistBodies, bodyCapBytes, macro: session.macro },
       )
       if (!armResult.success) {
         return { success: false, error: armResult.error, tabId: resolvedTabId }
@@ -851,6 +869,7 @@ export async function handleMonitorActions(
           startedAt,
           url: session.url,
           instruction,
+          ...(session.macro ? { hidesPasswords: true } : {}),
           ...(taskId ? { taskId } : {}),
           ...(capture ? { capture } : {}),
           ...(shouldReload ? { reload: true, mode: "from-start" } : {}),
@@ -901,6 +920,7 @@ export async function handleMonitorActions(
           console.error(`sendToHost(mon_stop) failed:`, (err as Error).message)
         }
       } finally {
+        if (session.macro) for (const a of session.attachments.values()) badge(a.tabId, "")
         sessions.delete(sid)
         activeSessionByTab.delete(resolvedTabId)
         clearPendingChildTabsForSession(sid)
@@ -969,6 +989,7 @@ export async function handleMonitorActions(
       if (!sid) return { success: false, error: `no active monitor session on tab ${resolvedTabId || "(none)"}` }
       const session = sessions.get(sid)!
       session.paused = true
+      if (session.macro) badge(resolvedTabId, "II")
       sendToHost({
         type: "event",
         event: "mon_pause",

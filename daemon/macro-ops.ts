@@ -48,12 +48,12 @@ export async function handleMacroOp(op: string, args: Args, deps: MacroDeps, all
         const step = args.step
         if (!Number.isSafeInteger(step) || (step as number) < 0) throw new Error("step must be a non-negative integer")
         const total = Number.isSafeInteger(args.total) && (args.total as number) >= 0 ? (args.total as number) : undefined
-        return { success: true, data: deps.runs.progress(str(args.runId) ?? "", step as number, total) }
+        return { success: true, data: deps.runs.progress(str(args.runId) ?? "", step as number, total, { label: str(args.label)?.slice(0, 200), waiting: str(args.waiting)?.slice(0, 300) }) }
       }
       case "poll": return { success: true, data: deps.runs.poll(str(args.runId) ?? "") }
       case "finish": {
         const state = args.state
-        if (state !== "done" && state !== "failed" && state !== "stopped") throw new Error("state must be done, failed or stopped")
+        if (state !== "done" && state !== "finished" && state !== "failed" && state !== "stopped") throw new Error("state must be done, finished, failed or stopped")
         const line = args.failedLine
         return { success: true, data: deps.runs.finish(str(args.runId) ?? "", state, {
           failedLine: Number.isSafeInteger(line) ? (line as number) : undefined,

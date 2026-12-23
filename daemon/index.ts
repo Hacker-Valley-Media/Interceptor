@@ -16,6 +16,8 @@ import {
   type MonitorAttachmentMeta,
   type MonitorEvent,
   type MonitorSessionMeta,
+  MACRO_RECORDING,
+  readSessionMeta,
   updateSessionMeta,
 } from "../shared/monitor-artifacts"
 import { applyDefaultContext, chooseOutboundTransport, isRelayPing, MAX_RESPONSE_CHARS, relaySlotAfterClose, responseCapFor, truncateResponse, validateContextRouting } from "./outbound-routing"
@@ -967,10 +969,23 @@ function log(msg: string) {
   try { appendFileSync(LOG_PATH, line) } catch {}
 }
 
+/** Whether these events are what a person does while a macro is recorded. Its first event says so, and after a restart its saved session. */
+const macroSids = new Map<string, boolean>()
+function ofMacro(sid: string, data: Record<string, unknown>): boolean {
+  const known = macroSids.get(sid)
+  if (known !== undefined) return known
+  let says: unknown, started = data.event === "mon_start" || data.ins !== undefined
+  try { const saved = started ? undefined : readSessionMeta(sid); started ||= !!saved; says = data.ins ?? saved?.instruction } catch {}
+  // One that has not said what it is for is asked again at its next event.
+  if (started) macroSids.set(sid, says === MACRO_RECORDING)
+  return says === MACRO_RECORDING
+}
+
 function emitEvent(event: string, data: Record<string, unknown> = {}) {
   const eventObj = { timestamp: new Date().toISOString(), event, ...data }
   const entry = JSON.stringify(eventObj)
-  try {
+  // Never in the shared file: discarding a recording deletes its session, and that is all there may be.
+  if (typeof data.sid !== "string" || !ofMacro(data.sid, data)) try {
     appendFileSync(EVENTS_PATH, entry + "\n")
     const stat = statSync(EVENTS_PATH)
     if (stat.size > EVENTS_MAX_SIZE) {

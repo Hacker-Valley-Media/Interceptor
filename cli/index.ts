@@ -56,7 +56,6 @@ import { buildFilteredArgs, parseFrameFlag } from "./global-flags"
 import { normalizeArgsSplit, flagBundleHint, expandFlagBundles } from "./normalize"
 import { runVerify } from "./commands/verify"
 import { runScript } from "./commands/run"
-import { runMacroCommand, MACRO_DAEMON_SUBCOMMANDS } from "./commands/macro"
 import { trustedSelectorError } from "./commands/flags"
 
 // console.log must not be used for CLI output: Bun's console.log writer
@@ -112,6 +111,8 @@ const RUN_CMDS = new Set(["run"])
 // The voice loop: hold the talk key, speak, and the person's own agent acts through Interceptor.
 const LIVE_CMDS = new Set(["live"])
 const MACRO_CMDS = new Set(["macro"])
+// The subcommands that need the daemon started. A pause or a stop also reaches a run by itself; the rest only read and write macro files.
+const MACRO_DAEMON_SUBCOMMANDS = new Set(["run", "status", "record"])
 
 // Commands that don't require a daemon connection (or, in init's case,
 // bootstrap it themselves rather than relying on the pre-dispatch auto-spawn).
@@ -164,7 +165,9 @@ async function main() {
   const carriesSecret = args.includes("--secret") || (["macos", "desktop"].includes(args[0]) && (args[1] === "secret" || args[1] === "sudo" || args[1] === "authdialog"))
   const useWs = !carriesSecret && (globalArgs.includes("--ws") || isSaveCmd || (isScreenshotCmd && !globalArgs.includes("--no-ws")))
   const anyTab = globalArgs.includes("--any-tab")
-  const globalTabId = parseTabFlag(globalArgs)
+  // `macro record start --tab front` names the tab someone is looking at, not an id.
+  const frontTab = globalArgs.includes("macro") && globalArgs[globalArgs.indexOf("--tab") + 1] === "front"
+  const globalTabId = frontTab ? undefined : parseTabFlag(globalArgs)
   const globalContextId = resolveContextId(globalArgs)
   // Explicit or automatic session scope is injected into every outgoing
   // action at the transport choke point, covering simple, compound, and loop paths.
@@ -377,8 +380,11 @@ async function main() {
   }
   if (MACRO_CMDS.has(cmd)) {
     try {
+      // Loaded on demand, like live: no other command needs it.
+      const { runMacroCommand } = await import("./commands/macro")
       process.exitCode = await runMacroCommand(filtered, args, { jsonMode })
     } catch (err) {
+      if (jsonMode) console.log(JSON.stringify({ success: false, error: (err as Error).message }))
       console.error(`error: ${(err as Error).message}`)
       process.exitCode = 1
     }

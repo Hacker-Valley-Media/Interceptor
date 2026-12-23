@@ -131,6 +131,9 @@ const IN_RUN_ENV = "INTERCEPTOR_IN_RUN"
 
 export type StepGate = (index: number, step: Step) => Promise<"go" | "stop">
 
+/** Asked when a step failed: a step to run in its place (the same one, or one with a new target), or nothing to let it fail. */
+export type StepAgain = (index: number, step: Step, result: StepResult) => Promise<Step | undefined>
+
 export type ExecuteResult = { results: StepResult[]; failed?: StepResult; stoppedBefore?: number; interruptedAt?: number }
 
 /**
@@ -141,7 +144,7 @@ export type ExecuteResult = { results: StepResult[]; failed?: StepResult; stoppe
 export async function executeSteps(
   steps: Step[],
   prefix: string[],
-  opts: { keepGoing: boolean; full: boolean; jsonMode: boolean; gate?: StepGate; signal?: AbortSignal; onStep?: (index: number, result: StepResult) => void },
+  opts: { keepGoing: boolean; full: boolean; jsonMode: boolean; gate?: StepGate; signal?: AbortSignal; onStep?: (index: number, result: StepResult) => void; again?: StepAgain },
 ): Promise<ExecuteResult> {
   const results: StepResult[] = []
   let failed: StepResult | undefined
@@ -149,7 +152,14 @@ export async function executeSteps(
     if (opts.signal?.aborted) return { results, failed, interruptedAt: i }
     if (opts.gate && (await opts.gate(i, steps[i])) === "stop") return { results, failed, stoppedBefore: i }
     if (opts.signal?.aborted) return { results, failed, interruptedAt: i }
-    const r = await runStep(prefix, steps[i], opts.signal)
+    let r = await runStep(prefix, steps[i], opts.signal)
+    let step = steps[i]
+    while (r.code !== 0 && !r.aborted && opts.again) {
+      const next = await opts.again(i, step, r)
+      if (!next || opts.signal?.aborted) break
+      step = next
+      r = await runStep(prefix, step, opts.signal)
+    }
     if (r.aborted) return { results, failed, interruptedAt: i }
     results.push(r)
     opts.onStep?.(i, r)

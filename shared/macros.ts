@@ -17,7 +17,7 @@ export const MACRO_NAME_MAX = 64
 const MACRO_NAME_RE = /^[a-z0-9][a-z0-9-]*$/
 
 export function macrosDir(env: Record<string, string | undefined> = process.env): string {
-  return env.INTERCEPTOR_MACROS_DIR || join(homedir(), ".interceptor", "macros")
+  return env.INTERCEPTOR_MACROS_DIR || join(env.INTERCEPTOR_DATA_DIR || join(homedir(), ".interceptor"), "macros")
 }
 
 /** Returns the reason a name is refused, or undefined when it is allowed. */
@@ -158,14 +158,18 @@ function writeFileAtomic(path: string, text: string, exclusive: boolean, label: 
   }
 }
 
-/** Writes `<name>.plan` (owner-only). Without `force`, an existing macro is never touched. */
-export function writeMacro(name: string, text: string, opts: { force?: boolean; dir?: string } = {}): string {
+/** Writes `<name>.plan` (owner-only). Without `force`, an existing macro is never touched. `backup` keeps the version before as `<name>.plan.bak`. */
+export function writeMacro(name: string, text: string, opts: { force?: boolean; backup?: boolean; dir?: string } = {}): string {
   const dir = opts.dir ?? macrosDir()
   const path = macroPath(name, dir)
   mkdirSync(dir, { recursive: true, mode: 0o700 })
+  if (opts.backup && existsSync(path)) writeFileAtomic(`${path}.bak`, readFileSync(path, "utf8"), false, name)
   writeFileAtomic(path, text, !opts.force, name)
   return path
 }
+
+/** What is kept beside a macro and goes where it goes: its run facts, its last picture, the version before a repair. */
+const BESIDE = [".json", ".jpg", ".plan.bak"]
 
 export function renameMacro(from: string, to: string, dir = macrosDir()): void {
   const src = macroPath(from, dir)
@@ -180,10 +184,15 @@ export function renameMacro(from: string, to: string, dir = macrosDir()): void {
     throw err
   }
   rmSync(src)
+  for (const ext of BESIDE) {
+    rmSync(join(dir, to + ext), { force: true })
+    if (existsSync(join(dir, from + ext))) renameSync(join(dir, from + ext), join(dir, to + ext))
+  }
 }
 
 export function deleteMacro(name: string, dir = macrosDir()): void {
   const path = macroPath(name, dir)
   if (!existsSync(path)) throw new Error(`no macro named '${name}' (see: interceptor macro list)`)
   rmSync(path)
+  for (const ext of BESIDE) rmSync(join(dir, name + ext), { force: true })
 }

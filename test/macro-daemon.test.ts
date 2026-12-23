@@ -23,6 +23,8 @@ const ENV = {
   INTERCEPTOR_IPC_PORT: String(IPC_PORT),
   INTERCEPTOR_MACROS_DIR: MACROS,
   INTERCEPTOR_TIMEOUT: "10000",
+  // Runs of one session share its tab group. Without a session each macro gets a group of its own name.
+  INTERCEPTOR_SESSION_ID: "macro-daemon-test",
 }
 const SOCK = join(TEMP, "interceptor.sock")
 const PID = join(TEMP, "interceptor.pid")

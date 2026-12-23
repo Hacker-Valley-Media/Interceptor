@@ -6,7 +6,7 @@
  * Control is cooperative: the run process reads the wanted state between steps.
  */
 
-export type MacroRunState = "running" | "paused" | "stopping" | "done" | "failed" | "stopped" | "lost"
+export type MacroRunState = "running" | "paused" | "stopping" | "done" | "finished" | "failed" | "stopped" | "lost"
 export type MacroRunControl = "pause" | "resume" | "stop"
 
 export type MacroRun = {
@@ -26,6 +26,9 @@ export type MacroRun = {
   /** Line of the macro's file the run stopped at, when a step failed. */
   failedLine?: number
   error?: string
+  /** The words of the step the run is on, and the question it has for the person. */
+  label?: string
+  waiting?: string
 }
 
 const ACTIVE: ReadonlySet<MacroRunState> = new Set(["running", "paused", "stopping"])
@@ -67,11 +70,12 @@ export class MacroRuns {
   }
 
   /** Records progress. A run that was asked to pause or stop keeps that state, and a finished run keeps its end: progress never overwrites either. */
-  progress(runId: string, step: number, total?: number): MacroRun {
+  progress(runId: string, step: number, total?: number, now: { label?: string; waiting?: string } = {}): MacroRun {
     const run = this.require(runId)
     if (!isActiveRunState(run.state)) return { ...run }
     run.step = step
     if (total !== undefined) run.total = total
+    if (now.label !== undefined) { run.label = now.label; run.waiting = now.waiting }
     run.updatedAt = this.now()
     return { ...run }
   }
@@ -103,13 +107,15 @@ export class MacroRuns {
     return { ...run }
   }
 
-  finish(runId: string, state: "done" | "failed" | "stopped", detail: { failedLine?: number; error?: string } = {}): MacroRun {
+  /** `finished`: every step ran, but the macro's finish check did not hold. */
+  finish(runId: string, state: "done" | "finished" | "failed" | "stopped", detail: { failedLine?: number; error?: string } = {}): MacroRun {
     const run = this.require(runId)
     // The first report of an end wins: a later one (a late `finish` after a signal) never rewrites a finished run.
     if (!isActiveRunState(run.state)) return { ...run }
     run.state = state
     run.failedLine = detail.failedLine
     run.error = detail.error
+    run.waiting = undefined
     run.updatedAt = this.now()
     return { ...run }
   }

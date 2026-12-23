@@ -59,7 +59,11 @@ export function escapeArg(s: string): string {
  * sit in a one-line plan inside "...", so such a value is written as $'...'.
  */
 export function quoteArg(value: string): string {
-  if (!CONTROL.test(value)) return `"${escapeArg(value)}"`
+  return CONTROL.test(value) ? ansiWord(value) : `"${escapeArg(value)}"`
+}
+
+/** A value as $'...', which reads back exactly, line breaks and outer spaces included. */
+export function ansiWord(value: string): string {
   let out = ""
   for (const ch of value) {
     if (ch === "\\") out += "\\\\"

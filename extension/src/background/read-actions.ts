@@ -5,7 +5,7 @@
 // the decision works with every CLI version.
 export const READ_ACTIONS = new Set([
   // content script
-  "get_a11y_tree", "extract_text", "extract_html", "extract_markdown", "page_info",
+  "get_a11y_tree", "extract_text", "extract_html", "extract_markdown", "page_info", "painted_frames",
   "query", "query_one", "count", "exists", "table_data", "find_element", "forms",
   "links", "images", "meta", "modals", "panels", "regions", "rect", "what_at",
   "get_focus", "get_page_dimensions", "get_state", "attr_get", "style_get",

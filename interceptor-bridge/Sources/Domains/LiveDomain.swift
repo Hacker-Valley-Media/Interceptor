@@ -389,6 +389,8 @@ final class LiveDomain: DomainHandler, @unchecked Sendable {
     private var stoppedAt: UInt64 = 0
     /// Microseconds since the Mac started: the same clock for a helper app that was started again.
     static func clock() -> UInt64 { DispatchTime.now().uptimeNanoseconds / 1_000 }
+    /// The agent has a spoken request and has not finished with it.
+    private var answering = false
     /// Who the open capture is being said to, and the stop count when it began.
     private var spokenTo: (agent: String, stops: Int)?
 
@@ -640,6 +642,7 @@ final class LiveDomain: DomainHandler, @unchecked Sendable {
         lock.lock()
         if let stops, stopCount != stops { lock.unlock(); return false }
         guard active else { lock.unlock(); return true }
+        if event["event"] as? String == "utterance" { answering = true }
         if let ready = waiter {
             waiter = nil
             waiterID = nil
@@ -696,11 +699,19 @@ final class LiveDomain: DomainHandler, @unchecked Sendable {
         push(["event": "voice", "enabled": on])
     }
 
-    @MainActor private func makePill() -> LivePill {
-        LivePill(onPick: { [weak self] id in self?.picked(id) },
+    /// Macros can have the pill up already, and can ask for it while live is off: there is one.
+    @MainActor func makePill() -> LivePill {
+        LivePill.current ?? LivePill(onPick: { [weak self] id in self?.picked(id) },
                  onClose: { [weak self] in DispatchQueue.main.async { self?.closePressed() } },
                  onVoice: { [weak self] on in self?.voiceSwitched(on) })
     }
+
+    // What macros need to know: whether a spoken request is being worked on, whether the person is
+    // talking to the agent at this moment, and which keys are taken.
+    var liveAnswering: Bool { lock.lock(); defer { lock.unlock() }; return active && answering }
+    var talking: Bool { lock.lock(); defer { lock.unlock() }; return keyIsDown || listeningShown }
+    var isOn: Bool { lock.lock(); defer { lock.unlock() }; return active }
+    var talkKeys: [String] { lock.lock(); defer { lock.unlock() }; return [active ? keyLabel : "", openKeyLabel].filter { !$0.isEmpty } }
 
     // MARK: the key while live is off
 
@@ -897,6 +908,7 @@ final class LiveDomain: DomainHandler, @unchecked Sendable {
         // "Stopped", a reply) may replace that: after a double press the pill is the only sign
         // that the Mac is still listening.
         if let pick { lock.lock(); selected = pick; lock.unlock() }
+        lock.lock(); answering = active && ["thinking", "working", "speaking"].contains(state); lock.unlock()
         DispatchQueue.main.async { [self] in
             if let pick { pill?.select(pick) }
             // Decided here, on the queue that draws the pill, so a capture that began after
