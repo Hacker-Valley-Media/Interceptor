@@ -86,7 +86,7 @@ interceptor query "button span"                    # Returns e-refs; use interce
 interceptor type e9 "..."
 interceptor keys "Meta+K"               # Events carry legacy keyCode/which/charCode; Enter is 13, Shift+a arrives as A
 interceptor select e12 "Option label"   # native select: exact value first, then one exact label
-interceptor hover e3 | drag e4 e8 | dblclick e5 | rightclick e5
+interceptor hover e3 | drag e4 e8 | dblclick e5 | rightclick e5 | dblclick "button:Save" | rightclick "link:Docs"
 ```
 
 Native `select`, `type`, and `act <ref> <value>` share option validation. Invalid, ambiguous, disabled, and non-native targets fail without changing the selection. A multiple select replaces its selection with the one requested option. A successful changed selection emits input then change; page handlers that reject it produce an error. Use `html <ref>` to inspect coded option values. Custom dropdowns use their normal click/read workflow.
@@ -325,6 +325,33 @@ act e5 --submit
 expect --url "/dashboard"
 EOF
 # one command per line, no interceptor prefix; stops at the first failure (--keep-going to continue, --full for whole outputs)
+```
+
+## Macros
+
+```bash
+interceptor macro record start --tab front --any-tab [--mic] [--network] [--keep steps|pictures|video]   # Only when the person asks for it: it is their tab
+interceptor macro record stop                        # The steps it wrote, each with its command, and the recording's id
+interceptor macro record pause|resume|discard|status
+interceptor macro save <name> [<recording id>]       # Keep it; without an id, your own last recording. Takes the flags of `macro set`
+interceptor macro save <name> <sid> [--force]        # Save a stopped recorded session as a named macro (keeps plans with lines a replay cannot honour, warning per line; `macro run` refuses them until edited)
+interceptor macro list                               # name, start site, step count, saved date
+interceptor macro show <name>                        # Print the saved plan
+interceptor macro set <name> [--input <n>] [--ask <n>|--no-ask <n>] [--drop <n>] [--done-when "<text>"] [--goal "<text>"] [--title "<text>"] [--keep <level>] [--network|--no-network] [--browser <context>|--no-browser]   # <n>: step number, waits and the opening page not counted
+interceptor macro run <name> [--url <url> | --here] [--keep-going]   # Replay; --url swaps the opening `tab new`, --here drops it
+interceptor macro run <name> --set <input>=<value> --yes   # --yes takes the saved value of the rest; it never passes a step that asks first
+interceptor macro run <name> --from <n>              # Go on at step n in the tab an earlier run left
+interceptor macro run <name> --context <id>          # Without it: the browser it was recorded in, and no other when that is not connected
+interceptor macro run <name> --network               # Its record also lists the requests each step caused: method, masked address, status
+# exit codes: 0 done, 2 stopped, 3 needs a person or a --set, 4 finished but its finish text is not there, else the failed step's own
+interceptor macro pause|resume|stop [<runId>]        # Between steps; the step in flight finishes, a second stop ends it too
+interceptor macro status [<runId>]                   # Runs: id, macro, step n of total, state
+interceptor macro rename <old> <new>
+interceptor macro rm <name>
+interceptor macro records [<name>]                   # What runs left behind; record show <id> prints one
+interceptor macro verify <id|folder|zip>             # Exit 1 names what changed since it was sealed
+interceptor macro export <id> [--out <path>]         # One zip that opens anywhere; keep <id> exempts a record from cleanup
+# files: ~/.interceptor/macros/<name>.plan (INTERCEPTOR_MACROS_DIR overrides); names a-z 0-9 hyphen, 1-64 chars
 ```
 
 ## Batch + Raw

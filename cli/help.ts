@@ -237,7 +237,8 @@ export function shortHelp(surfaces: ListingSurfaces): string {
   if (names.includes("ios")) parts.push(MAP_IOS)
   if (names.includes("desktop") && process.platform !== "darwin") parts.push(MAP_DESKTOP)
   if (!names.includes("desktop")) parts.push(process.platform === "darwin" ? MAP_UPGRADE : "Install the Full package for native desktop control.")
-  parts.push(MAP_FOOTER, "Commands: " + names.sort().join(" "))
+  // `macro` is left to `help --all` and the skills: this card is at its size limit and every session reads it.
+  parts.push(MAP_FOOTER, "Commands: " + names.filter(n => n !== "macro").sort().join(" "))
   return parts.join("\n\n")
 }
 
@@ -385,8 +386,8 @@ Actions:
   --selector with --trusted/--os refuses before input. Run interceptor query "<css>" for e-refs, then interceptor click <ref> --trusted.
   A click with no DOM change returns a warning. No trusted click follows automatically; --trusted sends one.
   interceptor click <index> --at X,Y        Click at coordinates on element
-  interceptor dblclick <index> --at X,Y     Double-click at coordinates
-  interceptor rightclick <index> --at X,Y   Right-click at coordinates
+  interceptor dblclick <index|role:name>    Double-click an element (--at X,Y for coordinates)
+  interceptor rightclick <index|role:name>  Right-click an element (--at X,Y for coordinates)
   interceptor type <index|ref> <text>        Type into element (clears first)
   interceptor type <index|ref> <text> --append  Type without clearing
   interceptor type "role:name" <text>        Use the full accessible name, ignoring case (e.g. "textbox:Notes"). A placeholder works for an unnamed field.
@@ -397,7 +398,7 @@ Actions:
   interceptor browser creds list [--host <host>] [--browser <key>]   List saved logins across installed Chromium browsers (host + username + browser; no passwords)
   interceptor browser creds status               List installed Chromium browsers and the profiles that hold a Login Data store
   interceptor click "text:<query>"            Click first element whose textContent matches (e.g. "text:Save")
-  interceptor select <index|ref> <value>     Select native option by exact value or unique label; rejects invalid/disabled choices
+  interceptor select <index|ref|role:name> <value>  Select native option by exact value or unique label; rejects invalid/disabled choices
   interceptor focus <index|ref>              Focus element
   interceptor hover <index|ref>              Hover over element
   interceptor hover <index> --from X,Y      Hover with mouse path
@@ -438,6 +439,26 @@ ${process.platform === "darwin" ? `  interceptor verify --app <name> --ax-text "
   interceptor run <file> | run -             Run one command per line (no 'interceptor' prefix); 'expect <verify flags>' lines check results
   interceptor run - --keep-going             Run every step even after a failure (default: stop at the first)
   interceptor run - --full                   Print every step's whole output (default: 1500 chars per step except the last)
+${process.platform === "darwin" ? `  interceptor macro record start [--tab front|<id> | --window front|<id> | --screen]   Show Interceptor a task once; a tab outside its groups needs --any-tab; a window or the screen needs the full install
+  interceptor macro record start [--mic] [--network] [--also clipboard,files,notifications,console] [--keep steps|pictures|video]   What to take besides the steps
+` : `  interceptor macro record start [--tab front|<id>] [--network] [--keep steps|pictures]   Show Interceptor a task once; a tab outside its groups needs --any-tab
+`}  interceptor macro record pause|resume|stop|discard|status   stop prints the steps it wrote and the recording's id
+  interceptor macro save <name> [<recording id>] [--force] [the flags of macro set]   Keep a recording as a macro; without an id, your own last one
+  interceptor macro save <name> <sid> [--force]   Save a stopped monitor session as a named macro
+  interceptor macro list | show <name>       Saved macros: name, start site, steps, saved date, last run; or one macro's plan text
+  interceptor macro set <name> [--input <n> | --no-input <n>] [--ask <n> | --no-ask <n>] [--drop <n>]   Change a step; <n> is its number, waits and the opening page not counted
+  interceptor macro set <name> [--done-when "<text>" | --no-done-when] [--title "<t>"] [--goal "<t>"] [--keep ${process.platform === "darwin" ? "steps|pictures|video" : "steps|pictures"}] [--network | --no-network] [--browser <context> | --no-browser]   --done-when: text that is there when it worked; --browser: the connected browser it runs in, at first the one it was recorded in
+  interceptor macro run <name> [--url <url> | --here] [--keep-going]   Replay a macro; --url changes its start page, --here runs on the current tab
+  interceptor macro run <name> [--set <input>=<value>] [--yes]   Give an input its value; --yes takes the saved value of the rest
+                                             A step that sends, buys, deletes or runs code waits for a person; --yes does not pass it
+  interceptor macro run <name> [--from <n>] [--keep <level>] [--network] [--detach]   Go on at step <n> in the tab an earlier run left; how much its record holds, --network adds each step's requests; answer at once with the run's id
+  interceptor macro pause|resume|stop [<runId>]   Steer a run between steps; a second stop also ends the step in flight; macro status lists runs
+  interceptor macro rename <old> <new> | rm <name>
+  interceptor macro records [<name>]         What runs left behind, newest first, and the space it takes
+  interceptor macro record show <id>         One record: each step, when, where, and what came of it
+  interceptor macro verify <id|folder|zip>   Whether a record is as it was sealed; exit 1 names what changed
+  interceptor macro export <id> [--out <path>]   One zip with the record and a page that opens without a network
+  interceptor macro keep <id>                Exempt a record from cleanup (pictures go after 30 days, records after a year)
 
 Tabs:
   interceptor tabs                           List all tabs ('tab list' does the same)

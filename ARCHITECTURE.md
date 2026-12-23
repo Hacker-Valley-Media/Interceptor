@@ -179,11 +179,28 @@ Caps: 64 KiB per entry, JSON / text / XML / JS content types only, conservative 
 [`buildPlan`](cli/commands/monitor.ts) walks the session events and emits a runnable `interceptor` script. Notable special cases:
 
 - `mon_attach` with `reason === "child_tab"` → `interceptor tab new "<url>"` + `interceptor wait-stable`
-- `mon_attach` with `reason === "focus_switch"` → `interceptor tab switch <tabId>` + `interceptor wait-stable`
+- `mon_attach` with `reason === "focus_switch"` → a comment, then the commands that follow carry `--tab <tabId>`
 - `mut` between two actions → inserts `interceptor wait-stable`
+- every role:name `click`, `dblclick`, `rclick`, `input` / `change` → a `role:name` step the page resolves itself (no `read` line); refs fall back to ids with no accessible name, which a saved macro refuses
 - `nav` with `typ === "hard" | "reload"` → `interceptor navigate "<url>"`
-- masked password `input` → `# TODO` line
+- masked password `input` → `# TODO` line; the characters typed into such a field are never recorded, and older recordings are cleaned when exported
+- a character key is written as `keys` only when no `input` / `change` follows it (a page shortcut); otherwise the field's input event carries the text
+- several edits of one field in a row → one `type` step with the last value; a value is written with `"..."`, or `$'...'` when it holds control characters, and after `--` when it starts with a dash
+- consecutive identical `wait-stable` lines → one
+- `interceptor run` on a recorded plan, and `macro run`, stop before the first step and name the line of a ref action, a `# TODO` input, or a step aimed at a recorded tab, group or context ([`shared/plan-safety.ts`](shared/plan-safety.ts)); `macro save` keeps such a plan and warns once per line, numbered in the saved file
 - correlated `fetch` / `xhr` with no persisted body → `# interceptor net log --filter ...` cue line
+
+### Macros
+
+A macro is a plan file with a few comment lines more, in `~/.interceptor/macros/<name>.plan` ([`cli/macro/macro-file.ts`](cli/macro/macro-file.ts)). `interceptor run` still plays it as it is. What changes with every run (last run, result, tried or not) is in `<name>.json` beside it, so running never rewrites the macro.
+
+- **One process owns a recording or a run** ([`record.ts`](cli/macro/record.ts), [`run.ts`](cli/macro/run.ts)). It writes its whole state to `~/.interceptor/active/<id>.json` and sends it to the helper app on every change and every two seconds, so a lost message is repaired by the next. Orders come back through `active/<id>.control`, one JSON line each, which the process reads every 100 ms. Stop therefore works with the daemon, the Live loop or the helper's connection gone. The daemon keeps the list of runs ([`daemon/macro-runs.ts`](daemon/macro-runs.ts)); the run reads both, and a stop from either is final.
+- **Inputs are filled into words, after a line was split,** and go behind `--`, so a value can never become a flag, a second word or a second command.
+- **Ask first is a rule over the command** (`askRule`): whole words in the name of the control it presses, a saved login, and what [`cli/mcp/tiers.ts`](cli/mcp/tiers.ts) ranks destructive or exec. The helper app writes the answer to the control file after a click; commands can write only pause, resume, stop and discard.
+- **Pictures** ([`pictures.ts`](cli/macro/pictures.ts)) are the real window only while it shows the run's tab and paints. Painting is counted in animation frames in the extension's own world: a fully covered window stops painting while `visibilityState` can still say "visible". Otherwise the page is drawn again from its content, and the record says so.
+- **Records** ([`sealed-records.ts`](cli/macro/sealed-records.ts)) are `~/.interceptor/records/<date>-<time>-<name>-<id>/`. Each entry of `steps.jsonl` holds the hash of the one before it, `manifest.json` lists every file with its SHA-256, and the id is the start of the manifest's own hash. `records/index.jsonl` keeps the ids outside each record, so a manifest that was written again is caught.
+- **Elsewhere than a Mac with the full install** the command works on browser tabs, with pictures drawn from the page. It has been checked by hand on a Mac only.
+- **The agent that names steps or proposes a new target runs with no tools** ([`describe.ts`](cli/macro/describe.ts)). Its answer counts only where it points at a step, a control or a text that exists.
 
 The macOS monitor has its own planner, [`MonitorReplayPlanner`](interceptor-bridge/Sources/Domains/MonitorReplayPlanner.swift), behind `interceptor macos monitor export <sid> --plan`. Its plans never ask for focus. A recorded app change becomes `interceptor macos open "<app>"`, once per app (a no-op on a running app, a background launch otherwise), never `app activate` or `app launch`. The one case that can still change the frontmost app is a cold launch: an app may activate itself while it starts, whatever the launch asked for. Every `click`, `type`, `keys`, `scroll`, and `menu` line carries `--app "<app>"`, so the plan replays against each app in the background through the window-addressed delivery described under *macOS bridge*. Pinned by `MonitorReplayPlannerTests`.
 

@@ -59,8 +59,42 @@ final class StreamDomain: DomainHandler, @unchecked Sendable {
         }
     }
 
+    /// What a recording of a macro asks for, on the Mac route only: `excludeSelf` with `start` leaves
+    /// this app's own windows out of a display; `maxLongEdge` and `fps` with `record start` size the movie.
+    static func macroError(_ action: [String: Any]) -> String? {
+        let op = action["op"] as? String ?? "status", media = op == "record" && action["recordOp"] as? String == "start" && action["media"] as? Bool == true
+        if let exclude = action["excludeSelf"], !(exclude is Bool) || op != "start" || action["app"] != nil || action["window"] != nil { return "excludeSelf is true or false, with stream start of a display" }
+        for (key, range) in [("maxLongEdge", 320...16384), ("fps", 1...60)] {
+            guard let value = action[key] else { continue }
+            guard media, let n = value as? Int, range.contains(n) else { return "\(key) is a whole number from \(range.lowerBound) to \(range.upperBound), with stream record start and media" }
+        }
+        return nil
+    }
+
+    /// The size of a movie whose long edge is at most `edge`. H.264 wants even numbers.
+    static func movieSize(_ width: Int, _ height: Int, maxLongEdge edge: Int?) -> (Int, Int) {
+        guard let edge, max(width, height) > edge else { return (width, height) }
+        let scale = Double(edge) / Double(max(width, height))
+        return (max(2, Int((Double(width) * scale / 2).rounded()) * 2), max(2, Int((Double(height) * scale / 2).rounded()) * 2))
+    }
+
+    /// Which display is meant. A macro's recording and `desktop stream` say its own id, as a picture does; `macos stream` says its place in the list.
+    static func place(of wanted: Int, among ids: [Int], _ action: [String: Any]) -> Int? {
+        if action["type"] as? String == "desktop_stream" || action["excludeSelf"] as? Bool == true { return ids.firstIndex(of: wanted) }
+        return ids.indices.contains(wanted) ? wanted : nil
+    }
+
+    /// This app, to leave out of a picture or a movie of a whole display.
+    static func ownApplications(_ content: SCShareableContent, _ action: [String: Any]) -> [SCRunningApplication] {
+        action["excludeSelf"] as? Bool == true ? content.applications.filter { $0.processID == getpid() } : []
+    }
+
     static func validationError(_ action: [String: Any]) -> String? {
         var canonical = action
+        if action["type"] as? String != "desktop_stream" {
+            if let error = macroError(action) { return error }
+            for key in ["excludeSelf", "maxLongEdge", "fps"] { canonical[key] = nil }
+        }
         canonical["type"] = "desktop_stream"
         canonical["op"] = action["op"] as? String ?? "status"
         if let error = DesktopStreamShape.validationError(canonical) { return error }
@@ -180,16 +214,14 @@ final class StreamDomain: DomainHandler, @unchecked Sendable {
                         targetWindow = window
                         filter = SCContentFilter(desktopIndependentWindow: window)
                     } else if let displayIdx {
-                        let display: SCDisplay?
-                        if action["type"] as? String == "desktop_stream" { display = content.displays.first(where: { Int($0.displayID) == displayIdx }) }
-                        else { display = content.displays.indices.contains(displayIdx) ? content.displays[displayIdx] : nil }
-                        guard let display else { self.finishStart(sid, session: session, error: "requested stream display is not available"); return }
+                        guard let place = Self.place(of: displayIdx, among: content.displays.map { Int($0.displayID) }, action) else { self.finishStart(sid, session: session, error: "requested stream display is not available"); return }
+                        let display = content.displays[place]
                         targetDisplay = display
-                        filter = SCContentFilter(display: display, excludingApplications: [], exceptingWindows: [])
+                        filter = SCContentFilter(display: display, excludingApplications: Self.ownApplications(content, action), exceptingWindows: [])
                     } else {
                         guard let display = content.displays.first else { self.finishStart(sid, session: session, error: "no stream display is available"); return }
                         targetDisplay = display
-                        filter = SCContentFilter(display: display, excludingApplications: [], exceptingWindows: [])
+                        filter = SCContentFilter(display: display, excludingApplications: Self.ownApplications(content, action), exceptingWindows: [])
                     }
 
                     let config = SCStreamConfiguration()
@@ -389,6 +421,12 @@ final class StreamDomain: DomainHandler, @unchecked Sendable {
             if let admitted { completion(admitted); return }
             guard let native else { completion(WireFormat.failure("provider_failed", "native media admission was not reserved")); return }
             do {
+                // A smaller movie at fewer frames: the recording copies the settings and puts its copy in
+                // force. The stream's own stay what they were, for the next recording of it.
+                let own = (native.1.width, native.1.height, native.1.minimumFrameInterval)
+                defer { (native.1.width, native.1.height, native.1.minimumFrameInterval) = own }
+                (native.1.width, native.1.height) = Self.movieSize(native.1.width, native.1.height, maxLongEdge: action["maxLongEdge"] as? Int)
+                if let fps = action["fps"] as? Int { native.1.minimumFrameInterval = CMTime(value: 1, timescale: Int32(fps)) }
                 let media = try StreamMediaRecording(sid: session.sid, audio: action["recordAudio"] as? String ?? "none",
                     source: native.2, stream: native.0, configuration: native.1,
                     isCurrent: { [weak session] in session?.lock.withLock { session?.recordGeneration == generation && session?.retiring == false } ?? false },

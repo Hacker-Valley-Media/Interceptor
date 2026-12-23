@@ -27,6 +27,36 @@
 </head>
 <body>
 <main>
+  <section data-sparkle-version="2.1.35">
+    <h2>Interceptor 2.1.35</h2>
+    <time datetime="2026-12-23">December 23, 2026</time>
+    <h3>Macros: do it once, run it again</h3>
+    <ul>
+      <li>Show Interceptor a task once and keep it under a name. Press Control+Option+5 on a Mac with the Full install. The Live pill opens into a tray. (A Full install now holds that key. <code>interceptor macro use --no-key</code> gives it back, and <code>--key</code> picks another.) Pick a browser tab, a window or the whole screen, and do the task. When you stop, the steps are there in plain words.</li>
+      <li>The microphone and network requests are extra switches, and both are off until you turn them on. What you say becomes notes on the steps. The sound itself is not kept. Of a request, only the method, the address and the status are kept.</li>
+      <li>Run a macro with one key, one click, a spoken sentence, or <code>interceptor macro run &lt;name&gt;</code>. Values that change each time, such as an amount, can be asked for at the start.</li>
+      <li>Interceptor asks before a step whose button says that it sends, buys or deletes, such as Submit, Pay or Delete. It reads English. For a page in another language, turn the question on for that step yourself. No flag skips that question, and no command can answer it. You answer it in the pill, or in the terminal you started the run in. You can turn the question off for one step.</li>
+      <li>Give a macro a finish text, and a run counts as done only when that text is on the page. Otherwise it says that it finished and could not confirm it.</li>
+      <li>When a page has changed, your own agent (Claude Code or Codex) looks for the control that took the old one's place. You see both and decide: use it once, use it and update the macro, or stop. The agent can do nothing else while it looks.</li>
+      <li>Every run that gets as far as its first step leaves a record. You choose how much it holds: the steps, the steps with pictures, or the steps with pictures and a video. It is sealed, so any later change shows. <code>interceptor macro export &lt;id&gt;</code> saves one zip file, for when someone wants to see that it was done. Unpack it and open index.html in any browser.</li>
+      <li>A record says what it could not see. When something covered the browser window, its video stands still, and the record marks that stretch. The pictures from then are drawn from the page, and say so.</li>
+      <li>Pictures and videos older than 30 days and step lists older than a year are deleted when a new record is made, unless you keep them. Macros, records and saved files stay on your Mac when you uninstall Interceptor.</li>
+      <li>After a recording, your agent gets the list of steps and the page's text, to write clearer names for the steps. When a page has changed, it gets the step and the names of the controls on the page. One switch in the setup, Let Claude Code help with the steps, covers both, and so does <code>interceptor macro use --no-describe</code>. With it off no agent is asked for either, and a run that cannot find a control stops and names the step.</li>
+      <li>Saved macros were designed and built by <strong>Trillium Smith</strong>, who sent them in as a contribution. The recorder, the tray and the records are built on that work. Thank you, Trillium.</li>
+    </ul>
+    <h3>Recording and replay</h3>
+    <ul>
+      <li>Interceptor no longer records the keys you type into a password field. Recordings made before are cleaned when they are read.</li>
+      <li><code>interceptor monitor export --plan</code> writes one line for each field you edited, instead of one for each key, and quotes values with line breaks, quotes or dollar signs so that they come back exactly.</li>
+      <li><code>dblclick</code>, <code>rightclick</code> and <code>select</code> find a control by its role and name on a page nobody has read yet, as <code>click</code> and <code>type</code> do.</li>
+      <li>Agents that use Interceptor as a tool server: <code>run</code> now stays in the session's own tab group, and its output is marked as page content.</li>
+    </ul>
+    <h3>Screenshots</h3>
+    <ul>
+      <li>A page screenshot shows what is typed in a field, which boxes are ticked and what is chosen. It showed the page as it was before anyone filled it in. Password fields show dots.</li>
+      <li>A screenshot saved as JPEG is no longer black on a page that sets no background color.</li>
+    </ul>
+  </section>
   <section data-sparkle-version="2.1.34">
     <h2>Interceptor 2.1.34</h2>
     <time datetime="2026-12-22">December 22, 2026</time>

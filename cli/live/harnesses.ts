@@ -251,6 +251,7 @@ export const VOICE_CARD = [
   "Before you send a message, buy, delete, or type a password, say what you are about to do and wait for a yes.",
   "Say what you verified, not what you tried. If something failed, say so.",
   "Speech-to-text makes mistakes; if a word makes no sense, ask.",
+  "When the person names a saved macro, find it with interceptor macro list and start it with interceptor macro run <name>.",
 ]
 
 /** Every request carries the prefer line; the first request of a session also carries the card. */

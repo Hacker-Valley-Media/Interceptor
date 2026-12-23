@@ -54,6 +54,14 @@ final class MonitorPersistenceTests: XCTestCase {
         XCTAssertTrue(bridgeContent.contains("\"sid\":\"\(sid)\""))
     }
 
+    func testAMacrosEventsStayInTheirOwnSession() {
+        let sid = "test\(UUID().uuidString.prefix(4))".lowercased()
+        Platform.appendMonitorEvent(sid: sid, event: "key", data: ["kc": "Z"], shared: false)
+        MonitorEventWriter.shared.flush()
+        XCTAssertTrue((try? String(contentsOfFile: Platform.sessionEventsPath(sid), encoding: .utf8))?.contains("\"kc\":\"Z\"") == true)
+        XCTAssertFalse(((try? String(contentsOfFile: Platform.bridgeEventsPath, encoding: .utf8)) ?? "").contains(sid))
+    }
+
     func testWriteSessionMetaProducesValidJson() {
         let sid = "meta\(UUID().uuidString.prefix(4))".lowercased()
         let meta: [String: Any] = [

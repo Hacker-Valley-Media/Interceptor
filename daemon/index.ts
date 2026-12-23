@@ -16,6 +16,8 @@ import {
   type MonitorAttachmentMeta,
   type MonitorEvent,
   type MonitorSessionMeta,
+  MACRO_RECORDING,
+  readSessionMeta,
   updateSessionMeta,
 } from "../shared/monitor-artifacts"
 import { applyDefaultContext, chooseOutboundTransport, isRelayPing, MAX_RESPONSE_CHARS, relaySlotAfterClose, responseCapFor, truncateResponse, validateContextRouting } from "./outbound-routing"
@@ -39,6 +41,8 @@ import { cleanupOwnedRuntimeFiles, clearDaemonRuntimeFiles, constantTimeTokenEqu
 import { DAEMON_HEALTH_SERVICE, LEGACY_HEALTH_BODY, probeDaemonHealth } from "../shared/daemon-health"
 import { assertNoInstallMaintenance } from "../shared/install-maintenance"
 import { VERSION } from "../cli/version"
+import { handleMacroOp, CLI_MACRO_OPS } from "./macro-ops"
+import { MacroRuns } from "./macro-runs"
 import { actionLogSummary, inboundLogSummary, outboundLogSummary, isSecretBearing } from "./redact"
 import * as secrets from "./secrets"
 import {desktopSecretActionError,desktopSecretResultError} from "../shared/desktop-secret-validation"
@@ -965,10 +969,24 @@ function log(msg: string) {
   try { appendFileSync(LOG_PATH, line) } catch {}
 }
 
+/** Whether these events are what a person does while a macro is recorded. The page's recorder says so with each one, the Mac's with its first, and after a restart the saved session does. */
+const macroSids = new Map<string, boolean>()
+function ofMacro(sid: string, data: Record<string, unknown>): boolean {
+  if (data.macro === true) { macroSids.set(sid, true); return true }
+  const known = macroSids.get(sid)
+  if (known !== undefined) return known
+  let says: unknown, started = data.event === "mon_start" || data.ins !== undefined
+  try { const saved = started ? undefined : readSessionMeta(sid); started ||= !!saved; says = data.ins ?? saved?.instruction } catch {}
+  // One that has not said what it is for is asked again at its next event.
+  if (started) macroSids.set(sid, says === MACRO_RECORDING)
+  return says === MACRO_RECORDING
+}
+
 function emitEvent(event: string, data: Record<string, unknown> = {}) {
   const eventObj = { timestamp: new Date().toISOString(), event, ...data }
   const entry = JSON.stringify(eventObj)
-  try {
+  // Never in the shared file: discarding a recording deletes its session, and that is all there may be.
+  if (typeof data.sid !== "string" || !ofMacro(data.sid, data)) try {
     appendFileSync(EVENTS_PATH, entry + "\n")
     const stat = statSync(EVENTS_PATH)
     if (stat.size > EVENTS_MAX_SIZE) {
@@ -1471,6 +1489,10 @@ function handleNativeMessage(msg: { id?: string; type?: string; [key: string]: u
 }
 
 const extensionWsMap = new Map<string, ContextSocket>()
+
+// Macro runs execute in `interceptor macro run` processes; the daemon keeps their rows.
+const macroRuns = new MacroRuns()
+const macroDeps = { runs: macroRuns }
 // Runtime Agent surface: per-agent metadata for `macos runtime status`.
 // The agent's ws is stored in extensionWsMap under its runtime:<app> contextId so the
 // normal verb-routing / contexts / disambiguation paths work unchanged; this map
@@ -2188,6 +2210,14 @@ const socketHandlers: Bun.SocketHandler<undefined> = {
               ? describeContexts(ids, (c) => extensionWsMap.get(c), { runtime: NATIVE_CONTEXT_PREFIX, cdp: CDP_CONTEXT_PREFIX, ios: IOS_CONTEXT_PREFIX }, nativeExtensionId())
               : ids
             socketWriteFramed(socket, JSON.stringify({ id, result: { success: true, data: list } }))
+            continue
+          }
+
+          if (action?.type === "macro") {
+            const { op, ...rest } = action as { op?: unknown; [k: string]: unknown }
+            handleMacroOp(String(op ?? ""), rest, macroDeps, CLI_MACRO_OPS).then((reply) => {
+              socketWriteFramed(socket, JSON.stringify({ id, result: reply }))
+            })
             continue
           }
 

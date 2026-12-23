@@ -39,6 +39,31 @@ describe("classify — tier by (surface, verb, sub-verb)", () => {
     }
     expect(classify("browser", "net", ["log", "--filter", "capture"]).tier).toBe("read")
   })
+  test("macro: starting a recording is exec, changing or discarding is destructive, reading a record is read", () => {
+    const tier = (...args: string[]) => classify("local", "macro", args).tier
+    expect([tier("record", "start", "--mic"), tier("record"), tier("record", "start", "discard")]).toEqual(["exec", "exec", "exec"])
+    expect([tier("set", "x", "--no-ask", "4"), tier("record", "discard")]).toEqual(["destructive", "destructive"])
+    expect([tier("records"), tier("record", "show", "4f9c2a71"), tier("record", "status"), tier("verify", "4f9c2a71")]).toEqual(["read", "read", "read", "read"])
+    expect([tier("record", "stop"), tier("export", "4f9c2a71"), tier("keep", "4f9c2a71")]).toEqual(["mutate", "mutate", "mutate"])
+    // The value of a flag cannot make a recording look like a question about one.
+    expect([tier("record", "--title", "status", "start"), tier("record", "--title", "status", "discard"), tier("record", "--title", "show", "stop")]).toEqual(["exec", "destructive", "mutate"])
+    // A macro called "record" or "set" does not change what is asked for.
+    expect([tier("run", "record"), tier("show", "set")]).toEqual(["exec", "mutate"])
+  })
+
+  test("macro run plays ungated child steps (exec); macro rm and macro save --force lose a file (destructive)", () => {
+    for (const surface of ["browser", "local"] as const) {
+      expect(classify(surface, "macro", ["run", "sort-newest"]).tier).toBe("exec")
+      expect(classify(surface, "macro", ["--url", "https://a.test/", "run", "x"]).tier).toBe("exec")
+      expect(classify(surface, "macro", ["rm", "sort-newest"]).tier).toBe("destructive")
+      expect(classify(surface, "macro", ["save", "x", "--force"]).tier).toBe("destructive")
+      expect(classify(surface, "macro", ["save", "x"]).tier).toBe("mutate")
+      expect(classify(surface, "macro", ["pause"]).tier).toBe("mutate")
+      expect(classify(surface, "macro", ["save", "run", "sid1"]).tier).toBe("mutate")
+      expect(classify(surface, "macro", ["show", "rm"]).tier).toBe("mutate")
+    }
+    expect(gate(classify("browser", "macro", ["run", "x"]), parseAllow(undefined), true).allowed).toBe(false)
+  })
   test("browser reads/mutates/exec", () => {
     expect(classify("browser", "tree", []).tier).toBe("read")
     expect(classify("browser", "text", []).tier).toBe("read")

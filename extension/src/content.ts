@@ -23,6 +23,7 @@ import { handleFocus, handleBlur, handleGetFocus } from "./content/actions/focus
 import { handleExtractText, handleExtractMarkdown, handleExtractHtml } from "./content/data/extract"
 import { handleQuery, handleQueryOne, handleExists, handleCount, handleTableData, handleAttrGet, handleAttrSet, handleStyleGet } from "./content/data/query"
 import { handleForms, handleLinks, handleImages, handleMeta, handlePageInfo } from "./content/data/forms"
+import { handlePaintedFrames } from "./content/paint"
 import { handleStorageRead, handleStorageWrite, handleStorageDelete } from "./content/data/storage"
 import { handleClipboardRead, handleClipboardWrite, handleSelectionGet, handleSelectionSet } from "./content/data/clipboard"
 import { handleRect, handleRegions } from "./content/inspection/rect"
@@ -154,6 +155,7 @@ async function executeAction(action: Action): Promise<ActionResult> {
       case "count":               return handleCount(action)
       case "table_data":          return handleTableData(action)
       case "page_info":           return handlePageInfo(action)
+      case "painted_frames":      return handlePaintedFrames(action)
       case "get_a11y_tree": {
         const FULL_DEPTH = 15 // what act, open and read ask for
         const maxDepth = (action.depth as number) || FULL_DEPTH

@@ -332,6 +332,33 @@ interceptor monitor stop
 interceptor monitor export <session-id> --plan
 ```
 
+### Macros: do it once, run it again
+
+Show Interceptor a task and keep it under a name. On a Mac with the full install, press Control+Option+5: the Live pill opens into a tray, you pick what to share (a browser tab, a window or the whole screen, with the microphone and network requests as extra switches), and you do the task. When you stop, the steps are there in plain words. From then on it takes one key, one click, one spoken sentence, or one command.
+
+```bash
+interceptor macro record start --tab front --any-tab     # the tab you are looking at; do the task, then:
+interceptor macro record stop                            # prints the steps and the recording's id
+interceptor macro save file-expense --input 2 --done-when "Sent for approval"
+interceptor macro run file-expense --set amount=22.10
+```
+
+- **It asks before it sends, buys or deletes.** That is decided by a written rule, not by an agent: it goes by the name of the button a step presses ("Submit", "Pay", "Delete"), and by commands that run code or cannot be undone. The names it knows are English. For a page in another language, turn the question on for the step yourself (`interceptor macro set <name> --ask <step>`). No flag passes the question, and no command can answer it: you do, in the pill or in the terminal the run was started in. With nobody to ask, the run ends with exit code 3. Where there is no pill, anything that can type into that terminal can answer there.
+- **It checks that it worked.** With a finish text, a run is done only when that text is on the page. Otherwise it says "finished, not confirmed" and exits with code 4.
+- **When a page has changed,** your own agent may name the control that took the old one's place. You see both pictures and decide. The agent has no tools while it looks.
+- **Every run that gets as far as its first step leaves a record:** the steps, the steps with pictures, or the steps with pictures and a video. It is sealed with hashes, so any later change shows, and it says what it could not see. `interceptor macro export <id>` saves one zip with a page that opens in any browser. Pictures and videos older than 30 days and step lists older than a year are deleted when a new record is made, unless you keep them (`interceptor macro keep <id>`).
+- **Passwords are never kept,** and the sound of a recording is not kept either.
+- **What leaves your Mac:** after a recording, your own agent (Claude Code or Codex) gets the steps and the page's text to write clearer labels. When a step cannot find its target, it gets that step and the names of the page's controls. One switch covers both (Let Claude Code help with the steps, or `interceptor macro use --no-describe`). With it off, a run that cannot find a control stops and names the step.
+
+A Full install holds Control+Option+5 for the tray; `interceptor macro use --no-key` gives it back. Everything is in `~/.interceptor`, readable by you only, and stays there when you uninstall. The command is built for browser tabs on Windows, Linux and browser-only installs too, and has been checked by hand on a Mac only. Saved macros are [Trillium Smith](https://github.com/Hacker-Valley-Media/Interceptor/pull/364)'s work, which this builds on. A stopped `monitor` session can be kept the same way:
+
+```bash
+interceptor macro save sort-newest <session-id>
+interceptor macro run sort-newest --url https://example.com/groups/other
+```
+
+`macro run` plays the saved plan through `interceptor run`, stops at the first failed step and names its line. `macro pause`, `resume` and `stop` act between steps, so a stop lets the step in flight finish; Ctrl-C or a kill ends that step too. Stopping ends the step's `interceptor` process but does not cancel a browser action already sent to the extension (a slow `eval`, a trusted click), which may still complete. A second run in a tab group that already has an active run is refused; give it its own `--group <label>`. Agents should check `interceptor macro list` before rediscovering a flow.
+
 Native Mac recording uses `interceptor macos monitor` and the same `export <session-id> --plan` pattern. Review a generated plan, supply any missing inputs, and check the result when replaying it.
 
 For longer browser jobs, `monitor task` stores checkpoints, target context, lessons, and verification checks. Resume a task across agent sessions; `task complete` runs its checks and marks it complete only when they all return `true`.

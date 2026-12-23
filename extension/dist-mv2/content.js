@@ -11,7 +11,7 @@ var __esm = (fn, res, err) => () => {
 };
 
 // extension/src/page-channel.ts
-var prefix = "osdjeffkhx", CH;
+var prefix = "raxbujahhe", CH;
 var init_page_channel = __esm(() => {
   CH = {
     net: `${prefix}.n`,
@@ -1439,6 +1439,190 @@ init_page_channel();
 init_sensitive();
 init_ref_registry();
 init_a11y_tree();
+
+// shared/mask.ts
+var MASK = "[masked]";
+var NAME = "passw(?:or)?d|passcode|passphrase|pwd|secret|token|(?:api|private|access)[_ -]?key|credential|csrf|xsrf|jwt|session[_-]?id|signature";
+var SECRET_PARAM = new RegExp(`${NAME}|auth(?!or)|\\b(?:key|code|sig|sid|pass|pin|otp|session|cookie)$`, "i");
+var SECRET_PLACE = /reset|invit|token|magic|verif|confirm|activat|hook|auth|login|signin|session|share|unsubscribe/i;
+var RANDOM = /(?<![A-Za-z0-9])(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z0-9]{20,}|(?<![\w-])(?=[\w-]*\d)(?=[\w-]*[a-z])(?=[\w-]*[A-Z])[\w-]{20,}/;
+var KNOWN_KEY = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)|\b(?:eyJ[\w-]{8,}\.[\w.-]+|sk[-_][\w-]{16,}|gh[a-z]_\w{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|xox[a-z]-[\w-]{10,}|A[KS]IA[A-Z0-9]{16}|AIza[\w-]{30,}|ya29\.[\w-]{10,})/g;
+var ADDRESS = /(?:\b[a-z][\w+.-]{0,20}:\/\/|(?<![\w:/.])\/)[^\s"'<>\\]+/gi;
+var QUOTED = String.raw`\\["'](?:\\{4}|\\{3}["']|(?!\\["']).)*(?:\\["'])?|"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?`;
+var field = (names, bare) => new RegExp(String.raw`((?:${names})(?:\\?["'])?\s*[:=]\s*)(?!\s*\[masked\])(${QUOTED}|${bare})`, "gi");
+var HEADER = field("authorization|cookie", String.raw`[^\r\n"']+`);
+var FIELD = field(`(?:${NAME})[\\w-]*`, String.raw`[^\s"'\\,;&<>)}\]]+`);
+function decoded(s) {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+function maskUrl(url) {
+  if (/^data:/i.test(url))
+    return `data:${MASK}`;
+  const cut = url.search(/[?#]/);
+  let secretPlace = false;
+  const path = (cut < 0 ? url : url.slice(0, cut)).replace(/\/\/[^/]*@/, `//${MASK}@`).split("/").map((part) => {
+    if (secretPlace && RANDOM.test(part))
+      return MASK;
+    secretPlace ||= SECRET_PLACE.test(part);
+    return part;
+  }).join("/");
+  const rest = (cut < 0 ? "" : url.slice(cut)).replace(/([?&;#])([^=&;#]*)(?:=([^&;#]*))?/g, (all, sep, key, value) => {
+    if (value === undefined)
+      return RANDOM.test(key) ? sep + MASK : all;
+    const plain = decoded(value);
+    return value && (SECRET_PARAM.test(decoded(key)) || RANDOM.test(plain) || maskSecrets(plain) !== plain) ? `${sep}${key}=${MASK}` : all;
+  });
+  return (path + rest).replace(KNOWN_KEY, MASK);
+}
+function maskSecrets(text) {
+  const hide = (_, name, value) => {
+    const quote = /^\\?["']/.exec(value)?.[0] ?? "";
+    return name + quote + MASK + quote;
+  };
+  return text.replace(KNOWN_KEY, MASK).replace(ADDRESS, (a) => maskUrl(a)).replace(HEADER, hide).replace(FIELD, hide).replace(/\b(bearer|basic)\s+(?=\S*\d)[\w.~+/=-]{8,}/gi, `$1 ${MASK}`);
+}
+
+// extension/src/content/monitor-replay.ts
+init_a11y_tree();
+init_deep_query();
+init_element_discovery();
+init_element_tree();
+init_ref_registry();
+
+// extension/src/content/semantic-match.ts
+init_sensitive();
+init_ref_registry();
+init_element_discovery();
+init_a11y_tree();
+function findBestMatch(name, role, text) {
+  const query = lineName(name || text || "").toLowerCase();
+  if ((name !== undefined || text !== undefined) && !query)
+    return null;
+  const targetRole = (role || "").toLowerCase();
+  const isTextPseudoRole = targetRole === "text";
+  let best = null;
+  for (const [refId, weakRef] of refRegistry) {
+    const el = weakRef.deref();
+    if (!el || !el.isConnected || !isVisible(el))
+      continue;
+    const elRole = getEffectiveRole(el).toLowerCase();
+    if (targetRole && !isTextPseudoRole && elRole !== targetRole)
+      continue;
+    const accessibleName = getAccessibleName(el);
+    const elName = lineName(accessibleName).toLowerCase();
+    let score = 0;
+    if (targetRole && !isTextPseudoRole) {
+      const label = elName || lineName(el.getAttribute("placeholder") || "").toLowerCase();
+      if (query && label !== query)
+        continue;
+      score = query ? elName ? 150 : 90 : 50;
+      if (best && targetRole === "button" && query && elName && best.score === score) {
+        return { success: false, delivered: false, error: `Multiple buttons match; nothing was sent. Read the page and use a specific ref (matches include ${best.refId} and ${refId}).` };
+      }
+    } else if (query) {
+      if (elName === query)
+        score += 100;
+      else if (elName.includes(query))
+        score += 60;
+      if (isTextPseudoRole) {
+        const elText = lineName(elRole === "button" ? buttonText(el) : safeText(el)).toLowerCase();
+        if (elText === query)
+          score += 80;
+        else if (elText.includes(query))
+          score += 50;
+      } else {
+        if (el.getAttribute("id")?.toLowerCase().includes(query))
+          score += 50;
+        if (el.getAttribute("placeholder")?.toLowerCase().includes(query))
+          score += 40;
+      }
+    }
+    if (score >= 30 && (!best || score > best.score)) {
+      best = { refId, role: getEffectiveRole(el), name: accessibleName, score, element: el };
+    }
+  }
+  return best;
+}
+
+// extension/src/content/monitor-replay.ts
+var REPLAY_VALUE_MAX = 2000;
+var NAME_MAX = 400;
+var REUSE_MS = 5000;
+function parentOf(el) {
+  return el.parentElement ?? (el.getRootNode().host ?? null);
+}
+function controlOf(target) {
+  for (let el = target;el && el !== document.body && el !== document.documentElement; el = parentOf(el)) {
+    if (isInteractive(el, INTERACTIVE_TAGS, INTERACTIVE_ROLES, getComputedStyle(el))) {
+      if (el instanceof HTMLLabelElement && el.control)
+        return el.control;
+      return el;
+    }
+  }
+  return target.closest("label")?.control ?? null;
+}
+function formButtons(el) {
+  const form = el.form ?? el.closest("form");
+  if (!form)
+    return [];
+  return Array.from(form.getRootNode().querySelectorAll('button, input[type="submit"], input[type="image"]')).filter((b) => b.form === form && (!(b instanceof HTMLButtonElement) || b.type === "submit")).map((b) => lineName(getAccessibleName(b) || (b instanceof HTMLButtonElement ? buttonText(b) : "")).slice(0, NAME_MAX)).filter(Boolean).slice(0, 5);
+}
+var nameOf = (el) => lineName(getAccessibleName(el)).slice(0, NAME_MAX);
+function describe(el) {
+  const role = getEffectiveRole(el), name = nameOf(el);
+  const out = { ref: getOrAssignRef(el), r: role };
+  if (name)
+    out.n = name;
+  assignInteractiveRefs();
+  const words = name || lineName(el.getAttribute("placeholder") ?? "");
+  const match = role && words ? findBestMatch(words, role) : null;
+  if (match && !("error" in match) && match.element === el)
+    out.q = `${role}:${words}`;
+  else {
+    const selector = buildSelector(el);
+    const nth = queryAllDeep(selector).indexOf(el);
+    if (nth >= 0) {
+      out.sel = selector;
+      if (nth)
+        out.nth = nth;
+    }
+  }
+  return out;
+}
+var last = null;
+function replayTarget(target, now = Date.now()) {
+  if (!(target instanceof Element))
+    return { ni: true };
+  const el = controlOf(target);
+  if (!el)
+    return { ni: true };
+  const fresh = last && last.el === el && now - last.at < REUSE_MS && (last.said.n ?? "") === nameOf(el) ? last.said : describe(el);
+  last = { el, at: now, said: fresh };
+  const box = el.getBoundingClientRect();
+  return { ...fresh, box: [box.x, box.y, box.width, box.height, innerWidth, innerHeight, outerWidth - innerWidth, outerHeight - innerHeight, screenX, screenY].map(Math.round) };
+}
+function replayEdit(target) {
+  if (target instanceof HTMLSelectElement)
+    return { opt: lineName(target.selectedOptions[0]?.textContent ?? "").slice(0, NAME_MAX), kind: "select" };
+  if (target instanceof HTMLInputElement && (target.type === "checkbox" || target.type === "radio"))
+    return { kind: target.type };
+  if (target instanceof HTMLInputElement && target.type === "file")
+    return { kind: "file", v: Array.from(target.files ?? []).map((f) => f.name).join(", ") };
+  return {};
+}
+var replayKey = (key, target) => {
+  const buttons = key === "Enter" && target instanceof Element && !(target instanceof HTMLButtonElement) ? formButtons(target) : [];
+  return buttons.length ? { fb: buttons } : {};
+};
+var forgetTarget = () => {
+  last = null;
+};
+
+// extension/src/content/monitor.ts
 var armed = false;
 var sessionId = "";
 var seq = 0;
@@ -1458,6 +1642,8 @@ var mutationObserver = null;
 var NET_BODY_PREVIEW_CAP_DEFAULT = 64 * 1024;
 var netBodyCap = NET_BODY_PREVIEW_CAP_DEFAULT;
 var persistBodiesAlways = false;
+var macro = null;
+var valueMax = () => macro ? REPLAY_VALUE_MAX : 120;
 var attachedListeners = [];
 function safe(fn, fallback) {
   try {
@@ -1496,6 +1682,8 @@ function findCause(eventT) {
   return;
 }
 function describeTarget(target) {
+  if (macro)
+    return safe(() => replayTarget(target), {});
   if (!target || !(target instanceof Element))
     return {};
   const el = target;
@@ -1609,10 +1797,10 @@ function handleInput(e) {
       if (target instanceof HTMLInputElement && isPasswordLike(target)) {
         v = maskedValue(target);
       } else {
-        v = truncate(target.value || "", 120);
+        v = truncate(target.value || "", valueMax());
       }
     } else if (target.isContentEditable) {
-      v = truncate(target.textContent || "", 120);
+      v = truncate(target.textContent || "", valueMax());
     }
     const t = Date.now();
     const sSnapshot = seq;
@@ -1620,6 +1808,7 @@ function handleInput(e) {
       k: "input",
       ...info,
       v,
+      ...macro ? replayEdit(target) : {},
       tr: e.isTrusted
     });
     pushUserAction(sSnapshot, t);
@@ -1640,12 +1829,12 @@ function handleChange(e) {
       } else if (target.type === "checkbox" || target.type === "radio") {
         v = target.checked ? "true" : "false";
       } else {
-        v = truncate(target.value || "", 120);
+        v = truncate(target.value || "", valueMax());
       }
     } else if (target instanceof HTMLSelectElement) {
-      v = truncate(target.value || "", 120);
+      v = truncate(target.value || "", valueMax());
     } else if (target instanceof HTMLTextAreaElement) {
-      v = truncate(target.value || "", 120);
+      v = truncate(target.value || "", valueMax());
     }
     const t = Date.now();
     const sSnapshot = seq;
@@ -1653,6 +1842,7 @@ function handleChange(e) {
       k: "change",
       ...info,
       v,
+      ...macro ? replayEdit(target) : {},
       tr: e.isTrusted
     });
     pushUserAction(sSnapshot, t);
@@ -1689,10 +1879,13 @@ function handleKeydown(e) {
     const info = describeTarget(target);
     const t = Date.now();
     const sSnapshot = seq;
+    const typedCharacter = [...ke.key].length === 1 && !ke.metaKey && (!ke.ctrlKey || ke.altKey);
+    const hidden = typedCharacter && target instanceof Element && isPasswordLike(target);
     emit({
       k: "key",
       ...info,
-      kc: parts.join("+"),
+      ...hidden ? {} : { kc: parts.join("+") },
+      ...macro ? replayKey(ke.key, target) : {},
       tr: ke.isTrusted
     });
     if (ke.key === "Enter" || ke.key === "Tab" || ke.key === "Escape" || ke.key.startsWith("Arrow")) {
@@ -1832,6 +2025,11 @@ function onInterceptorNet(e) {
     const bodyLen = typeof detail.body === "string" ? detail.body.length : 0;
     const now = Date.now();
     const cause = findCause(now);
+    if (macro) {
+      if (macro.network)
+        emit({ k: detail.type === "xhr" ? "xhr" : "fetch", u: truncate(maskUrl((detail.url || "").slice(0, 2000)), 512), m: detail.method || "GET", st: detail.status, ...cause !== undefined ? { cause } : {} });
+      return;
+    }
     const contentType = truncate(detail.contentType || "", 120);
     const preview = persistBodiesAlways || cause !== undefined ? buildBodyPreview(detail.contentType || "", detail.body || "") : null;
     emit({
@@ -1847,7 +2045,7 @@ function onInterceptorNet(e) {
   } catch {}
 }
 function onInterceptorSse(e) {
-  if (!armed)
+  if (!armed || macro)
     return;
   try {
     const detail = e.detail;
@@ -1872,7 +2070,7 @@ function onInterceptorPageComm(e) {
   } catch {}
 }
 function emitPageCommDetail(rawDetail) {
-  if (!armed)
+  if (!armed || macro)
     return;
   const detail = rawDetail;
   if (!detail)
@@ -1922,6 +2120,8 @@ function arm(newSessionId, _startedAt, opts) {
   if (armed)
     return;
   armed = true;
+  macro = opts?.macro ?? null;
+  forgetTarget();
   sessionId = newSessionId;
   seq = 0;
   recentUserActions.length = 0;
@@ -1998,6 +2198,7 @@ function disarm() {
   }
   const counts = { evt: seq, mut: 0, net: 0 };
   armed = false;
+  macro = null;
   sessionId = "";
   seq = 0;
   recentUserActions.length = 0;
@@ -2010,9 +2211,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     try {
       arm(msg.sessionId, msg.startedAt || Date.now(), {
         persistBodies: msg.persistBodies === true,
-        bodyCapBytes: typeof msg.bodyCapBytes === "number" ? msg.bodyCapBytes : undefined
+        bodyCapBytes: typeof msg.bodyCapBytes === "number" ? msg.bodyCapBytes : undefined,
+        macro: msg.macro && typeof msg.macro === "object" ? { network: msg.macro.network === true } : undefined
       });
-      sendResponse({ success: true, armed: true });
+      sendResponse({ success: true, armed: true, hidesPasswords: true });
     } catch (err) {
       sendResponse({ success: false, error: err.message });
     }
@@ -2040,6 +2242,7 @@ var READ_ACTIONS = new Set([
   "extract_html",
   "extract_markdown",
   "page_info",
+  "painted_frames",
   "query",
   "query_one",
   "count",
@@ -2323,6 +2526,7 @@ init_input_simulation();
 init_ref_registry();
 init_deep_query();
 init_a11y_tree();
+init_element_discovery();
 async function handleClick(action) {
   const el = resolveElement(action.index, action.ref);
   if (!el)
@@ -2366,10 +2570,21 @@ async function handleClickSelector(action) {
   }
   return { success: true, data: msg, refId: clickedRef };
 }
+function targetOf(action, done) {
+  const { role, name } = action.semantic ?? action;
+  if (action.ref === undefined && action.index === undefined && (name !== undefined || role !== undefined)) {
+    assignInteractiveRefs();
+    const match = findBestMatch(name, role);
+    if (!match)
+      return { success: false, error: `no element matching ${role}:${name}` };
+    return "error" in match ? match : match.element;
+  }
+  return resolveElement(action.index, action.ref) ?? staleElementError(action, done);
+}
 async function handleDblclick(action) {
-  const el = resolveElement(action.index, action.ref);
-  if (!el)
-    return staleElementError(action, "double-clicked");
+  const el = targetOf(action, "double-clicked");
+  if (!(el instanceof Element))
+    return el;
   scrollIntoViewIfNeeded(el);
   dispatchClickSequence(el, action.x, action.y);
   const rect = el.getBoundingClientRect();
@@ -2379,9 +2594,9 @@ async function handleDblclick(action) {
   return { success: true };
 }
 async function handleRightclick(action) {
-  const el = resolveElement(action.index, action.ref);
-  if (!el)
-    return staleElementError(action, "right-clicked");
+  const el = targetOf(action, "right-clicked");
+  if (!(el instanceof Element))
+    return el;
   scrollIntoViewIfNeeded(el);
   const rect = el.getBoundingClientRect();
   const x = action.x !== undefined ? rect.left + action.x : rect.left + rect.width / 2;
@@ -2549,9 +2764,10 @@ async function handleSubmitForm(action) {
   return { success: true, data: { submitted: true, action: form.getAttribute("action") ?? "", method: (form.getAttribute("method") || "get").toLowerCase(), submitter: submitter ? (submitter.value || submitter.textContent || "").trim() : null } };
 }
 async function handleSelectOption(action) {
-  const el = resolveElement(action.index, action.ref);
-  if (!el)
-    return staleElementError(action, "selected");
+  const found = targetOf(action, "selected");
+  if (!(found instanceof Element))
+    return found;
+  const el = found;
   if (el.tagName !== "SELECT")
     return { success: false, error: "select requires a native <select>; use click/read for a custom dropdown" };
   if (typeof action.value !== "string")
@@ -2875,7 +3091,7 @@ var WATCHED = ["pointerdown", "mousedown", "mouseup", "click", "keydown", "befor
 var FRAME_TAGS = new Set(["IFRAME", "FRAME", "FENCEDFRAME", "OBJECT", "EMBED"]);
 var seen = [];
 var disarm2 = null;
-function targetOf(x, y) {
+function targetOf2(x, y) {
   const inRoot = (root) => x !== undefined && y !== undefined ? root.elementFromPoint(x, y) : root.activeElement;
   let el = inRoot(document);
   for (let root = el && getShadowRoot(el);root; root = el && getShadowRoot(el)) {
@@ -2888,7 +3104,7 @@ function targetOf(x, y) {
 }
 function handleInputWatch(action) {
   disarm2?.();
-  const target = targetOf(action.x, action.y);
+  const target = targetOf2(action.x, action.y);
   if (!target || FRAME_TAGS.has(target.tagName))
     return { success: true, data: { armed: false } };
   const events = seen = [];
@@ -3780,6 +3996,22 @@ async function handlePageInfo(_action) {
   };
 }
 
+// extension/src/content/paint.ts
+async function handlePaintedFrames(action) {
+  const ms = Math.min(1000, Math.max(50, Number(action.ms) || 300));
+  let frames = 0, on = true;
+  const count = () => {
+    if (on) {
+      frames++;
+      requestAnimationFrame(count);
+    }
+  };
+  requestAnimationFrame(count);
+  await new Promise((resolve) => setTimeout(resolve, ms));
+  on = false;
+  return { success: true, data: { frames, ms } };
+}
+
 // extension/src/content/data/storage.ts
 async function handleStorageRead(action) {
   const storageType = action.storageType === "session" ? sessionStorage : localStorage;
@@ -3962,61 +4194,6 @@ async function handlePanels(_action) {
     });
   });
   return { success: true, data: { panels } };
-}
-
-// extension/src/content/semantic-match.ts
-init_sensitive();
-init_ref_registry();
-init_element_discovery();
-init_a11y_tree();
-function findBestMatch(name, role, text) {
-  const query = lineName(name || text || "").toLowerCase();
-  if ((name !== undefined || text !== undefined) && !query)
-    return null;
-  const targetRole = (role || "").toLowerCase();
-  const isTextPseudoRole = targetRole === "text";
-  let best = null;
-  for (const [refId, weakRef] of refRegistry) {
-    const el = weakRef.deref();
-    if (!el || !el.isConnected || !isVisible(el))
-      continue;
-    const elRole = getEffectiveRole(el).toLowerCase();
-    if (targetRole && !isTextPseudoRole && elRole !== targetRole)
-      continue;
-    const accessibleName = getAccessibleName(el);
-    const elName = lineName(accessibleName).toLowerCase();
-    let score = 0;
-    if (targetRole && !isTextPseudoRole) {
-      const label = elName || lineName(el.getAttribute("placeholder") || "").toLowerCase();
-      if (query && label !== query)
-        continue;
-      score = query ? elName ? 150 : 90 : 50;
-      if (best && targetRole === "button" && query && elName && best.score === score) {
-        return { success: false, delivered: false, error: `Multiple buttons match; nothing was sent. Read the page and use a specific ref (matches include ${best.refId} and ${refId}).` };
-      }
-    } else if (query) {
-      if (elName === query)
-        score += 100;
-      else if (elName.includes(query))
-        score += 60;
-      if (isTextPseudoRole) {
-        const elText = lineName(elRole === "button" ? buttonText(el) : safeText(el)).toLowerCase();
-        if (elText === query)
-          score += 80;
-        else if (elText.includes(query))
-          score += 50;
-      } else {
-        if (el.getAttribute("id")?.toLowerCase().includes(query))
-          score += 50;
-        if (el.getAttribute("placeholder")?.toLowerCase().includes(query))
-          score += 40;
-      }
-    }
-    if (score >= 30 && (!best || score > best.score)) {
-      best = { refId, role: getEffectiveRole(el), name: accessibleName, score, element: el };
-    }
-  }
-  return best;
 }
 
 // extension/src/content/find.ts
@@ -5523,6 +5700,7 @@ async function handleCanvasAction(action) {
 // extension/src/content/dom-screenshot.ts
 init_input_simulation();
 init_deep_query();
+init_sensitive();
 var TRANSPARENT_1PX = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGBgAAAABQABh6FO1AAAAABJRU5ErkJggg==";
 var SKIP_TAGS2 = new Set(["script", "noscript", "style", "link", "meta", "template", "iframe", "object", "embed"]);
 function extractUrls(cssValue) {
@@ -5585,6 +5763,27 @@ function inlineComputedStyle(srcEl, cloneEl, collect) {
       collect.urls.add(u);
   }
 }
+var DOTS = "•".repeat(8);
+function showFieldState(tag, el, clone) {
+  if (tag === "option") {
+    clone.toggleAttribute("selected", el.selected);
+    return;
+  }
+  if (tag !== "input" && tag !== "textarea")
+    return;
+  const { type, value, checked } = el;
+  if (type === "checkbox" || type === "radio") {
+    clone.toggleAttribute("checked", checked);
+    return;
+  }
+  if (type === "file")
+    return;
+  const shown = isSensitive(el) ? value && DOTS : value;
+  if (tag === "textarea")
+    clone.textContent = shown;
+  else if (shown || clone.hasAttribute("value"))
+    clone.setAttribute("value", shown);
+}
 function buildStyledClone(src, collect) {
   if (src.nodeType === Node.TEXT_NODE)
     return src.cloneNode(false);
@@ -5622,6 +5821,9 @@ function buildStyledClone(src, collect) {
       collect.urls.add(url);
     }
   }
+  showFieldState(tag, el, c);
+  if (tag === "textarea")
+    return c;
   const kids = el.childNodes;
   for (let i = 0;i < kids.length; i++) {
     const cc = buildStyledClone(kids[i], collect);
@@ -5629,6 +5831,11 @@ function buildStyledClone(src, collect) {
       c.appendChild(cc);
   }
   return c;
+}
+function pageBackdrop() {
+  const scheme = getComputedStyle(document.documentElement).colorScheme || "";
+  const dark = scheme.includes("dark") && (!scheme.includes("light") || matchMedia("(prefers-color-scheme: dark)").matches);
+  return dark ? "#121212" : "#ffffff";
 }
 async function nativeRenderToDataUrl(node, o) {
   const collect = { imgJobs: [], bgJobs: [], urls: new Set };
@@ -5673,6 +5880,10 @@ async function nativeRenderToDataUrl(node, o) {
   const ctx = canvas.getContext("2d");
   if (!ctx)
     throw new Error("2d canvas context unavailable");
+  if (o.format === "jpeg") {
+    ctx.fillStyle = pageBackdrop();
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
   if (o.crop) {
     ctx.drawImage(img, -Math.round(o.crop.x * o.pixelRatio), -Math.round(o.crop.y * o.pixelRatio), fullW, fullH);
   } else {
@@ -5932,6 +6143,8 @@ async function executeAction(action) {
         return handleTableData(action);
       case "page_info":
         return handlePageInfo(action);
+      case "painted_frames":
+        return handlePaintedFrames(action);
       case "get_a11y_tree": {
         const FULL_DEPTH = 15;
         const maxDepth = action.depth || FULL_DEPTH;

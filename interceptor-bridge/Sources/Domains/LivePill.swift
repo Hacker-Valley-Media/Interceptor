@@ -35,8 +35,10 @@ enum LiveTheme {
 
     /// The brand files ship in the app bundle (`Contents/Resources/brand`). A build without
     /// them (a test run, a dev build) falls back to the system font and no logo.
-    private static func brandURL(_ name: String, _ ext: String) -> URL? {
-        Bundle.main.url(forResource: name, withExtension: ext, subdirectory: "brand")
+    @MainActor static var brandFolder = Bundle.main.resourceURL?.appendingPathComponent("brand")
+
+    @MainActor private static func brandURL(_ name: String, _ ext: String) -> URL? {
+        brandFolder.map { $0.appendingPathComponent(name + "." + ext) }.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
     }
 
     @MainActor private static var fonts: [String: CTFontDescriptor] = [:]
@@ -52,17 +54,48 @@ enum LiveTheme {
 
     @MainActor static func label(_ size: CGFloat) -> NSFont { font("Montserrat-SemiBold", size: size, fallback: .systemFont(ofSize: size, weight: .semibold)) }
     @MainActor static func text(_ size: CGFloat) -> NSFont { font("RalewayRegular", size: size, fallback: .systemFont(ofSize: size)) }
-    static var logo: NSImage? { brandURL("interceptor-logo", "png").flatMap { NSImage(contentsOf: $0) } }
+    @MainActor static var logo: NSImage? { brandURL("interceptor-logo", "png").flatMap { NSImage(contentsOf: $0) } }
 }
 
 /// The status pill for `interceptor live`: the logo, a state dot, one line of text and the
-/// agent dropdown. It is a non-activating panel that cannot become key, so clicking it never
-/// brings the helper app forward or takes the keyboard from the app in front.
+/// agent dropdown. It is a non-activating panel, so clicking it never brings the helper app
+/// forward. It cannot become key, except while macros show a face to type into (`mayBeKey`).
 @MainActor
 final class LivePill: NSObject {
     private final class Panel: NSPanel {
-        override var canBecomeKey: Bool { false }
+        var mayBeKey = false
+        /// The mouse went down in the panel, before anything in it hears of it.
+        var onClick: (() -> Void)?
+        /// A key typed while the panel has the keyboard. True: it was meant for the tray itself.
+        var onKey: ((NSEvent) -> Bool)?
+        var onKeyboard: ((Bool) -> Void)?
+        override var canBecomeKey: Bool { mayBeKey }
         override var canBecomeMain: Bool { false }
+        override func sendEvent(_ event: NSEvent) {
+            if event.type == .leftMouseDown { onClick?() }
+            if event.type == .keyDown, onKey?(event) == true { return }
+            super.sendEvent(event)
+        }
+        /// The helper app has no menu bar, and in other apps it is the Edit menu that makes these keys work in a field.
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            if super.performKeyEquivalent(with: event) { return true }
+            guard firstResponder is NSText, let edit = LivePill.edit(event.charactersIgnoringModifiers ?? "", event.modifierFlags) else { return false }
+            return NSApp.sendAction(edit, to: nil, from: self)
+        }
+        override func becomeKey() { super.becomeKey(); onKeyboard?(true) }
+        override func resignKey() { super.resignKey(); onKeyboard?(false) }
+    }
+
+    nonisolated static func edit(_ key: String, _ modifiers: NSEvent.ModifierFlags) -> Selector? {
+        switch (key.lowercased(), modifiers.intersection([.command, .shift, .option, .control])) {
+        case ("a", .command): return #selector(NSText.selectAll(_:))
+        case ("c", .command): return #selector(NSText.copy(_:))
+        case ("x", .command): return #selector(NSText.cut(_:))
+        case ("v", .command): return #selector(NSText.paste(_:))
+        case ("z", .command): return Selector(("undo:"))
+        case ("z", [.command, .shift]): return Selector(("redo:"))
+        default: return nil
+        }
     }
 
     /// A control in a window that is never key only gets the click if it takes the first mouse.
@@ -89,10 +122,7 @@ final class LivePill: NSObject {
         override func mouseExited(with event: NSEvent) { onHover?(false) }
     }
 
-    static let size = NSSize(width: 540, height: 50)
-    /// Width of the status line beside the dropdown, and across the pill when there is none.
-    static let narrowText: CGFloat = 296
-    static let wideText: CGFloat = 470
+    static let size = NSSize(width: 580, height: 50)
     static let voiceID = "__voice"
     static let voiceTitle = "Respond With Voice"
 
@@ -101,8 +131,9 @@ final class LivePill: NSObject {
     private let eyebrow = NSTextField(labelWithString: "")
     private let label = NSTextField(labelWithString: "")
     private let popup = PopUp(frame: .zero, pullsDown: false)
+    private let arrow = NSImageView()
     private var selected = ""
-    private let chip = NSView(frame: NSRect(x: 360, y: 11, width: 168, height: 28))
+    private let chip = NSView(frame: NSRect(x: 400, y: 11, width: 168, height: 28))
     private var voiceOn = true
     private let closeButton = CloseButton(frame: NSRect(x: 1, y: LivePill.size.height - 19, width: 18, height: 18))
     private let onPick: @Sendable (String) -> Void
@@ -111,12 +142,42 @@ final class LivePill: NSObject {
 
     var keyLabel = LiveKeyCombo.controlOptionSpace
 
+    /// The one pill on screen. Live and macros share it, and either can be there without the other.
+    private(set) static weak var current: LivePill?
+    /// Macros listen to every pill that is made, whoever makes it.
+    static var onMake: ((LivePill) -> Void)?
+    /// Live has the pill: from `show()` to `close()`.
+    var live = false
+    private var liveState = (state: "idle", text: "")
+
+    /// Where the pointer is now. Not kept from the mouse coming and going: a pill that goes away under the pointer hears of no leaving.
+    static var pointer: () -> NSPoint = { NSEvent.mouseLocation }
+    var underPointer: Bool { panel.frame.contains(Self.pointer()) }
+
+    // What macros put here (`carry`), and what they are told.
+    private(set) var head: PillHead?
+    private var tray: NSView?
+    var onTool: ((String) -> Void)?
+    /// An agent chosen while Live is off.
+    var onAgent: ((String) -> Void)?
+    var onListening: (() -> Void)?
+    private let card = NSView(frame: NSRect(origin: .zero, size: LivePill.size))
+    private let row = NSView(frame: NSRect(origin: .zero, size: LivePill.size))
+    private let progress = PillProgress(frame: .zero)
+    private lazy var macrosButton = PillChip(icon: "grid", label: "Macros") { [weak self] in self?.onTool?("macros") }
+    private var tools: [NSView] = []
+    /// Where the pill hangs: the middle of its top edge. It moves only when the person moves it.
+    private var anchor = NSPoint.zero
+    private var placing = false, growing: Timer?
+    private var shown = LivePill.size
+
     init(onPick: @escaping @Sendable (String) -> Void, onClose: @escaping @Sendable () -> Void, onVoice: @escaping @Sendable (Bool) -> Void) {
         self.onPick = onPick
         self.onClose = onClose
         self.onVoice = onVoice
         panel = Panel(contentRect: NSRect(origin: .zero, size: Self.size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         super.init()
+        Self.current = self
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
@@ -124,13 +185,14 @@ final class LivePill: NSObject {
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panel.isMovableByWindowBackground = true
+        panel.autorecalculatesKeyViewLoop = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         // The dropdown and its menu follow the dark look whatever the Mac is set to.
         panel.appearance = NSAppearance(named: .darkAqua)
         panel.setAccessibilityTitle("Interceptor Live")
 
-        let card = NSView(frame: NSRect(origin: .zero, size: Self.size))
         card.wantsLayer = true
+        card.autoresizingMask = [.width, .height]
         card.layer?.backgroundColor = LiveTheme.surface.withAlphaComponent(0.97).cgColor
         card.layer?.cornerRadius = Self.size.height / 2
         card.layer?.borderWidth = 1
@@ -140,10 +202,12 @@ final class LivePill: NSObject {
         // The logo sits on a glow of the same blue the branded windows use.
         let halo = NSView(frame: NSRect(x: 11, y: 10, width: 30, height: 30))
         halo.wantsLayer = true
-        halo.layer?.shadowColor = LiveTheme.glow.cgColor
-        halo.layer?.shadowOpacity = 0.85
-        halo.layer?.shadowRadius = 6
-        halo.layer?.shadowOffset = .zero
+        // The view's own shadow: AppKit takes one set on the layer away when the view moves into another.
+        let glow = NSShadow()
+        glow.shadowColor = LiveTheme.glow.withAlphaComponent(0.85)
+        glow.shadowBlurRadius = 12
+        glow.shadowOffset = .zero
+        halo.shadow = glow
         halo.layer?.masksToBounds = false
         let logo = NSImageView(frame: halo.bounds)
         logo.imageScaling = .scaleProportionallyUpOrDown
@@ -170,7 +234,7 @@ final class LivePill: NSObject {
             .font: LiveTheme.label(9.5), .kern: 1.7, .foregroundColor: LiveTheme.muted,
         ])
 
-        label.frame = NSRect(x: 54, y: 8, width: Self.wideText, height: 18)
+        label.frame = NSRect(x: 54, y: 8, width: Self.size.width - 70, height: 18)
         label.lineBreakMode = .byTruncatingTail
         label.font = LiveTheme.text(13.5)
         label.textColor = LiveTheme.copy
@@ -182,19 +246,29 @@ final class LivePill: NSObject {
         chip.layer?.cornerRadius = 14
         chip.layer?.borderWidth = 1
         chip.layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
-        popup.frame = NSRect(x: 8, y: 1, width: 154, height: 26)
         popup.isBordered = false
+        // One arrow, drawn like the other icons: macOS's own is a pair at the far end of a fixed width.
+        (popup.cell as? NSPopUpButtonCell)?.arrowPosition = .noArrow
+        arrow.image = PillIcon.image("down", size: 13, color: LiveTheme.light)
         popup.font = LiveTheme.label(11.5)
         popup.target = self
         popup.action = #selector(picked)
         popup.setAccessibilityLabel("Agent")
+        chip.addSubview(arrow)
         chip.addSubview(popup)
 
-        card.addSubview(halo)
-        card.addSubview(dot)
-        card.addSubview(eyebrow)
-        card.addSubview(label)
-        card.addSubview(chip)
+        // The row stays at the top of the card when a tray opens under it.
+        row.autoresizingMask = [.width, .minYMargin]
+        progress.frame = NSRect(x: 25, y: 1, width: Self.size.width - 50, height: 2)
+        progress.autoresizingMask = [.width]
+        progress.isHidden = true
+        macrosButton.setFrameOrigin(NSPoint(x: chip.frame.minX - 35, y: 11))
+        macrosButton.isHidden = true
+        for view in [halo, dot, eyebrow, label, chip, macrosButton, progress] { row.addSubview(view) }
+        // The words widen with the row, and the buttons keep to its right end.
+        for view in [eyebrow, label] { view.autoresizingMask = [.width] }
+        for view in [chip, macrosButton] { view.autoresizingMask = [.minXMargin] }
+        card.addSubview(row)
 
         // The close button sits on the pill's top-left edge, the way the close button of a
         // macOS notification does, and shows while the mouse is over the pill. It is faded
@@ -217,6 +291,7 @@ final class LivePill: NSObject {
         closeButton.setAccessibilityLabel("Close Interceptor Live")
 
         // The card clips to its rounded shape, so the button is its sibling, not its child.
+        closeButton.autoresizingMask = [.maxXMargin, .minYMargin]
         let root = HoverView(frame: NSRect(origin: .zero, size: Self.size))
         root.onHover = { [weak self] inside in self?.set(hovering: inside) }
         root.addSubview(card)
@@ -224,18 +299,33 @@ final class LivePill: NSObject {
         panel.contentView = root
         place()
         set(state: "idle", text: "")
+        layoutRow()
+        Self.onMake?(self)
     }
 
-    func show() { panel.orderFrontRegardless() }
+    func show() { live = true; layoutRow(); paint(); present() }
 
-    func close() { panel.orderOut(nil); panel.close() }
+    /// Live lets go of the pill. It stays while macros show something in it.
+    func close() {
+        live = false
+        liveState = ("idle", "")
+        if head == nil { panel.orderOut(nil); panel.close() } else { layoutRow(); paint() }
+    }
+
+    /// False in tests: nothing they do shows on the screen of whoever runs them.
+    static var onScreen = true
+    func present() { if Self.onScreen { panel.orderFrontRegardless() } }
 
     /// Top center of the main display, just under the menu bar.
     private func place() {
         guard let screen = NSScreen.screens.first else { return }
         let visible = screen.visibleFrame
-        panel.setFrameOrigin(NSPoint(x: visible.midX - Self.size.width / 2, y: visible.maxY - Self.size.height - 8))
+        anchor = NSPoint(x: visible.midX, y: visible.maxY - 8)
+        panel.setFrameOrigin(NSPoint(x: anchor.x - Self.size.width / 2, y: anchor.y - Self.size.height))
+        NotificationCenter.default.addObserver(self, selector: #selector(moved), name: NSWindow.didMoveNotification, object: panel)
     }
+
+    @objc private func moved() { if !placing { growing?.invalidate(); growing = nil; anchor = NSPoint(x: panel.frame.midX, y: panel.frame.maxY) } }
 
     func set(harnesses: [(id: String, label: String)], selected: String) {
         popup.removeAllItems()
@@ -247,12 +337,8 @@ final class LivePill: NSObject {
         popup.menu?.addItem(.separator())
         popup.addItem(withTitle: Self.voiceTitle)
         popup.lastItem?.representedObject = Self.voiceID
-        // Nothing to choose from yet (the pill is up while live is still starting): no dropdown.
-        chip.isHidden = harnesses.isEmpty
-        // With no dropdown the line has the whole pill: that is when it carries a reason
-        // ("Codex is not installed…") that a narrow line cut short.
-        label.frame.size.width = chip.isHidden ? Self.wideText : Self.narrowText
         select(selected)
+        layoutRow()
     }
 
     func select(_ id: String) {
@@ -261,7 +347,18 @@ final class LivePill: NSObject {
         // A pop-up button moves its own check mark to whatever was picked last, so the voice
         // item's mark is put back every time the selection changes.
         popup.itemArray.first { $0.representedObject as? String == Self.voiceID }?.state = voiceOn ? .on : .off
+        // The chip is as wide as the agent's name.
+        let words = ceil(((popup.titleOfSelectedItem ?? "") as NSString).size(withAttributes: [.font: LiveTheme.label(11.5)]).width)
+        guard chip.frame.width != words + 45 else { return }
+        chip.frame.size.width = words + 45
+        popup.frame = NSRect(x: 12 - Self.popupInset, y: 1, width: words + 33 + Self.popupInset, height: 26)
+        arrow.frame = NSRect(x: words + 20, y: 8, width: 13, height: 13)
+        layoutRow()
     }
+    /// What macOS leaves free before the title of a pop-up button without a border.
+    private static let popupInset: CGFloat = 8
+
+    func set(macrosKey key: String) { macrosButton.toolTip = key.isEmpty ? "Macros" : "Macros: \(Self.keyCaps(key))" }
 
     /// Whether replies are spoken: the check mark on "Respond With Voice".
     func set(voice on: Bool) {
@@ -300,16 +397,193 @@ final class LivePill: NSObject {
     var repicks = true
 
     func set(state: String, text: String) {
+        liveState = (state, text)
+        if state == "listening" { onListening?() }
+        paint()
+    }
+
+    /// The row's words: what macros show, or Live's own status. While macros show something Live
+    /// comes first only with "Listening…" (the talk key is held), or, when nothing is being
+    /// recorded or run, with anything it is doing.
+    private func paint() {
+        let (state, text) = liveState
+        let liveFirst = live && (state == "listening" || state != "idle" && head?.steady == false)
+        if let head, !liveFirst { paint(head); return }
         let color = LiveTheme.stateColor(state)
-        dot.layer?.backgroundColor = color.cgColor
-        dot.layer?.shadowColor = color.cgColor
+        paintDot(color, pulse: false)
         let line = text.isEmpty ? Self.defaultText(state, key: keyLabel) : text
+        eyebrow.attributedStringValue = Self.eyebrow("Interceptor Live")
+        label.font = LiveTheme.text(13.5)
         label.stringValue = line
         label.toolTip = line
         // A command being run reads better in the light colour; idle text sits back.
         label.textColor = state == "idle" && text.isEmpty ? LiveTheme.muted : LiveTheme.copy
         panel.setAccessibilityValue("\(state): \(line)")
     }
+
+    private func paintDot(_ color: NSColor, pulse: Bool) {
+        dot.layer?.backgroundColor = color.cgColor
+        dot.layer?.shadowColor = color.cgColor
+        if !pulse || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { dot.layer?.removeAnimation(forKey: "beat"); return }
+        guard dot.layer?.animation(forKey: "beat") == nil else { return }
+        let beat = CAKeyframeAnimation(keyPath: "opacity")
+        beat.values = [1, 0.35, 1]
+        beat.duration = 1.4
+        beat.repeatCount = .infinity
+        dot.layer?.add(beat, forKey: "beat")
+    }
+
+    private static func eyebrow(_ words: String, _ color: NSColor = LiveTheme.muted, kern: CGFloat = 1.7) -> NSAttributedString {
+        NSAttributedString(string: words.uppercased(), attributes: [.font: LiveTheme.label(9.5), .kern: kern, .foregroundColor: color])
+    }
+
+    private func paint(_ head: PillHead) {
+        paintDot(PillHead.color(head.tone), pulse: head.pulse)
+        let words = NSMutableAttributedString(attributedString: Self.eyebrow(head.eyebrow))
+        if !head.time.isEmpty { words.append(Self.eyebrow(" " + head.time, LiveTheme.copy, kern: 0.6)) }
+        if !head.after.isEmpty { words.append(Self.eyebrow(" " + head.after)) }
+        eyebrow.attributedStringValue = words
+        let font = MacroLook.text(13.5)
+        let line = NSMutableAttributedString(string: head.warning.isEmpty ? "" : head.warning + ". ", attributes: [.font: font, .foregroundColor: LiveTheme.gold])
+        line.append(NSAttributedString(string: head.line, attributes: [.font: font, .foregroundColor: head.dim ? LiveTheme.muted : LiveTheme.copy]))
+        // A label with styled text cuts it off without a sign unless the text itself says how.
+        let cut = NSMutableParagraphStyle()
+        cut.lineBreakMode = .byTruncatingTail
+        line.addAttribute(.paragraphStyle, value: cut, range: NSRange(location: 0, length: line.length))
+        label.attributedStringValue = line
+        label.toolTip = line.string
+        panel.setAccessibilityValue(head.spoken)
+    }
+
+    // MARK: what macros show
+
+    /// Macros' words and buttons in the row, and a tray of `height` under it. Nil: they are done
+    /// with the pill, which goes away unless Live still has it.
+    func carry(_ next: PillHead?, tray nextTray: NSView? = nil, width: CGFloat = LivePill.size.width, height: CGFloat = 0, mayBeKey: Bool = false) {
+        let before = head
+        head = next
+        // macOS zooms a panel in and out. Here the panel comes and goes to give the keyboard back, and its top edge stands still.
+        panel.animationBehavior = next == nil ? .default : .none
+        if tray !== nextTray {
+            tray?.removeFromSuperview()
+            tray = nextTray
+            if let nextTray { card.addSubview(nextTray, positioned: .below, relativeTo: row) }
+        }
+        if before?.tools != next?.tools || (before == nil) != (next == nil) { rebuildTools(next?.tools ?? []) }
+        progress.progress = next?.progress
+        progress.isHidden = next?.progress == nil
+        // What a person reads and types into lets nothing through. The pill at rest is as it was.
+        card.layer?.backgroundColor = LiveTheme.surface.withAlphaComponent(next == nil ? 0.97 : 1).cgColor
+        closeButton.isHidden = next != nil
+        let needed = 54 + 240 + 10 + tools.reduce(11) { $0 + $1.frame.width + 7 }
+        resize(NSSize(width: next == nil ? Self.size.width : max(width, needed), height: Self.size.height + height))
+        paint()
+        setKeyboard(mayBeKey)
+        if next == nil, !live { panel.orderOut(nil); panel.close() }
+    }
+
+    /// Whether the panel may have the keyboard. When it may not any more it gives it back:
+    /// the app that had it is still the active one, and gets the next key.
+    private func setKeyboard(_ may: Bool) {
+        panel.mayBeKey = may
+        if !may, panel.isKeyWindow { panel.orderOut(nil); present() }
+    }
+
+    var hasKeyboard: Bool { panel.isKeyWindow }
+    var mayHaveKeyboard: Bool { panel.mayBeKey }
+    /// Nothing is picked out yet: Tab goes to the first control of the tray.
+    func takeKeyboard() { if panel.mayBeKey, panel.isVisible, !panel.isKeyWindow { panel.makeKey(); startOver() } }
+    func startOver() { panel.makeFirstResponder(tray) }
+    var editing: Bool { panel.firstResponder is NSTextView }
+    func listen(click: @escaping () -> Void, key: @escaping (NSEvent) -> Bool, keyboard: @escaping (Bool) -> Void) {
+        panel.onClick = click
+        panel.onKey = key
+        panel.onKeyboard = keyboard
+    }
+
+    func set(microphone level: CGFloat) { for case let sign as PillSign in tools { sign.level = level } }
+
+    private func rebuildTools(_ wanted: [PillHead.Tool]) {
+        tools.forEach { if $0 !== chip { $0.removeFromSuperview() } }
+        let press = { [weak self] (action: String) in { [weak self] in self?.onTool?(action) ?? () } }
+        tools = wanted.map { tool -> NSView in
+            switch tool {
+            case .agents: return chip
+            case .icon(let icon, let label, let action): return PillChip(icon: icon, label: label, run: press(action))
+            case .sign(let icon, let label, let tone): return PillSign(icon: icon, label: label, tone: tone)
+            case .text(let words, let icon, let action, let style): return PillChip(icon: icon, words: words, label: words, style: style, run: press(action))
+            case .microphone: return PillSign(icon: "mic", label: "Microphone is on", tone: .good, bars: true)
+            }
+        }
+        for tool in tools where tool !== chip {
+            tool.autoresizingMask = [.minXMargin]
+            row.addSubview(tool)
+        }
+    }
+
+    /// The buttons sit at the right end of the row, and the words get what is left.
+    private func layoutRow() {
+        let width = row.bounds.width, resting = head == nil
+        // Nothing to choose from yet (the pill is up while live is still starting): no dropdown.
+        // Two rows are always there, the line and the voice switch.
+        chip.isHidden = popup.numberOfItems <= 2 || !(resting || head?.tools.contains(.agents) == true)
+        macrosButton.isHidden = !resting || chip.isHidden
+        // The voice switch is Live's: with Live off there is only the agent to choose.
+        popup.itemArray.suffix(2).forEach { $0.isHidden = !resting && !live }
+        var x = width - (resting ? 12 : 11)
+        for view in (resting ? [macrosButton, chip] : tools).reversed() where !view.isHidden {
+            x -= view.frame.width
+            view.setFrameOrigin(NSPoint(x: x, y: 11))
+            x -= 7
+        }
+        // With no button the line has the whole pill: that is when it carries a reason
+        // ("Codex is not installed…") that a narrow line cut short.
+        label.frame.size.width = x > width - 13 ? width - 70 : x - 57
+        eyebrow.frame.size.width = label.frame.width - 13
+    }
+
+    /// The panel's frame for a size: hung from `anchor`, and moved only as far as it takes to stay
+    /// on the screen.
+    static func frame(_ size: NSSize, hungFrom anchor: NSPoint, in visible: NSRect) -> NSRect {
+        let x = min(max(anchor.x - size.width / 2, visible.minX), max(visible.minX, visible.maxX - size.width))
+        let top = max(min(anchor.y, visible.maxY), min(visible.maxY, visible.minY + size.height))
+        return NSRect(x: x, y: top - size.height, width: size.width, height: size.height)
+    }
+
+    private func resize(_ size: NSSize) {
+        tray?.frame = NSRect(x: 0, y: card.bounds.height - size.height, width: size.width, height: size.height - Self.size.height)
+        guard size != shown else { layoutRow(); return }
+        shown = size
+        let home = panel.screen ?? NSScreen.screens.first { $0.frame.contains(anchor) } ?? NSScreen.screens.first
+        let frame = home.map { Self.frame(size, hungFrom: anchor, in: $0.visibleFrame) } ?? NSRect(origin: panel.frame.origin, size: size)
+        growing?.invalidate()
+        growing = nil
+        guard panel.isVisible, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { place(frame); return }
+        // Drawn step by step here and not by the window's own animation, which rounds the top edge
+        // and the height apart: the top edge has to stand still.
+        let from = panel.frame, began = Date()
+        let step = Timer(timeInterval: 1.0 / 60, repeats: true) { _ in
+            MainActor.assumeIsolated { [self] in
+                let t = min(1, Date().timeIntervalSince(began) / 0.3), k = 1 - pow(1 - t, 4)
+                func between(_ a: CGFloat, _ b: CGFloat) -> CGFloat { (a + (b - a) * k).rounded() }
+                let size = NSSize(width: between(from.width, frame.width), height: between(from.height, frame.height))
+                place(t == 1 ? frame : NSRect(x: between(from.midX, frame.midX) - size.width / 2, y: between(from.maxY, frame.maxY) - size.height, width: size.width, height: size.height))
+                if t == 1 { growing?.invalidate(); growing = nil }
+            }
+        }
+        RunLoop.main.add(step, forMode: .common)
+        growing = step
+    }
+
+    private func place(_ frame: NSRect) {
+        placing = true
+        panel.setFrame(frame, display: true)
+        placing = false
+        layoutRow()
+    }
+
+    /// For a picture of the pill without putting it on a screen (tests).
+    var content: NSView? { panel.contentView }
 
     /// The mouse is over the pill, or has left it.
     func set(hovering: Bool) {
@@ -327,6 +601,9 @@ final class LivePill: NSObject {
             voiceOn.toggle()
             select(selected)
             onVoice(voiceOn)
+        } else if head != nil, !live {
+            selected = id
+            onAgent?(id)
         } else if id != selected || repicks {
             // Also the agent already shown: choosing it again is how to retry one that did not start.
             selected = id
