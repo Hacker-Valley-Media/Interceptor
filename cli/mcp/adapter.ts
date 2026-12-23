@@ -60,7 +60,8 @@ export function withGlobalFlags(
     }
     return false
   }
-  if (opts.group && !has("--group")) out.push("--group", opts.group)
+  // The CLI refuses --shared-group beside --group, so the caller's opt-out keeps the session group off.
+  if (opts.group && !has("--group") && !has("--shared-group")) out.push("--group", opts.group)
   if (opts.context && !has("--context")) out.push("--context", opts.context)
   if (opts.tab !== undefined && !has("--tab")) out.push("--tab", String(opts.tab))
   // Before any forwarded arguments, so a final --arg cannot consume the selector.

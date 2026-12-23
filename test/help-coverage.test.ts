@@ -57,7 +57,8 @@ for (const platform of ["darwin", "win32", "linux"] as const) {
     expect(proc.exitCode, proc.stderr.toString()).toBe(0)
     const listing = JSON.parse(proc.stdout.toString())
     expect(listing.commands.map((c: {name: string}) => c.name).sort()).toEqual(expected)
-    expect(listing.short.match(/^Commands: (.+)$/m)?.[1].split(" ").sort()).toEqual(expected)
+    // The short card is at its size limit and every session reads it, so macro is only in the full help and the manifest.
+    expect(listing.short.match(/^Commands: (.+)$/m)?.[1].split(" ").sort()).toEqual(expected.filter(n => n !== "macro"))
     const rows = [...listing.full.matchAll(/^\s*interceptor ([a-z][\w-]*)(?=\s|$)/gm)].map(m => m[1])
     expect([...new Set(rows)].sort()).toEqual(expected)
     expect(listing.short.length).toBeLessThan(6000)

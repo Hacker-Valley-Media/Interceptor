@@ -6,6 +6,7 @@
  * after handling their own output, matching the pattern in cli/commands/meta.ts case "events".
  */
 
+import { escapeArg, quoteArg } from "../../shared/plan-words"
 import { existsSync, readFileSync } from "node:fs"
 import { EVENTS_PATH } from "../../shared/platform"
 import {
@@ -165,7 +166,26 @@ function mergeMonEvents(primary: MonEvent[], secondary: MonEvent[]): MonEvent[] 
   })
 }
 
+/**
+ * Takes the typed characters out of key events aimed at a field whose input events were recorded masked.
+ * Recordings made before the recorder stopped writing those keystrokes spell the hidden value otherwise.
+ */
+export function withoutMaskedKeystrokes(events: MonEvent[]): MonEvent[] {
+  const target = (ev: MonEvent): string => `${ev.r || ev.tg || ""}:${ev.n || ""}`
+  const masked = new Set(events.filter(ev => (ev.event === "input" || ev.event === "change") && typeof ev.v === "string" && ev.v.startsWith("***") && ev.v.endsWith("***")).map(target))
+  if (!masked.size) return events
+  return events.map(ev => {
+    if (ev.event !== "key" || !isTypedCharacter(ev.kc) || !masked.has(target(ev))) return ev
+    const { kc: _hidden, ...rest } = ev
+    return rest
+  })
+}
+
 export function readMonEvents(filterSid?: string): MonEvent[] {
+  return withoutMaskedKeystrokes(readMonEventsUnmasked(filterSid))
+}
+
+function readMonEventsUnmasked(filterSid?: string): MonEvent[] {
   if (filterSid && hasSessionArtifacts(filterSid)) {
     const sessionEvents = readSessionEvents(filterSid) as MonEvent[]
     if (sessionEvents.length > 0) {
@@ -505,8 +525,16 @@ export function renderSession(sid: string, includeBodies = false): string {
   return lines.join("\n")
 }
 
-export function escapeArg(s: string): string {
-  return s.replace(/[\\"$`]/g, "\\$&")
+export { escapeArg }
+
+/** A character key whose text reaches the field as an input event, so the plan types it from there: no modifier, Alt (Option), or Control+Alt (AltGraph). Control or Meta alone make a shortcut. */
+function isTypedCharacter(kc: string | undefined): boolean {
+  if (!kc) return false
+  // The key itself may be "+", which the joined form writes as a trailing "+" (or "Control++").
+  const key = kc === "+" ? "+" : kc.endsWith("++") ? "+" : kc.split("+").pop() as string
+  const modifiers = kc === "+" ? [] : kc.endsWith("++") ? kc.slice(0, -2).split("+") : kc.split("+").slice(0, -1)
+  if ([...key].length !== 1) return false
+  return !modifiers.includes("Meta") && (!modifiers.includes("Control") || modifiers.includes("Alt"))
 }
 
 export function buildPlan(sid: string, includeSynthetic = false, includeBodies = false): string {
@@ -520,7 +548,7 @@ export function buildPlan(sid: string, includeSynthetic = false, includeBodies =
   lines.push("")
 
   if (start?.url) {
-    lines.push(`interceptor tab new "${escapeArg(start.url)}"`)
+    lines.push(`interceptor tab new ${quoteArg(start.url)}`)
     lines.push(`interceptor wait-stable`)
   }
 
@@ -532,10 +560,15 @@ export function buildPlan(sid: string, includeSynthetic = false, includeBodies =
   // Commands emitted after a recorded focus switch target that tab with --tab
   // until a child-tab handoff (`tab new` makes the new tab the auto-target).
   let replayTab: { tid: number; from: number } | undefined
+  // Where the `--` sits in a type line: a flag added after it would be typed as text, so it goes before.
+  const flagEnd = new Map<number, number>()
   const closeReplayTab = (): void => {
     if (!replayTab) return
     for (let j = replayTab.from; j < lines.length; j++) {
-      if (lines[j].startsWith("interceptor ") && !lines[j].startsWith("interceptor tab new")) lines[j] += ` --tab ${replayTab.tid}`
+      if (lines[j].startsWith("interceptor ") && !lines[j].startsWith("interceptor tab new")) {
+        const at = flagEnd.get(j)
+        lines[j] = at === undefined ? lines[j] + ` --tab ${replayTab.tid}` : `${lines[j].slice(0, at)} --tab ${replayTab.tid}${lines[j].slice(at)}`
+      }
     }
     replayTab = undefined
   }
@@ -558,6 +591,25 @@ export function buildPlan(sid: string, includeSynthetic = false, includeBodies =
     return evList.length
   }
 
+  // An unnamed field is told apart by its ref, so two unnamed fields of one role edited in a row both stay in the plan.
+  const editTarget = (ev: MonEvent): string => !ev.n && ev.ref ? `ref:${ev.ref}` : `${ev.r || ev.tg || ""}:${ev.n || ""}`
+  /**
+   * True when the next thing the person did, apart from typing characters and page noise, is an input or change of the
+   * same field. The export drops a synthetic event, so one cannot stand in for the event that precedes it.
+   */
+  function followedByEdit(fromIdx: number): boolean {
+    const here = evList[fromIdx].ev
+    for (let j = fromIdx + 1; j < evList.length; j++) {
+      const e = evList[j].ev
+      const k = e.event
+      if (k === "mut" || k === "scroll" || k === "focus" || k === "blur" || k === "fetch" || k === "xhr" || k === "mon_detach") continue
+      if (k === "key" && (!e.kc || isTypedCharacter(e.kc))) continue
+      if (e.tr === false && !emitSynthetic) continue
+      return (k === "input" || k === "change") && editTarget(e) === editTarget(here)
+    }
+    return false
+  }
+
   for (let i = 0; i < evList.length; i++) {
     const { ev } = evList[i]
     const k = ev.event
@@ -575,11 +627,11 @@ export function buildPlan(sid: string, includeSynthetic = false, includeBodies =
         const name = ev.n || ""
         if (role && name) {
           const cmd = k === "click" ? "click" : k === "dblclick" ? "dblclick" : "rightclick"
-          lines.push(`interceptor ${cmd} "${escapeArg(role)}:${escapeArg(name)}"`)
+          lines.push(`interceptor ${cmd} ${quoteArg(`${role}:${name}`)}`)
         } else if (ev.ref) {
           const cmd = k === "click" ? "click" : k === "dblclick" ? "dblclick" : "rightclick"
           lines.push(`# ref ${ev.ref} (no accessible name) — falling back to ref id, may be stale`)
-          lines.push(`interceptor ${cmd} "${escapeArg(ev.ref)}"`)
+          lines.push(`interceptor ${cmd} ${quoteArg(ev.ref)}`)
         } else {
           lines.push(`# ${k} with no ref or name — skipped`)
         }
@@ -589,21 +641,32 @@ export function buildPlan(sid: string, includeSynthetic = false, includeBodies =
       case "change": {
         const role = ev.r || ev.tg || ""
         const name = ev.n || ""
+        // Several edits to one field in a row end in the last value: only that one is written.
+        if (followedByEdit(i)) break
         if (typeof ev.v === "string" && ev.v.startsWith("***") && ev.v.endsWith("***")) {
           lines.push(`# TODO: type into ${role}:${name} — original value was masked (length ${ev.v.length - 6})`)
           break
         }
         const value = (ev.v as string) || ""
+        // `--` ends the flags, so a value that starts with a dash is typed as text.
+        const pushType = (target: string): void => {
+          const head = `interceptor type ${quoteArg(target)}`
+          if (value.startsWith("-")) flagEnd.set(lines.length, head.length)
+          lines.push(value.startsWith("-") ? `${head} -- ${quoteArg(value)}` : `${head} ${quoteArg(value)}`)
+        }
         if (role && name) {
-          lines.push(`interceptor type "${escapeArg(role)}:${escapeArg(name)}" "${escapeArg(value)}"`)
+          pushType(`${role}:${name}`)
         } else if (ev.ref) {
           lines.push(`# ref ${ev.ref} (no accessible name)`)
-          lines.push(`interceptor type "${escapeArg(ev.ref)}" "${escapeArg(value)}"`)
+          pushType(ev.ref)
         }
         break
       }
       case "key":
-        if (ev.kc) lines.push(`interceptor keys "${escapeArg(ev.kc)}"`)
+        // A typed character is not a step of its own when a field's input event follows: that event carries the
+        // text, and a field that masks its value (a password) must not have its keystrokes written out. A character
+        // pressed with no input after it is a page shortcut (j, /, ?), which only a keys step replays.
+        if (ev.kc && (!isTypedCharacter(ev.kc) || !followedByEdit(i))) lines.push(`interceptor keys ${quoteArg(ev.kc)}`)
         break
       case "submit":
         lines.push(`# form submit on ${ev.ref || "?"} (usually triggered by Enter or click — covered above)`)
@@ -640,7 +703,7 @@ export function buildPlan(sid: string, includeSynthetic = false, includeBodies =
         if (ev.reason === "child_tab" && ev.u) {
           closeReplayTab()
           lines.push(`# handoff to child tab ${ev.tid || "?"}`)
-          lines.push(`interceptor tab new "${escapeArg(ev.u)}"`)
+          lines.push(`interceptor tab new ${quoteArg(ev.u)}`)
           lines.push(`interceptor wait-stable`)
         } else if (ev.reason === "focus_switch" && Number.isSafeInteger(ev.tid) && ev.tid! > 0) {
           // A recorded focus switch is where the person looked, not a step the
@@ -658,7 +721,7 @@ export function buildPlan(sid: string, includeSynthetic = false, includeBodies =
       case "nav": {
         if (ev.typ === "hard" || ev.typ === "reload") {
           if (ev.u) {
-            lines.push(`interceptor navigate "${escapeArg(ev.u)}"`)
+            lines.push(`interceptor navigate ${quoteArg(ev.u)}`)
             lines.push(`interceptor wait-stable`)
           }
         } else {
@@ -676,6 +739,15 @@ export function buildPlan(sid: string, includeSynthetic = false, includeBodies =
   }
 
   closeReplayTab()
+  // A wait-stable straight after another adds nothing: the page was just waited on.
+  const WAIT = "interceptor wait-stable"
+  let lastStep: string | undefined
+  for (let j = 0; j < lines.length; j++) {
+    const l = lines[j]
+    if (!l.trim() || l.startsWith("#")) continue
+    if (l.startsWith(WAIT) && l === lastStep) { lines.splice(j--, 1); continue }
+    lastStep = l
+  }
   return lines.map(line => line.startsWith("#") ? line.replace(/[\r\n\u0085\u2028\u2029]+/g, " ") : line).join("\n")
 }
 

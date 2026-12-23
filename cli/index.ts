@@ -56,6 +56,7 @@ import { buildFilteredArgs, parseFrameFlag } from "./global-flags"
 import { normalizeArgsSplit, flagBundleHint, expandFlagBundles } from "./normalize"
 import { runVerify } from "./commands/verify"
 import { runScript } from "./commands/run"
+import { runMacroCommand, MACRO_DAEMON_SUBCOMMANDS } from "./commands/macro"
 import { trustedSelectorError } from "./commands/flags"
 
 // console.log must not be used for CLI output: Bun's console.log writer
@@ -110,6 +111,7 @@ const VERIFY_CMDS = new Set(["verify"])
 const RUN_CMDS = new Set(["run"])
 // The voice loop: hold the talk key, speak, and the person's own agent acts through Interceptor.
 const LIVE_CMDS = new Set(["live"])
+const MACRO_CMDS = new Set(["macro"])
 
 // Commands that don't require a daemon connection (or, in init's case,
 // bootstrap it themselves rather than relying on the pre-dispatch auto-spawn).
@@ -126,7 +128,7 @@ const ALL_KNOWN_CMDS = new Set<string>([
   ...COMPOUND_CMDS, ...OVERRIDE_CMDS, ...MACOS_CMDS, ...DESKTOP_CMDS, ...IOS_CMDS,
   ...UPDATE_CMDS, ...UPGRADE_CMDS, ...INIT_CMDS, ...RESEARCH_CMDS, ...EXTENSIONS_CMDS,
   ...SKILLS_CMDS, ...MANIFEST_CMDS, ...DIAGNOSE_CMDS, ...MCP_CMDS, ...DAEMON_CMDS,
-  ...POWER_CMDS, ...DELEGATE_CMDS, ...BROWSER_CMDS, ...VERIFY_CMDS, ...RUN_CMDS, ...LIVE_CMDS,
+  ...POWER_CMDS, ...DELEGATE_CMDS, ...BROWSER_CMDS, ...VERIFY_CMDS, ...RUN_CMDS, ...LIVE_CMDS, ...MACRO_CMDS,
   "help", "contexts",
 ])
 
@@ -351,6 +353,7 @@ async function main() {
   if (UPDATE_CMDS.has(cmd) && process.platform !== "darwin") {
     needsDaemon = false
   }
+  if (MACRO_CMDS.has(cmd) && !MACRO_DAEMON_SUBCOMMANDS.has(filtered[1] ?? "")) needsDaemon = false
   if (cmd === "monitor" && filtered[1] && MONITOR_LOCAL_SUBCOMMANDS.has(filtered[1])) {
     needsDaemon = false
   }
@@ -370,6 +373,15 @@ async function main() {
   }
   if (RUN_CMDS.has(cmd)) {
     process.exitCode = await runScript(filtered, args, { jsonMode })
+    return
+  }
+  if (MACRO_CMDS.has(cmd)) {
+    try {
+      process.exitCode = await runMacroCommand(filtered, args, { jsonMode })
+    } catch (err) {
+      console.error(`error: ${(err as Error).message}`)
+      process.exitCode = 1
+    }
     return
   }
 

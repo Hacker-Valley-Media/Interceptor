@@ -2,6 +2,8 @@ import { resolveElement, scrollIntoViewIfNeeded, dispatchClickSequence, waitForM
 import { getOrAssignRef } from "../ref-registry"
 import { queryAllDeep } from "../deep-query"
 import { getEffectiveRole, getAccessibleName } from "../a11y-tree"
+import { assignInteractiveRefs } from "../element-discovery"
+import { findBestMatch } from "../semantic-match"
 
 type Action = { type: string; [key: string]: unknown }
 // refId: structured ref of the acted-on element, for callers (the background
@@ -73,9 +75,21 @@ export async function handleClickSelector(action: Action): Promise<ActionResult>
   return { success: true, data: msg, refId: clickedRef }
 }
 
+/** The element a dblclick or rightclick names: by ref or index, or by `role:name` (the CLI sends it as `semantic`), as click and type resolve it. */
+function targetOf(action: Action, done: string): Element | ActionResult {
+  const { role, name } = (action.semantic ?? action) as { role?: string; name?: string }
+  if (action.ref === undefined && action.index === undefined && (name !== undefined || role !== undefined)) {
+    assignInteractiveRefs()
+    const match = findBestMatch(name, role)
+    if (!match) return { success: false, error: `no element matching ${role}:${name}` }
+    return "error" in match ? match : match.element
+  }
+  return resolveElement(action.index as number | undefined, action.ref as string | undefined) ?? staleElementError(action, done)
+}
+
 export async function handleDblclick(action: Action): Promise<ActionResult> {
-  const el = resolveElement(action.index as number | undefined, action.ref as string | undefined)
-  if (!el) return staleElementError(action, "double-clicked")
+  const el = targetOf(action, "double-clicked")
+  if (!(el instanceof Element)) return el
   scrollIntoViewIfNeeded(el)
   dispatchClickSequence(el, action.x as number | undefined, action.y as number | undefined)
   const rect = el.getBoundingClientRect()
@@ -86,8 +100,8 @@ export async function handleDblclick(action: Action): Promise<ActionResult> {
 }
 
 export async function handleRightclick(action: Action): Promise<ActionResult> {
-  const el = resolveElement(action.index as number | undefined, action.ref as string | undefined)
-  if (!el) return staleElementError(action, "right-clicked")
+  const el = targetOf(action, "right-clicked")
+  if (!(el instanceof Element)) return el
   scrollIntoViewIfNeeded(el)
   const rect = el.getBoundingClientRect()
   const x = action.x !== undefined ? rect.left + (action.x as number) : rect.left + rect.width / 2

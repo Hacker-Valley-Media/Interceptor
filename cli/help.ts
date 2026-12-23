@@ -237,7 +237,8 @@ export function shortHelp(surfaces: ListingSurfaces): string {
   if (names.includes("ios")) parts.push(MAP_IOS)
   if (names.includes("desktop") && process.platform !== "darwin") parts.push(MAP_DESKTOP)
   if (!names.includes("desktop")) parts.push(process.platform === "darwin" ? MAP_UPGRADE : "Install the Full package for native desktop control.")
-  parts.push(MAP_FOOTER, "Commands: " + names.sort().join(" "))
+  // `macro` is left to `help --all` and the skills: this card is at its size limit and every session reads it.
+  parts.push(MAP_FOOTER, "Commands: " + names.filter(n => n !== "macro").sort().join(" "))
   return parts.join("\n\n")
 }
 
@@ -385,8 +386,8 @@ Actions:
   --selector with --trusted/--os refuses before input. Run interceptor query "<css>" for e-refs, then interceptor click <ref> --trusted.
   A click with no DOM change returns a warning. No trusted click follows automatically; --trusted sends one.
   interceptor click <index> --at X,Y        Click at coordinates on element
-  interceptor dblclick <index> --at X,Y     Double-click at coordinates
-  interceptor rightclick <index> --at X,Y   Right-click at coordinates
+  interceptor dblclick <index|role:name>    Double-click an element (--at X,Y for coordinates)
+  interceptor rightclick <index|role:name>  Right-click an element (--at X,Y for coordinates)
   interceptor type <index|ref> <text>        Type into element (clears first)
   interceptor type <index|ref> <text> --append  Type without clearing
   interceptor type "role:name" <text>        Use the full accessible name, ignoring case (e.g. "textbox:Notes"). A placeholder works for an unnamed field.
@@ -438,6 +439,11 @@ ${process.platform === "darwin" ? `  interceptor verify --app <name> --ax-text "
   interceptor run <file> | run -             Run one command per line (no 'interceptor' prefix); 'expect <verify flags>' lines check results
   interceptor run - --keep-going             Run every step even after a failure (default: stop at the first)
   interceptor run - --full                   Print every step's whole output (default: 1500 chars per step except the last)
+  interceptor macro save <name> <sid> [--force]   Save a stopped recorded session as a named macro
+  interceptor macro list | show <name>       Saved macros: name, start site, steps, saved date; or one macro's plan text
+  interceptor macro run <name> [--url <url> | --here] [--keep-going]   Replay a macro; --url changes its start page, --here runs on the current tab
+  interceptor macro pause|resume|stop [<runId>]   Steer a run between steps; macro status lists runs
+  interceptor macro rename <old> <new> | rm <name>
 
 Tabs:
   interceptor tabs                           List all tabs ('tab list' does the same)
