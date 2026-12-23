@@ -23,6 +23,14 @@ export function isSubmittableField(el: HTMLInputElement | HTMLTextAreaElement): 
   return !!form.querySelector("button:not([type]), button[type=submit], input[type=submit], input[type=image]")
 }
 
+/** The run of one-character boxes that starts at `el`: a code form with one input per digit. */
+function codeBoxes(el: HTMLInputElement, count: number): HTMLInputElement[] {
+  const root = el.form ?? (el.getRootNode() as Document | ShadowRoot)
+  const inputs = Array.from(root.querySelectorAll("input")).filter((i) => i.type !== "hidden" && !i.disabled)
+  const run = inputs.slice(inputs.indexOf(el), inputs.indexOf(el) + count)
+  return run.every((i) => i.maxLength === 1) ? run : []
+}
+
 export async function handleInputText(action: Action): Promise<ActionResult> {
   const el = resolveElement(action.index as number | undefined, action.ref as string | undefined) as HTMLElement | null
   if (!el) return staleElementError(action, "typed")
@@ -40,6 +48,17 @@ export async function handleInputText(action: Action): Promise<ActionResult> {
 
   if (isStandardInput) {
     const inputEl = el as HTMLInputElement | HTMLTextAreaElement
+    // The value setter ignores maxlength, so a vault value sent to one box of a
+    // split code field would all land in that box.
+    if (action.sensitive === true && tag === "INPUT" && inputEl.maxLength === 1 && text.length > 1) {
+      const boxes = codeBoxes(inputEl as HTMLInputElement, text.length)
+      if (boxes.length !== text.length) return { success: false, error: `this box takes one character and is not the first of ${text.length} boxes; nothing was typed` }
+      for (const [i, box] of boxes.entries()) {
+        const typed = await handleInputText({ type: "input_text", ref: getOrAssignRef(box), text: text[i], clear: true, sensitive: true })
+        if (!typed.success) return typed
+      }
+      return { success: true, data: { typed: true, elementType: "input", method: "nativeSetter", boxes: boxes.length } }
+    }
     if (action.clear) {
       inputEl.value = ""
       inputEl.dispatchEvent(new Event("input", { bubbles: true }))

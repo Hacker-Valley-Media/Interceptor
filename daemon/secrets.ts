@@ -20,10 +20,13 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import {nativeSecretExecutable} from '../shared/native-secret-target'
+import { canonicalTotp, freshTotpCode, isOtpauthUri, type TotpClock } from "./totp"
 
 export type SecretGate = "none" | "touchid" | "biometry"
 
 export type SecretMeta = {
+  /** Absent for a value delivered as stored; "totp" delivers a code generated from the stored seed. */
+  kind?: "totp"
   createdAt: number
   updatedAt?: number
   gate: SecretGate
@@ -50,7 +53,7 @@ export const SECRET_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 export const SECRET_GATES: ReadonlyArray<SecretGate> = ["none", "touchid", "biometry"]
 
 export class SecretError extends Error {
-  constructor(public code: "invalid_name" | "not_found" | "target_denied" | "gate_denied" | "vault_error" | "invalid_target" | "invalid_gate", message: string) {
+  constructor(public code: "invalid_name" | "not_found" | "target_denied" | "gate_denied" | "vault_error" | "invalid_target" | "invalid_gate" | "invalid_totp", message: string) {
     super(message)
   }
 }
@@ -219,7 +222,14 @@ export class BunSecretsVault implements Vault {
 
 // ── store operations ─────────────────────────────────────────────────────────
 
-export type StoreOptions = { gate?: unknown; targets?: unknown; reuseSeconds?: unknown; metaPath?: string }
+export type StoreOptions = { totp?: unknown; gate?: unknown; targets?: unknown; reuseSeconds?: unknown; metaPath?: string }
+
+/** A second factor must name where it may go: the `any` default is for the caller to choose, not to inherit. */
+export function assertTotpTargets(targets: unknown): void {
+  if (targets === undefined || (Array.isArray(targets) && targets.length === 0)) {
+    throw new SecretError("invalid_target", "an authenticator secret requires --target (e.g. --target browser:<host>)")
+  }
+}
 
 export async function storeSecret(vault: Vault, name: string, value: string, opts: StoreOptions = {}): Promise<SecretMeta> {
   assertName(name)
@@ -227,11 +237,19 @@ export async function storeSecret(vault: Vault, name: string, value: string, opt
   const gate = parseGate(opts.gate)
   const targets = parseTargets(opts.targets)
   const reuse = typeof opts.reuseSeconds === "number" && opts.reuseSeconds > 0 ? Math.floor(opts.reuseSeconds) : 0
+  // A pasted otpauth:// URI is always a seed, so it is never stored as a value
+  // that a later delivery would type into a page.
+  const totp = opts.totp === true || isOtpauthUri(value)
+  if (totp) {
+    assertTotpTargets(opts.targets)
+    try { value = canonicalTotp(value) } catch (err) { throw new SecretError("invalid_totp", (err as Error).message) }
+  }
   await vault.set(name, value)
   const file = loadMeta(opts.metaPath)
   const prev = file.secrets[name]
   const now = Date.now()
   const meta: SecretMeta = {
+    ...(totp ? { kind: "totp" as const } : {}),
     createdAt: prev?.createdAt ?? now,
     updatedAt: prev ? now : undefined,
     gate,
@@ -275,6 +293,9 @@ export type ResolveOptions = {
   alwaysGate?: boolean
   /** Revalidate a retained native target after approval, before any vault read. */
   beforeRead?: () => Promise<void>
+  /** Revalidate the destination after waiting out an expiring authenticator code. */
+  afterWait?: () => Promise<void>
+  clock?: TotpClock
 }
 
 export function gateReason(name: string, target: SecretTarget, session?: string): string {
@@ -285,16 +306,20 @@ export function gateReason(name: string, target: SecretTarget, session?: string)
 /**
  * The release gate (issue #244). Order matters: the caller has already
  * logged the action (name only); this checks metadata, then the target
- * allowlist, then the gate, and only then reads the keychain.
+ * allowlist, then the gate, and only then reads the keychain. An authenticator
+ * secret resolves to its current code, for every target including reveal; the
+ * seed is not returned to any caller.
  */
 export async function resolveSecret(vault: Vault, name: string, target: SecretTarget, opts: ResolveOptions): Promise<{ value: string; meta: SecretMeta; gated: boolean }> {
   assertName(name)
-  const file = loadMeta(opts.metaPath)
-  const meta = file.secrets[name]
+  let file = loadMeta(opts.metaPath)
+  let meta = file.secrets[name]
   if (!meta) throw new SecretError("not_found", `no secret named '${name}' (interceptor macos secret list)`)
   if (!targetAllowed(meta.targets, target)) {
     throw new SecretError("target_denied", `secret '${name}' is not allowed for ${describeTarget(target)} (targets: ${meta.targets.join(", ")})`)
   }
+  const policy = (m: SecretMeta) => JSON.stringify([m.kind, m.gate, m.targets, m.createdAt, m.updatedAt])
+  const checked = policy(meta)
   let gated = false
   // reveal is always gated, whatever the secret's own gate says.
   const needsGate = opts.alwaysGate || target.kind === "reveal" || (meta.gate !== "none" && !isUnlocked(name))
@@ -311,6 +336,17 @@ export async function resolveSecret(vault: Vault, name: string, target: SecretTa
   await opts.beforeRead?.()
   try { value = await vault.get(name) } catch (err) { throw new SecretError("vault_error", `keychain read failed for '${name}': ${(err as Error).message}`) }
   if (value === null) throw new SecretError("not_found", `secret '${name}' has metadata but no keychain item (re-register it)`)
+  // Decided by the stored value, not by `kind`: a seed must never be delivered
+  // as a plain value, whatever the metadata file says.
+  if (isOtpauthUri(value)) {
+    try { value = await freshTotpCode(value, opts.clock, opts.afterWait) }
+    catch (err) { throw err instanceof SecretError ? err : new SecretError("invalid_totp", (err as Error).message) }
+  }
+  // The prompt can stay open for minutes. Release only under the policy that
+  // was checked, and never write a stale copy back over a newer one.
+  file = loadMeta(opts.metaPath)
+  meta = file.secrets[name]
+  if (!meta || policy(meta) !== checked) throw new SecretError("gate_denied", `secret '${name}' changed while its release was pending; nothing was released`)
   meta.lastReleasedAt = Date.now()
   meta.releases = (meta.releases ?? 0) + 1
   saveMeta(file, opts.metaPath)

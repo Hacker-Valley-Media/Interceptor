@@ -2555,14 +2555,17 @@ export function parseMacosCommand(filtered: string[], extensionPrefixes?: Set<st
         const storing = verb === "set" || verb === "register"
         const flags = new Set(storing ? ["--gate", "--reuse"] : verb === "unlock" ? ["--for"] : [])
         const options = filtered.slice(0, 2), targets: string[] = []
-        let stdin = false
+        let stdin = false, totp = false
         for (let i = 2; i < filtered.length; i++) {
           const token = filtered[i]
-          if (token === "--target" || token === "--stdin") {
+          if (token === "--target" || token === "--stdin" || token === "--totp") {
             if (flags.has(filtered[i - 1])) throw new Error(`${filtered[i - 1]} requires a value`)
             if (token === "--target") {
               if (!storing || filtered[i + 1] === undefined || filtered[i + 1].startsWith("--") || filtered[i + 1].split(",").some(value=>!value.trim())) throw new Error("--target requires a storage target")
               targets.push(filtered[++i])
+            } else if (token === "--totp") {
+              if (!storing || totp) throw new Error("--totp is accepted once for secret set or register")
+              totp = true
             } else {
               if (verb !== "set" || stdin) throw new Error("--stdin is accepted once for secret set")
               stdin = true
@@ -2575,6 +2578,7 @@ export function parseMacosCommand(filtered: string[], extensionPrefixes?: Set<st
         const action: Action = {type:"macos_secret",sub:verb}
         if (values[1] !== undefined) action.name = values[1]
         if (stdin) action.stdin = true
+        if (totp) action.totp = true
         const gate = flagVal(options,"--gate");if(gate!==undefined)action.gate=gate
         const reuse = flagInt(options,"--reuse",true);if(reuse!==undefined)action.reuseSeconds=reuse
         if (targets.length) action.targets = parseTargets(targets)
@@ -2586,7 +2590,7 @@ export function parseMacosCommand(filtered: string[], extensionPrefixes?: Set<st
       const verbs = ["register", "set", "list", "rm", "status", "unlock", "lock", "reveal"]
       if (!verb || !verbs.includes(verb)) {
         console.error(`error: secret requires a verb (${verbs.join("|")})`)
-        console.error("  interceptor macos secret register <name> [--gate none|touchid|biometry] [--target sudo|macos:<bundleId>|browser:<host>|ios|any]... [--reuse <seconds>]")
+        console.error("  interceptor macos secret register <name> [--gate none|touchid|biometry] [--target sudo|macos:<bundleId>|browser:<host>|ios|any]... [--reuse <seconds>] [--totp]")
         console.error("  interceptor macos secret set <name> --stdin [same flags]      (value from stdin; TTY prompt without --stdin)")
         console.error("  interceptor macos secret list | status | rm <name> | unlock <name> --for 30m | lock [<name>] | reveal <name>")
         process.exit(1)
@@ -2606,6 +2610,10 @@ export function parseMacosCommand(filtered: string[], extensionPrefixes?: Set<st
         if (gate) action.gate = gate
         const targets = collectMulti(filtered, "--target").flatMap((t) => t.split(",")).map((t) => t.trim()).filter(Boolean)
         if (targets.length) action.targets = targets
+        if (filtered.includes("--totp")) {
+          if (!targets.length) { console.error("error: an authenticator secret requires --target (e.g. --target browser:<host>)"); process.exit(1) }
+          action.totp = true
+        }
         const reuse = flagInt(filtered, "--reuse")
         if (reuse !== undefined) action.reuseSeconds = reuse
         if (verb === "set" && filtered.includes("--stdin")) action.stdin = true

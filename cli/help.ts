@@ -394,6 +394,7 @@ Actions:
   interceptor act "button:Save"              If several buttons match, use read and act on the intended ref.
                                              A name that matches no control exactly sends nothing: use the full name, or the ref.
   interceptor type <index|ref> --secret <name>   Type a vault secret by name (resolved in daemon; tree/forms reads mask it)
+                                             A secret stored with --totp types its current code. One box per digit: name the first box.
   interceptor type <index|ref> --browser-login <host> [--user] [--browser <key>]   Fill a saved login from any installed Chromium browser (password, or username with --user)
   interceptor browser creds list [--host <host>] [--browser <key>]   List saved logins across installed Chromium browsers (host + username + browser; no passwords)
   interceptor browser creds status               List installed Chromium browsers and the profiles that hold a Login Data store
@@ -912,6 +913,8 @@ macOS Bridge (full install only):
   interceptor macos secret register <name> [--gate none|touchid|biometry] [--target sudo|macos:<bundleId>|browser:<host>|ios|any]... [--reuse <s>]
                                              Opens the native box (secure field + confirm). Default gate: none (unattended).
   interceptor macos secret set <name> --stdin [same flags]   Headless: value from stdin (hidden TTY prompt without --stdin)
+                                             --totp (register or set; needs --target): the value is an authenticator setup key or
+                                             otpauth:// URI, and every delivery types the current code. The seed is never shown again.
   interceptor macos secret list | status     Names, gates, targets, release counts; backend + Touch ID availability
   interceptor macos secret rm <name>
   interceptor macos secret unlock <name> --for 30m          One OS prompt now, releases inside the window without prompts
