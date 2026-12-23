@@ -172,7 +172,7 @@ enum MacroFiles {
     /// no link on the way that leads out of the folder.
     static func allows(_ path: String, folder: String = MacroFiles.folder) -> Bool {
         guard path.hasPrefix("/"), path.hasSuffix(".control") else { return false }
-        func real(_ p: String) -> String? { realpath(p, nil).map { defer { free($0) }; return String(cString: $0) } }
+        func real(_ p: String) -> String? { realpath(p, nil).map { found in defer { free(found) }; return String(cString: found) } }
         guard let home = real(folder), let parent = real((path as NSString).deletingLastPathComponent) else { return false }
         return parent == home + "/active"
     }
