@@ -266,11 +266,19 @@ export function probeContextCount(timeoutMs = 1500): Promise<number | null> {
 export function probeContexts(timeoutMs = 1500): Promise<string[] | null> {
   return new Promise((resolve) => {
     let done = false
-    const finish = (v: string[] | null): void => { if (!done) { done = true; resolve(v) } }
+    // Closed on every way out: an open socket keeps the process alive, so a
+    // daemon that accepts and never answers would hold the command open.
+    let live: Bun.Socket<undefined> | null = null
+    const finish = (v: string[] | null): void => {
+      if (!done) { done = true; resolve(v) }
+      if (live) { try { live.end() } catch {} live = null }
+    }
     const timer = setTimeout(() => finish(null), timeoutMs)
     let buffer = Buffer.alloc(0)
     const handlers: Bun.SocketHandler<undefined> = {
       open(socket: Bun.Socket<undefined>) {
+        live = socket
+        if (done) { finish(null); return }
         const payload = JSON.stringify({ id: crypto.randomUUID(), action: { type: "contexts" } })
         const encoded = Buffer.from(payload, "utf-8")
         const header = Buffer.alloc(4)
@@ -288,7 +296,6 @@ export function probeContexts(timeoutMs = 1500): Promise<string[] | null> {
               const ids = resp.result?.success && Array.isArray(resp.result.data) ? resp.result.data as unknown[] : null
               finish(ids ? ids.map(String) : null)
             } catch { finish(null) }
-            try { socket.end() } catch {}
           }
         }
       },

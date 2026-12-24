@@ -2,7 +2,7 @@ import {
   addTabToInterceptorGroup, ensureInterceptorGroup, interceptorGroupId,
   GROUP_LABEL_RE, ensureNamedGroup, addTabToNamedGroup, labelForGroupId,
   namedGroups, hydrateNamedGroups, hasTabGroupApi, managedGroupWindows, readoptNamedGroups,
-  removeTabsAndEmptiedGroups
+  removeTabsAndEmptiedGroups, KEPT_WINDOW_NOTE
 } from "../tab-group"
 import { resolveTabLifecycle, policyMayDecideReuse, setReopenFloor } from "../tab-lifecycle"
 import { waitForTabLoad } from "../content-bridge"
@@ -207,8 +207,9 @@ export async function handleTabActions(
 
     case "tab_close": {
       const closedId = (action.tabId as number) || tabId
-      // A managed group's last tab takes the group with it (issue #301).
-      await removeTabsAndEmptiedGroups([closedId])
+      // A managed group's last tab takes the group with it (issue #301); the
+      // profile's last tab leaves a blank one so the profile stays open.
+      const { keptBlankTab } = await removeTabsAndEmptiedGroups([closedId])
       // If the closed tab was the auto-target, clear it so the next call
       // re-resolves via chrome.tabs.query rather than targeting a dead tab.
       // Checks the caller's per-group key too.
@@ -218,7 +219,7 @@ export async function handleTabActions(
       for (const key of keys) {
         if (stored[key] === closedId) await sessionArea().remove(key)
       }
-      return { success: true }
+      return keptBlankTab === undefined ? { success: true } : { success: true, data: { keptBlankTab, note: KEPT_WINDOW_NOTE } }
     }
 
     case "tab_switch": {
@@ -297,8 +298,11 @@ export async function handleTabActions(
       // closed saved group (issue #301), and the tabGroups.onRemoved listener
       // purges the registry entry + per-group auto-target. Nothing outside this
       // id list is touched (issue #124's "3a" isolation guarantee).
-      if (ids.length > 0) await removeTabsAndEmptiedGroups(ids)
-      return { success: true, data: { label, groupId, closedTabs: ids.length } }
+      // When these are the profile's last tabs, a blank tab stays so the
+      // profile (and this context) does not close with them.
+      const { keptBlankTab } = ids.length > 0 ? await removeTabsAndEmptiedGroups(ids) : {}
+      const kept = keptBlankTab === undefined ? {} : { keptBlankTab, note: KEPT_WINDOW_NOTE }
+      return { success: true, data: { label, groupId, closedTabs: ids.length, ...kept } }
     }
 
     case "tab_duplicate": {

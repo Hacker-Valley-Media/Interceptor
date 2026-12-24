@@ -65,6 +65,7 @@ interceptor inspect                       # tree + text + network in one read
 - Plain text output; `--json` only for scripts. Several browser profiles: `interceptor contexts`, then `--context <id>` on each call, or `INTERCEPTOR_CONTEXT=<id>` in the environment (an `export` lasts for one shell call). Safari is `--context safari`: open `references/safari.md` first. <!-- os:darwin -->
 - Plain text output; `--json` only for scripts. Several browser profiles: `interceptor contexts`, then `--context <id>` on each call, or `INTERCEPTOR_CONTEXT=<id>` in the environment (an `export` lasts for one shell call). <!-- os:linux -->
 - Plain text output; `--json` only for scripts. Several browser profiles: `interceptor contexts`, then `--context <id>` on each call, or `$env:INTERCEPTOR_CONTEXT = "<id>"` in the PowerShell session. <!-- os:win32 -->
+- `context '<id>' not found`: never switch to another. Read `references/troubleshooting.md`, then `contexts open <id>`.
 
 More verbs, one line each (anything else: `interceptor help <verb>`):
 
