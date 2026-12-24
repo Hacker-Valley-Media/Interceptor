@@ -87,6 +87,54 @@ describe("background wait loop", () => {
     expect(r.success).toBe(false)
     expect((r.data as { met: unknown }).met).toBeNull()
   })
+  // The last poll gets what is left of the budget. A page that takes 15 ms to
+  // answer loses that one race, and used to be reported as unreadable.
+  test("a final poll that ran out of budget keeps the last real observation", async () => {
+    ;(globalThis as { chrome: { tabs: { sendMessage: unknown } } }).chrome.tabs.sendMessage =
+      (_t: number, _m: unknown, _o: unknown, cb: (r: unknown) => void) => { setTimeout(() => cb({ success: true, data: { met: false, observed: "saw the page, text absent" } }), 15) }
+    for (let i = 0; i < 5; i++) {
+      const r = await waitCondition(1, { type: "wait_condition", kind: "text", text: "x", timeout: 120 }, undefined, 20)
+      expect(r.success).toBe(false)
+      expect(r.error).toContain("last seen: saw the page, text absent")
+      expect(r.error).not.toContain("not readable")
+      expect((r.data as { met: unknown }).met).toBe(false)
+    }
+  })
+  test("a page that stops answering with budget to spare is still reported unreadable", async () => {
+    let calls = 0
+    ;(globalThis as { chrome: { tabs: { sendMessage: unknown } } }).chrome.tabs.sendMessage =
+      (_t: number, _m: unknown, _o: unknown, cb: (r: unknown) => void) => { if (calls++ === 0) cb({ success: true, data: { met: false, observed: "not yet" } }) }
+    const r = await waitCondition(1, { type: "wait_condition", kind: "text", text: "x", timeout: 300 }, undefined, 20)
+    expect(r.success).toBe(false)
+    expect(r.error).toContain("page not readable yet")
+    expect((r.data as { met: unknown }).met).toBeNull()
+  })
+  // verify reads "not readable" as unverifiable (exit 2) and an observation as failed (exit 1).
+  test("a page that answers with an error in the last milliseconds is unreadable, not a kept observation", async () => {
+    const started = Date.now()
+    ;(globalThis as { chrome: { tabs: { sendMessage: unknown } } }).chrome.tabs.sendMessage =
+      (_t: number, _m: unknown, _o: unknown, cb: (r: unknown) => void) => {
+        if (Date.now() - started < 80) return cb({ success: true, data: { met: false, observed: "saw the page, text absent" } })
+        cb({ success: false, error: "Could not establish connection. Receiving end does not exist." })
+      }
+    const r = await waitCondition(1, { type: "wait_condition", kind: "text", text: "x", timeout: 120 }, undefined, 15)
+    expect(r.success).toBe(false)
+    expect((r.data as { met: unknown }).met).toBeNull()
+    expect(r.error).toContain("page not readable yet")
+  })
+  test("a condition that comes true on the last poll still succeeds", async () => {
+    let calls = 0
+    ;(globalThis as { chrome: { tabs: { sendMessage: unknown } } }).chrome.tabs.sendMessage =
+      (_t: number, _m: unknown, _o: unknown, cb: (r: unknown) => void) => cb({ success: true, data: { met: ++calls >= 4, observed: "x" } })
+    const r = await waitCondition(1, { type: "wait_condition", kind: "text", text: "x", timeout: 100 }, undefined, 30)
+    expect(r.success).toBe(true)
+  })
+  test("a wait too short for any poll to be answered says so", async () => {
+    ;(globalThis as { chrome: { tabs: { sendMessage: unknown } } }).chrome.tabs.sendMessage = () => {}
+    const r = await waitCondition(1, { type: "wait_condition", kind: "text", text: "x", timeout: 10 }, undefined, 20)
+    expect((r.data as { met: unknown }).met).toBeNull()
+    expect(r.error).toContain("page not readable yet")
+  })
   test("a single check (timeout 0) is bounded too", async () => {
     ;(globalThis as { chrome: { tabs: { sendMessage: unknown } } }).chrome.tabs.sendMessage = () => {}
     const started = Date.now()

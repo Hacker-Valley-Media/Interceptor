@@ -14,6 +14,7 @@
  */
 
 import { randomBytes, randomUUID } from "node:crypto"
+import { callerExpired, EXPIRED, withIosCaller, type IosCaller } from "./deadline"
 import {
   IOS_WEB_SESSION_ACTION_TYPES,
   mintTargetId, mintSessionId, webRef, isWebRef, isNativeRef, webError, blankCapabilities,
@@ -28,7 +29,7 @@ import {
   type DeviceByteChannel, type WebLaneDevice, type ManagerDescriptorLite,
 } from "./device-services"
 import { connectServiceSocket } from "./lockdown"
-import { resolveUdid } from "./state"
+import { aliasForUdid, getInstalled, resolveUdid } from "./state"
 import {
   WebInspectorTransport, type RawWebTarget, type ParsedApplication,
 } from "./webinspector-transport"
@@ -504,6 +505,8 @@ export class IosWebManager {
   private broker: IosDeviceServiceBroker
   private nativeLane?: NativeLane
   private devices = new Map<string, DeviceState>() // deviceContextId → state
+  // A bare UDID stays a phone selection even after its last session detaches.
+  private readonly sessionDevices = new Set<string>()
 
   constructor(private deps: IosWebManagerDeps = {}) {
     this.broker = deps.broker ?? new IosDeviceServiceBroker()
@@ -511,16 +514,23 @@ export class IosWebManager {
   }
 
   /** Daemon entry point. `outerContextId` is the request's --on/--context value. */
-  async handle(action: { type: string; [k: string]: unknown }, outerContextId?: string): Promise<IosWebResult> {
+  async handle({ deadlineMs, monotonicDeadlineMs, ...action }: { type: string; [k: string]: unknown }, outerContextId?: string, caller?: IosCaller): Promise<IosWebResult> {
+    return withIosCaller(deadlineMs, caller, () => this.handleAction(action, outerContextId), monotonicDeadlineMs)
+  }
+
+  private async handleAction(action: { type: string; [k: string]: unknown }, outerContextId?: string): Promise<IosWebResult> {
+    if (callerExpired()) return { success: false, error: EXPIRED }
     try {
-      // Session-scoped actions resolve their device from the session.
       if (IOS_WEB_SESSION_ACTION_TYPES.has(action.type)) {
-        const session = this.resolveSession(action)
+        const session = this.resolveSession(action, outerContextId)
         if ("error" in session) return session.error
-        return await this.handleSessionAction(action, session.device, session.session)
+        return await this.handleSessionAction(action, session.state, session.session)
       }
-      // Lifecycle actions resolve a device (no runner, no session required).
-      const resolved = await this.resolveDevice(action, outerContextId)
+      // Status and screenshot can run without a session, but must honor one when supplied.
+      const bySession = (action.type === "ios_web_status" || action.type === "ios_web_screenshot")
+        && (action.sessionId !== undefined || action.session !== undefined)
+      const resolved = bySession ? this.resolveSession(action, outerContextId, action.type === "ios_web_status") : await this.resolveDevice(action, outerContextId)
+      if (callerExpired()) return { success: false, error: EXPIRED }
       if ("error" in resolved) return resolved.error
       return await this.handleLifecycleAction(action, resolved.state)
     } catch (err) {
@@ -550,14 +560,39 @@ export class IosWebManager {
 
   private resolveSession(
     action: { [k: string]: unknown },
-  ): { device: DeviceState; session: WebSession } | { error: IosWebResult } {
+    outerContextId?: string,
+    /** Status reports on a session whose page has closed; everything else needs a live one. */
+    includeClosed = false,
+  ): { state: DeviceState; session: WebSession } | { error: IosWebResult } {
     const sessionId = firstString(action.sessionId) ?? firstString(action.session)
-    // Explicit device narrows the search; otherwise scan all devices.
+    if ([action.sessionId, action.session].some(id => id !== undefined && id !== sessionId)) {
+      return { error: webError("session_not_found", "Invalid or conflicting web session IDs.") }
+    }
+    const devices = [outerContextId, action.device].filter(ref => ref !== undefined)
+      .map(ref => resolveUdid(firstString(ref) ?? ""))
+    const inherited = firstString(action.defaultDevice)
+    if (inherited && !devices.length && !sessionId) {
+      const udid = resolveUdid(inherited)
+      // A status lookup can create an empty state for a browser name.
+      const id = udid && iosContextId(udid)
+      const knownSession = id && (this.sessionDevices.has(id) || this.devices.get(id)?.sessions.size)
+      if (isIosContextId(inherited) || knownSession || (udid && (aliasForUdid(udid) || getInstalled(udid)))) {
+        devices.push(udid)
+      }
+    }
+    let match: { state: DeviceState; session: WebSession } | undefined
     for (const state of this.devices.values()) {
+      if (devices.some(udid => udid?.toUpperCase() !== state.udid.toUpperCase())) continue
       const wanted = sessionId ?? state.defaultSessionId
       if (!wanted) continue
       const session = state.sessions.get(wanted)
-      if (session && !session.isClosed) return { device: state, session }
+      if (!session || (session.isClosed && !includeClosed)) continue
+      if (match) return { error: webError("session_not_found", "Multiple web sessions. Select a device with --on or a session with --session.") }
+      match = { state, session }
+    }
+    if (match) {
+      this.sessionDevices.add(match.state.contextId)
+      return match
     }
     return { error: webError("session_not_found", sessionId ? `No live web session ${sessionId}.` : "No default web session — run 'ios web attach' first.") }
   }
@@ -648,6 +683,7 @@ export class IosWebManager {
     session.capabilities.nativeLane = this.nativeLane?.isAvailable(state.contextId) ?? false
     session.capabilities.screenshot = session.capabilities.nativeLane ? "native-runner" : "unavailable"
     state.sessions.set(sessionId, session)
+    this.sessionDevices.add(state.contextId)
     state.defaultSessionId = sessionId
 
     // Live attach handshake (announce → refresh listing → socket-setup → Target

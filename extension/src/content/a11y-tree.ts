@@ -1,7 +1,7 @@
-import { safeText, safeValue } from "./sensitive"
+import { isSensitive, safeText, safeValue } from "./sensitive"
 import { isVisible, isInteractive, INTERACTIVE_TAGS, INTERACTIVE_ROLES, getShadowRoot } from "./element-discovery"
 import { getOrAssignRef } from "./ref-registry"
-import { getRelevantAttrs, getStyleBundle } from "./element-tree"
+import { relevantAttrList, getStyleBundle } from "./element-tree"
 
 export const LANDMARK_ROLES = new Set(["banner", "navigation", "main", "complementary", "contentinfo", "search", "form", "region"])
 export const LANDMARK_TAGS = new Set(["NAV", "MAIN", "ASIDE", "HEADER", "FOOTER", "FORM", "SECTION"])
@@ -124,6 +124,26 @@ export function displayRoleName(el: Element, role: string, name: string): { role
   return { role, name: lineName(name) }
 }
 
+// Keep inline word boundaries, but skip decorative and hidden descendants.
+export function buttonText(el: Element): string {
+  if (!el.childElementCount || isSensitive(el)) return safeText(el)
+  let text = ""
+  for (const node of Array.from(el.childNodes)) {
+    if (node.nodeType === Node.TEXT_NODE) text += node.textContent
+    if (!(node instanceof Element)) continue
+    if (node.hasAttribute("hidden") || node.getAttribute("aria-hidden") === "true" ||
+        node.matches("script,style,template,noscript")) continue
+    const style = getComputedStyle(node)
+    if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse" ||
+        style.getPropertyValue("content-visibility") === "hidden") continue
+    const content = node.tagName === "IMG" ? node.getAttribute("alt") || "" : buttonText(node)
+    const separate = node.tagName === "BR" ||
+      (style.display && !style.display.startsWith("inline") && style.display !== "contents")
+    text += separate ? ` ${content} ` : content
+  }
+  return text
+}
+
 export function getAccessibleName(el: Element): string {
   const ariaLabel = el.getAttribute("aria-label")
   if (ariaLabel && ariaLabel.trim()) return ariaLabel.trim()
@@ -154,20 +174,43 @@ export function getAccessibleName(el: Element): string {
   }
 
   const title = el.getAttribute("title")
+  if (tag === "BUTTON" || tag === "SUMMARY" || el.getAttribute("role") === "button") {
+    return lineName(buttonText(el)) || title?.trim() || ""
+  }
   if (title && title.trim()) return title.trim()
+
+  if (tag === "DETAILS") {
+    const summary = el.querySelector(":scope > summary")
+    return summary ? safeText(summary).trim().slice(0, 80) : ""
+  }
 
   return safeText(el).trim().slice(0, 80)
 }
 
-// Convert `getRelevantAttrs` output like `type="submit" href="/x"` into compact
-// pipe-form clauses: `|type=submit|href=/x`. Strips the surrounding quotes from
-// each value so the compact line stays single-tokenish.
-function compactAttrClause(attrs: string): string {
-  if (!attrs) return ""
-  const matches = attrs.matchAll(/(\S+?)="([^"]*)"/g)
+// Convert clauses like `type="submit"`, `href="/x"`, `checked` into compact
+// pipe form: `|type=submit|href=/x|checked`. Strips the surrounding quotes from
+// each value so the compact line stays single-tokenish. States come from the
+// list, not from the joined text: a value can hold quotes, and the words after
+// one would read as states.
+function compactAttrClause(attrs: string[]): string {
   let out = ""
-  for (const m of matches) out += `|${m[1]}=${m[2]}`
+  for (const m of attrs.filter(a => a.includes('="')).join(" ").matchAll(/(\S+?)="([^"]*)"/g)) out += `|${m[1]}=${m[2]}`
+  for (const state of attrs) if (!state.includes('="')) out += `|${state}`
   return out
+}
+
+/**
+ * Something inside a visibility:hidden element may show: it sets itself
+ * visible, or it hangs in a shadow tree. Hidden menus are common and rarely
+ * hold either, so this one style read per element spares them the whole walk.
+ * ponytail: a closed shadow root on a plain element in there is not looked for.
+ */
+function showsInside(hidden: Element): boolean {
+  if (getShadowRoot(hidden)) return true
+  for (const el of Array.from(hidden.querySelectorAll("*"))) {
+    if (getComputedStyle(el).visibility === "visible" || (el.localName.includes("-") ? getShadowRoot(el) : el.shadowRoot)) return true
+  }
+  return false
 }
 
 export function buildA11yTree(
@@ -222,8 +265,9 @@ export function buildA11yTree(
   function walk(el: Element, d: number, clip: Clip = screen, absClip: Clip = screen) {
     if (d > maxDepth) return
 
-    // Visibility disposition. `display:none` / `visibility:hidden` hide the
-    // whole subtree, so we stop. An invisible element that's only zero-area
+    // Visibility disposition. `display:none` hides the whole subtree, so we
+    // stop. `visibility:hidden` hides this element, and a descendant can set
+    // itself visible again. An invisible element that's only zero-area
     // (see shouldDescendDespiteZeroArea) must still be descended into: its
     // descendants are visibility-checked individually. The element itself is
     // only emitted when it is actually visible.
@@ -234,8 +278,8 @@ export function buildA11yTree(
     const style = el.tagName === "BODY" ? null : getComputedStyle(el)
     const selfVisible = el.tagName === "BODY" || isVisible(el, style!)
     if (!selfVisible) {
-      if (style!.display === "none" || style!.visibility === "hidden") return
-      if (!shouldDescendDespiteZeroArea(style!.display, style!.position)) return
+      if (style!.display === "none") return
+      if (style!.visibility === "hidden" ? !showsInside(el) : !shouldDescendDespiteZeroArea(style!.display, style!.position)) return
     }
 
     const role = getEffectiveRole(el, style ?? undefined)
@@ -277,7 +321,7 @@ export function buildA11yTree(
       const refId = getOrAssignRef(el)
       const shown = displayRoleName(el, role || tag, getAccessibleName(el))
       const name = shown.name
-      const attrs = getRelevantAttrs(el)
+      const attrs = relevantAttrList(el)
       const styleBundle = includeStyle ? getStyleBundle(el) : ""
       const uploadable = isUploadTarget(el)
       if (compact) {
@@ -288,7 +332,7 @@ export function buildA11yTree(
         lines.push(`${prefix}[${refId}|${shown.role}${nameClause}${attrClause}${styleClause}${uploadClause}]`)
       } else {
         const nameStr = name ? ` "${name}"` : ""
-        const attrStr = attrs ? ` ${attrs}` : ""
+        const attrStr = attrs.length ? ` ${attrs.join(" ")}` : ""
         const styleStr = styleBundle ? ` style="${styleBundle}"` : ""
         const uploadStr = uploadable ? ` upload="interceptor upload ${refId} <path>"` : ""
         lines.push(`${prefix}[${refId}] ${shown.role}${nameStr}${attrStr}${styleStr}${uploadStr}`)
@@ -300,10 +344,11 @@ export function buildA11yTree(
     const shadow = getShadowRoot(el)
     if (shadow) {
       const shadowPrefix = compact ? ">".repeat(d + 1) : `${prefix}  `
-      lines.push(`${shadowPrefix}shadow-root`)
+      const at = lines.push(`${shadowPrefix}shadow-root`)
       for (const child of Array.from(shadow.children)) {
         walk(child, d + 2, inner, innerAbs)
       }
+      if (style?.visibility === "hidden" && lines.length === at) lines.pop()
     }
 
     for (const child of Array.from(el.children)) {

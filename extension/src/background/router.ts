@@ -28,6 +28,8 @@ import { handlePowerIdleActions } from "./keepawake"
 import { registerKeepaliveListeners } from "./tab-keepalive"
 import { registerFrameNetCapture } from "./frame-net"
 import { registerSessionRuleCleanup } from "./session-rules"
+import { handleNavStatus, registerNavStatus } from "./nav-status"
+import { handleDialogActions, registerDialogRelay } from "./dialog-policy"
 
 // Keep this module import-safe. `transport.ts` imports the message dispatcher,
 // which imports this router, so any top-level browser API call here runs before
@@ -40,6 +42,8 @@ export function initializeActionRouter(): void {
   restorePageCommCaptureConfig()
   registerKeepaliveListeners()
   registerFrameNetCapture()
+  registerNavStatus()
+  registerDialogRelay()
   registerSessionRuleCleanup()
 }
 
@@ -82,14 +86,14 @@ const SESSION_ACTIONS = new Set(["session_list", "session_restore"])
 const NOTIFICATION_ACTIONS = new Set(["notification_create", "notification_clear"])
 const SEARCH_ACTIONS = new Set(["search_capability", "search_query"])
 const BROWSING_DATA_ACTIONS = new Set(["browsing_data_remove"])
-const HEADER_ACTIONS = new Set(["headers_modify"])
+const HEADER_ACTIONS = new Set(["headers_modify", "headers_modify_scoped"])
 const EVALUATE_ACTIONS = new Set(["evaluate"])
 const BINARY_SINK_ACTIONS = new Set(["binary_sink_save"])
 const STYLE_ACTIONS = new Set(["style_inject", "style_remove"])
 const FRAME_ACTIONS = new Set(["frames_list", "frames_read_tree", "frames_find"])
 const META_ACTIONS = new Set(["status", "reload_extension", "capabilities", "cdp_tree", "brand_set_tab_group", "context_set"])
 const PASSIVE_NET_ACTIONS = new Set([
-  "net_log", "net_clear", "net_headers", "sse_log", "sse_streams", "sse_chunk",
+  "net_log", "net_clear", "net_headers", "net_capture", "sse_log", "sse_streams", "sse_chunk",
   "set_net_overrides", "clear_net_overrides",
   "page_comm_log", "page_comm_clear", "page_comm_enable", "page_comm_disable", "page_comm_status"
 ])
@@ -118,6 +122,8 @@ export async function routeAction(
   if (TAB_ACTIONS.has(action.type)) return handleTabActions(action, tabId)
   if (WINDOW_ACTIONS.has(action.type)) return handleWindowActions(action, tabId)
   if (NAVIGATION_ACTIONS.has(action.type)) return handleNavigationActions(action, tabId)
+  if (action.type === "nav_status") return handleNavStatus(action, tabId)
+  if (action.type === "dialog_arm" || action.type === "dialog_collect") return handleDialogActions(action, tabId)
   if (COOKIE_ACTIONS.has(action.type)) return handleCookieActions(action, tabId)
   if (HISTORY_ACTIONS.has(action.type)) return handleHistoryActions(action, tabId)
   if (BOOKMARK_ACTIONS.has(action.type)) return handleBookmarkActions(action, tabId)

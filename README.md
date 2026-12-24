@@ -237,6 +237,31 @@ These commands inspect Finder without activating it. Use returned element refere
 | Visual tools | HTML and SpriteKit overlays, window-anchored HUDs, capture streams, and virtual displays. |
 | Local compute | Apple Intelligence on supported macOS 26+ systems, OCI containers, and Linux/macOS VM lifecycle and guest tools. See the guides for runtime, model, and guest prerequisites. |
 
+### Talk to your own agent
+
+`interceptor live` turns the coding agent you already use into a voice assistant for your Mac. Press Control+Option+Space in any app and it opens. Hold the same key, say what you want, and let go. Your agent does the work through Interceptor in the background and the Mac says the answer back.
+
+```bash
+interceptor live                 # the same thing from a terminal: hold Control+Option+Space and talk; Ctrl-C stops a request, or quits when none is running
+interceptor live harnesses       # the agents installed on this Mac, how each connects, and its model
+interceptor live --harness codex # use one for this run only
+interceptor live use codex       # choose one and keep it (or pick it in the dropdown on the status pill)
+interceptor live ask "open example.com and read me the heading"   # the same thing, typed; the answer is printed (--speak says it too)
+interceptor live use --key ctrl+shift+space   # change the key
+```
+
+- **Your agent, your setup.** Interceptor finds the agents you have and starts one. Where the agent has a mode for it, the agent is kept open, so a request does not wait for a new process. Run for real on a Mac: Claude Code, Codex, Antigravity, OpenCode and Hermes (kept open) and Grok (a new process per request, because its open mode did not answer). Wired from their documentation and not yet run by us: Qwen Code, Gemini CLI, DeepSeek Harness, OpenClaw and Pi. Cursor Agent works once you save `--force` as its extra flag, because its headless mode blocks commands otherwise.
+- **If the agent does not start.** Interceptor checks which agents are installed, not whether you are signed in to them. When one is signed out, the pill shows its message and Interceptor Live stays open. (Pi, and Claude Code with `--no-warm`, are asked nothing at startup. Your first request is the first check that they can answer. If it fails, the next request tries again.) Sign in with the agent's own command (for Claude Code, `claude auth login` in a terminal) and pick it again in the dropdown, or pick another agent there. From a terminal, `interceptor live harnesses` lists what is installed. After `interceptor live stop`, `interceptor live --harness <id>` uses one for a single run and `interceptor live use <id>` keeps it.
+- **Nothing extra to buy or download.** Listening uses the Mac's own speech recognition and speaking uses the Mac's built-in voice. No API key, no phone number, no model download. Recognition happens on the Mac itself for the languages macOS can transcribe there. For any other language Apple transcribes the audio, and `live` says so when it starts.
+- **One key.** Control+Option+Space opens Interceptor Live, and after that you hold it to talk. Press it twice quickly to talk hands-free, and once more to send. A quick single tap stops the agent (a tap in the same second as the end of a request stops it a moment after it was sent). The X that appears at the pill's top left when the mouse is over it closes Interceptor Live.
+- **Only while you ask.** The microphone is open from press to release, or from a double press to the press that sends. After a single quick tap it stays open for up to 0.6 seconds, in case that tap is the first of two. The pill shows a red dot whenever it is open. Nothing listens in between, and nothing is spent while you are quiet.
+- **Spoken replies are your call.** "Respond With Voice" in the pill's dropdown turns them off and on, and the choice is remembered. With it off, the reply is on the pill and nothing is said aloud.
+- **A better ear if you have one.** The Mac's recognizer is the default because it needs nothing installed. If whisper.cpp is already on your Mac, `interceptor live use --stt whisper --stt-model <ggml .bin>` listens with it instead. On our own recorded requests it got more words right and took about a second longer per request; yours depend on the model you give it. With Whisper chosen, what you say is never sent to Apple.
+- **A sensible default model.** Where the agent comes from a model vendor, `live` starts it on the model that scored best for its speed on the ACC benchmark (Claude Code on Sonnet, Codex on GPT-6.1 Terra, Antigravity on Gemini Helium). `--model` changes it, and `live use <id> --args "<flags>"` saves extra flags for that agent. An agent that will not take the model uses its own default, and `live` says so.
+- **Kept on a short lead.** When an agent asks permission, `live` says yes to a single `interceptor` command, to reading and to searching, and no to everything else. It never answers "always", for yes or for no. How far that reaches depends on the agent. Claude Code gets an allow list: Interceptor's commands and MCP tools, skills, and reading the skill folders. Codex runs in its read-only sandbox and asks before anything leaves it. An agent you have set to approve its own tools never asks, and that setting is yours. Pi has no approval step at all, so `live` uses Pi only when you choose it. `interceptor live harnesses` says what each agent may run.
+
+If macOS itself uses Control+Option+Space on your Mac (to switch keyboard layouts), `live` uses Control+Shift+Space and tells you. Interceptor's helper app holds the key from login so it can open Interceptor Live; `interceptor live use --no-open-key` stops that, and the key then works only while live is running.
+
 [Mac command reference](.agents/skills/interceptor-macos/references/command-catalog.md) · [Background behavior](.agents/skills/interceptor-macos/references/background-first.md) · [System and media tools](.agents/skills/interceptor-macos/references/advanced-domains.md) · [Documents](docs/native/document.md) · [Personal data](docs/native/personal-data.md) · [Overlays](docs/native/overlays.md) · [VMs](.agents/skills/interceptor-macos/workflows/vm-lifecycle.md)
 
 ## Windows and Linux automation
@@ -306,6 +331,33 @@ interceptor monitor stop
 # Use the session ID returned above:
 interceptor monitor export <session-id> --plan
 ```
+
+### Macros: do it once, run it again
+
+Show Interceptor a task and keep it under a name. On a Mac with the full install, press Control+Option+5: the Live pill opens into a tray, you pick what to share (a browser tab, a window or the whole screen, with the microphone and network requests as extra switches), and you do the task. When you stop, the steps are there in plain words. From then on it takes one key, one click, one spoken sentence, or one command.
+
+```bash
+interceptor macro record start --tab front --any-tab     # the tab you are looking at; do the task, then:
+interceptor macro record stop                            # prints the steps and the recording's id
+interceptor macro save file-expense --input 2 --done-when "Sent for approval"
+interceptor macro run file-expense --set amount=22.10
+```
+
+- **It asks before it sends, buys or deletes.** That is decided by a written rule, not by an agent: it goes by the name of the button a step presses ("Submit", "Pay", "Delete"), and by commands that run code or cannot be undone. The names it knows are English. For a page in another language, turn the question on for the step yourself (`interceptor macro set <name> --ask <step>`). No flag passes the question, and no command can answer it: you do, in the pill or in the terminal the run was started in. With nobody to ask, the run ends with exit code 3. Where there is no pill, anything that can type into that terminal can answer there.
+- **It checks that it worked.** With a finish text, a run is done only when that text is on the page. Otherwise it says "finished, not confirmed" and exits with code 4.
+- **When a page has changed,** your own agent may name the control that took the old one's place. You see both pictures and decide. The agent has no tools while it looks.
+- **Every run that gets as far as its first step leaves a record:** the steps, the steps with pictures, or the steps with pictures and a video. It is sealed with hashes, so any later change shows, and it says what it could not see. `interceptor macro export <id>` saves one zip with a page that opens in any browser. Pictures and videos older than 30 days and step lists older than a year are deleted when a new record is made, unless you keep them (`interceptor macro keep <id>`).
+- **Passwords are never kept,** and the sound of a recording is not kept either.
+- **What leaves your Mac:** after a recording, your own agent (Claude Code or Codex) gets the steps and the page's text to write clearer labels. When a step cannot find its target, it gets that step and the names of the page's controls. One switch covers both (Let Claude Code help with the steps, or `interceptor macro use --no-describe`). With it off, a run that cannot find a control stops and names the step.
+
+A Full install holds Control+Option+5 for the tray; `interceptor macro use --no-key` gives it back. Everything is in `~/.interceptor`, readable by you only, and stays there when you uninstall. The command is built for browser tabs on Windows, Linux and browser-only installs too, and has been checked by hand on a Mac only. Saved macros are [Trillium Smith](https://github.com/Hacker-Valley-Media/Interceptor/pull/364)'s work, which this builds on. A stopped `monitor` session can be kept the same way:
+
+```bash
+interceptor macro save sort-newest <session-id>
+interceptor macro run sort-newest --url https://example.com/groups/other
+```
+
+`macro run` plays the saved plan through `interceptor run`, stops at the first failed step and names its line. `macro pause`, `resume` and `stop` act between steps, so a stop lets the step in flight finish; Ctrl-C or a kill ends that step too. Stopping ends the step's `interceptor` process but does not cancel a browser action already sent to the extension (a slow `eval`, a trusted click), which may still complete. A second run in a tab group that already has an active run is refused; give it its own `--group <label>`. Agents should check `interceptor macro list` before rediscovering a flow.
 
 Native Mac recording uses `interceptor macos monitor` and the same `export <session-id> --plan` pattern. Review a generated plan, supply any missing inputs, and check the result when replaying it.
 

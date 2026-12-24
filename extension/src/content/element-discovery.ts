@@ -1,7 +1,7 @@
-import { getOrAssignRef, refMetadata, pruneStaleRefs } from "./ref-registry"
-import { getEffectiveRole, getAccessibleName } from "./a11y-tree"
+import { getOrAssignRef, pruneStaleRefs } from "./ref-registry"
+import { getAccessibleName } from "./a11y-tree"
 import { getRelevantAttrs, buildSelector, hasOwnPointerCursor } from "./element-tree"
-import { safeValue } from "./sensitive"
+import { isReadOnlyTextBox, textBoxVisible } from "./sensitive"
 
 export interface IndexedElement {
   index: number
@@ -43,6 +43,7 @@ export function walkWithShadow(root: Node, callback: (el: Element) => void) {
 
 export function isVisible(el: Element, style: CSSStyleDeclaration = getComputedStyle(el)): boolean {
   if (style.visibility === "hidden" || style.display === "none") return false
+  if (isReadOnlyTextBox(el) && !textBoxVisible(el)) return false
   const pos = style.position
   if (pos !== "fixed" && pos !== "sticky") {
     if (!(el as HTMLElement).offsetParent && el.tagName !== "BODY") return false
@@ -93,6 +94,20 @@ export function isInteractive(
   return false
 }
 
+/**
+ * Give every visible interactive element a ref, as a read would, without
+ * renumbering the index map a `state` read handed out. `find` and the
+ * name-addressed actions search refs, so they call this first.
+ */
+export function assignInteractiveRefs(): void {
+  if (!document.body) return
+  walkWithShadow(document.body, (el) => {
+    const style = getComputedStyle(el)
+    if (!isInteractive(el, INTERACTIVE_TAGS, INTERACTIVE_ROLES, style) || !isVisible(el, style)) return
+    getOrAssignRef(el)
+  })
+}
+
 export function getInteractiveElements(): IndexedElement[] {
   selectorMap.clear()
   nextIndex = 0
@@ -111,8 +126,6 @@ export function getInteractiveElements(): IndexedElement[] {
       const tag = el.tagName.toLowerCase()
       const text = getAccessibleName(el)
       const attrs = getRelevantAttrs(el)
-
-      refMetadata.set(refId, { role: getEffectiveRole(el, style), name: text, tag, value: safeValue(el).slice(0, 40) })
 
       results.push({ index: idx, refId, element: el, selector, tag, text, attrs })
     }

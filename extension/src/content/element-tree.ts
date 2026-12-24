@@ -78,6 +78,11 @@ export function shortHref(raw: string, origin: string): string {
 }
 
 export function getRelevantAttrs(el: Element): string {
+  return relevantAttrList(el).join(" ")
+}
+
+/** The same clauses one by one: `name="value"`, or a state such as `checked` or `expanded=true`. */
+export function relevantAttrList(el: Element): string[] {
   const attrs: string[] = []
   const tag = el.tagName.toLowerCase()
 
@@ -118,10 +123,21 @@ export function getRelevantAttrs(el: Element): string {
   const selected = el.getAttribute("aria-selected")
   if (selected === "true") attrs.push("selected")
 
+  // A native input already printed its own `checked` above.
+  const ariaChecked = tag === "input" ? null : el.getAttribute("aria-checked")
+  if (ariaChecked) attrs.push(`checked=${ariaChecked.slice(0, 20)}`)
+
+  const current = el.getAttribute("aria-current")
+  if (current && current !== "false") attrs.push(`current=${current.slice(0, 20)}`)
+
+  const valuenow = el.getAttribute("aria-valuenow")
+  if (valuenow) attrs.push(`valuenow=${valuenow.slice(0, 20)}`)
+
   const ariaHidden = el.getAttribute("aria-hidden")
   if (ariaHidden === "true") attrs.push("aria-hidden")
 
-  if ((el as HTMLElement).ariaDisabled === "true" || (el as HTMLButtonElement).disabled) attrs.push("disabled")
+  // A native input already printed its own `disabled` above.
+  if (((el as HTMLElement).ariaDisabled === "true" || (el as HTMLButtonElement).disabled) && !attrs.includes("disabled")) attrs.push("disabled")
 
   const live = el.getAttribute("aria-live")
   if (live && live !== "off") attrs.push(`live="${live}"`)
@@ -132,7 +148,7 @@ export function getRelevantAttrs(el: Element): string {
   const invalid = el.getAttribute("aria-invalid")
   if (invalid === "true") attrs.push("invalid")
 
-  return attrs.join(" ")
+  return attrs
 }
 
 const STYLE_BUNDLE_PROPS = [

@@ -73,58 +73,69 @@ NSDictionary * _Nullable ICVoiceOverAction(NSString *action, NSError **error) {
     return @{@"utterance": ICCall(output, @"utterance") ?: @""};
 }
 
-/// Scan a collection of XCUIApplicationProcess for the foreground app's bundle id
-/// (excluding SpringBoard and our own runner). Returns the foreground one, else the
-/// only candidate.
-static NSString *ICForegroundFromProcs(id collection) {
-    NSArray *procs = nil;
-    if ([collection isKindOfClass:NSDictionary.class]) procs = [(NSDictionary *)collection allValues];
-    else if ([collection conformsToProtocol:@protocol(NSFastEnumeration)]) procs = collection;
-    if (!procs) return nil;
+/// Combine both sources. The monitor still knows about apps missing from AX.
+static void ICCollectForeground(id collection, NSMutableSet<NSString *> *bundles) {
+    if ([collection isKindOfClass:NSDictionary.class]) collection = [collection allValues];
+    if (![collection conformsToProtocol:@protocol(NSFastEnumeration)]) return;
     SEL fgSel = NSSelectorFromString(@"foreground");
-    NSString *fallback = nil;
-    for (id proc in procs) {
-        id bid = ICCall(proc, @"bundleID");
-        if (![bid isKindOfClass:NSString.class] || [(NSString *)bid length] == 0) continue;
-        if ([bid isEqualToString:@"com.apple.springboard"]) continue;
-        if ([bid hasPrefix:@"com.interceptor.InterceptorRunner"]) continue;
-        BOOL fg = [proc respondsToSelector:fgSel] ? ((BOOL(*)(id, SEL))objc_msgSend)(proc, fgSel) : NO;
-        if (fg) return (NSString *)bid;
-        if (!fallback) fallback = (NSString *)bid;
+    for (id proc in collection) {
+        NSString *bid = ICApplicationBundleID(proc);
+        if (!bid.length || [bid hasPrefix:@"com.interceptor.InterceptorRunner"]) continue;
+        if ([bid isEqualToString:@"com.apple.DocumentManager.DockFolderViewService"]) continue;
+        if ([proc respondsToSelector:fgSel] && ((BOOL(*)(id, SEL))objc_msgSend)(proc, fgSel)) {
+            [bundles addObject:bid];
+        }
     }
-    return fallback;
 }
 
 NSString * _Nullable ICActiveApplicationBundleID(void) {
     id dev = ICSharedDevice();
-    if (!dev) return nil;
     id axClient = ICCall(dev, @"accessibilityInterface");
     id monitor = ICCall(dev, @"applicationMonitor");
     if (!monitor) return nil;
-
     SEL pidSel = NSSelectorFromString(@"processIdentifier");
     SEL procSel = NSSelectorFromString(@"applicationProcessWithPID:");
-    if (![monitor respondsToSelector:procSel]) return nil;
+    NSString *home = @"com.apple.springboard";
+    NSString *call = @"com.apple.InCallService";
 
     for (int attempt = 0; attempt < 5; attempt++) {
-        // Warm-up: querying activeForegroundApplications first makes the AX client
-        // populate activeApplications (its elements carry usable pids). Observed on
-        // iOS 26 — without this, activeApplications returns empty.
+        // iOS 26 populates activeApplications only after this warm-up.
         (void)ICCall(axClient, @"activeForegroundApplications");
         id apps = ICCall(axClient, @"activeApplications");
-        if ([apps conformsToProtocol:@protocol(NSFastEnumeration)]) {
-            NSMutableArray *procs = [NSMutableArray array];
-            for (id el in (id<NSFastEnumeration>)apps) {
+        NSMutableArray *procs = [NSMutableArray array];
+        if ([apps conformsToProtocol:@protocol(NSFastEnumeration)] && [monitor respondsToSelector:procSel]) {
+            for (id el in apps) {
                 if (![el respondsToSelector:pidSel]) continue;
                 pid_t pid = ((pid_t(*)(id, SEL))objc_msgSend)(el, pidSel);
                 if (pid <= 0) continue;
                 id proc = ((id(*)(id, SEL, pid_t))objc_msgSend)(monitor, procSel, pid);
                 if (proc) [procs addObject:proc];
             }
-            NSString *bid = ICForegroundFromProcs(procs);
-            if (bid) return bid;
         }
-        usleep(100000); // 100ms
+        NSMutableSet *bundles = [NSMutableSet set];
+        ICCollectForeground(procs, bundles);
+        ICCollectForeground(ICCall(monitor, @"launchedApplications"), bundles);
+        BOOL hasCall = [bundles containsObject:call];
+        BOOL hasHome = [bundles containsObject:home];
+        [bundles removeObject:home];
+        [bundles removeObject:call];
+        if (bundles.count == 1) return bundles.anyObject;
+        if (!bundles.count) {
+            // iOS 27 keeps the service foreground even after a call ends.
+            if (hasCall) {
+                XCUIApplication *service = [[XCUIApplication alloc] initWithBundleIdentifier:call];
+                for (XCUIElement *button in service.buttons.allElementsBoundByIndex) {
+                    if (button.isHittable) return call;
+                }
+            }
+            if (hasHome) return home;
+            // Home may have no foreground flag. The first icon can be on another page.
+            XCUIApplication *board = [[XCUIApplication alloc] initWithBundleIdentifier:home];
+            for (XCUIElement *icon in board.icons.allElementsBoundByIndex.reverseObjectEnumerator) {
+                if (icon.isHittable) return home;
+            }
+        }
+        if (attempt < 4) usleep(100000);
     }
     return nil;
 }
@@ -166,13 +177,17 @@ NSString * _Nullable ICActiveApplicationDebug(void) {
 
 // ── issue #244: lock state + hardware button events ──────────────────────────────
 
-BOOL ICIsScreenLocked(void) {
+NSNumber * _Nullable ICScreenLockState(void) {
     int token = 0;
-    if (notify_register_check("com.apple.springboard.lockstate", &token) != NOTIFY_STATUS_OK) return NO;
+    if (notify_register_check("com.apple.springboard.lockstate", &token) != NOTIFY_STATUS_OK) return nil;
     uint64_t state = 0;
-    notify_get_state(token, &state);
+    uint32_t result = notify_get_state(token, &state);
     notify_cancel(token);
-    return state != 0;
+    return result == NOTIFY_STATUS_OK ? @(state != 0) : nil;
+}
+
+BOOL ICIsScreenLocked(void) {
+    return ICScreenLockState().boolValue;
 }
 
 static NSError *ICEventError(NSString *message) {

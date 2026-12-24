@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 
-import { afterEach, beforeAll, describe, expect, mock, test } from "bun:test"
+import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 
 try { GlobalRegistrator.register() } catch { /* already registered by another test file */ }
@@ -14,6 +14,9 @@ beforeAll(() => {
 // happy-dom does not compute layout, so isVisible() is environment-driven.
 // We stub it to a connected-and-not-explicitly-hidden check so the test
 // focuses on registry behavior rather than layout simulation.
+// The stand-in is process-wide, so the real module goes back in for the files that run after this one.
+const real = { ...(await import("./element-discovery")) }
+afterAll(() => { mock.module("./element-discovery", () => real) })
 mock.module("./element-discovery", () => ({
   isVisible: (el: Element) => {
     if (!el.isConnected) return false
@@ -42,7 +45,6 @@ afterEach(() => {
 async function freshRegistry() {
   const mod = await import("./ref-registry")
   for (const id of Array.from(mod.refRegistry.keys())) mod.refRegistry.delete(id)
-  for (const id of Array.from(mod.refMetadata.keys())) mod.refMetadata.delete(id)
   return mod
 }
 
@@ -105,8 +107,6 @@ describe("resolveRef", () => {
     const b = document.querySelector("#row-b")!
     const refA = reg.getOrAssignRef(a)
     const refB = reg.getOrAssignRef(b)
-    reg.refMetadata.set(refA, { role: "button", name: "Delete", tag: "button", value: "" })
-    reg.refMetadata.set(refB, { role: "button", name: "Delete", tag: "button", value: "" })
     a.remove()
     expect(reg.resolveRef(refA)).toBeNull()
     expect(reg.resolveRef(refB)).toBe(b)

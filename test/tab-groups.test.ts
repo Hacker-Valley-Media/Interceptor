@@ -296,7 +296,9 @@ describe("tab groups: dispatch never falls back to the browser-active tab for gr
     const activeFallback = dispatchSrc.indexOf("query({ active: true, currentWindow: true })")
     expect(groupedBlock).toBeGreaterThan(-1)
     expect(activeFallback).toBeGreaterThan(groupedBlock)
-    expect(dispatchSrc).toContain("has no tabs — open one with")
+    const refusal = dispatchSrc.slice(groupedBlock, activeFallback).split("\n").find(line => line.includes("has no tabs"))
+    expect(refusal).toContain("Open one with 'interceptor open <url> --group ${groupLabel}'")
+    expect(refusal).not.toMatch(/--any-tab|INTERCEPTOR_GROUP=/)
   })
 
   test("per-group auto-target key derives from the label", () => {

@@ -216,3 +216,60 @@ describe("no double-fire for delivered input actions", () => {
   })
 
 })
+
+// A refusal from the content script (delivered: false) is final on every one of the three sends.
+describe("a completed refusal is never sent again", () => {
+  // Worded like one of Chrome's own connection errors on purpose: the error text must not be what decides.
+  const refusal = { success: false, delivered: false, error: "refused before touching the page. Receiving end does not exist" }
+  const noReceiver = () => {
+    runtimeState.lastError = { message: "Could not establish connection. Receiving end does not exist." }
+    sendMessageCallback?.(undefined)
+    runtimeState.lastError = undefined
+  }
+  const sends = async (count: number) => {
+    for (let waited = 0; sendMessageCount < count && waited < 6000; waited += 25) await new Promise(resolve => setTimeout(resolve, 25))
+    expect(sendMessageCount).toBe(count)
+  }
+
+  test("on the first send: the refusal comes back as it was, and nothing is sent again (click, type and check)", async () => {
+    for (const type of ["find_and_click", "find_and_type", "find_and_check"]) {
+      const before = sendMessageCount
+      const pending = sendToContentScript(99, { type, role: "button", name: "Save" })
+      await sends(before + 1)
+      sendMessageCallback?.(refusal)
+      expect(await pending).toEqual(refusal)
+      await new Promise(resolve => setTimeout(resolve, 400))
+      expect(sendMessageCount).toBe(before + 1)
+    }
+  }, 30_000)
+
+  test("on the second send, after a first that found no receiver: no reinjection and no third send (click, type and check)", async () => {
+    let injected = 0
+    ;(globalThis as any).chrome.scripting = { executeScript: async () => { injected++; return [] } }
+    for (const type of ["find_and_click", "find_and_type", "find_and_check"]) {
+      const before = sendMessageCount
+      const pending = sendToContentScript(99, { type, role: "button", name: "Save" })
+      await sends(before + 1); noReceiver()
+      await sends(before + 2)
+      sendMessageCallback?.(refusal)
+      expect(await pending).toEqual(refusal)
+      await new Promise(resolve => setTimeout(resolve, 500))
+      expect([sendMessageCount, injected]).toEqual([before + 2, 0])
+    }
+  }, 30_000)
+
+  test("on the third send, after reinjection: the refusal comes back as it was, undelivered, not rewrapped as a failure to reach the page", async () => {
+    let injected = 0
+    ;(globalThis as any).chrome.scripting = { executeScript: async () => { injected++; return [] } }
+    for (const type of ["find_and_click", "find_and_type", "find_and_check"]) {
+      const before = sendMessageCount
+      const pending = sendToContentScript(99, { type, role: "button", name: "Save" })
+      await sends(before + 1); noReceiver()
+      await sends(before + 2); noReceiver()
+      await sends(before + 3)
+      sendMessageCallback?.(refusal)
+      expect(await pending).toEqual(refusal)
+    }
+    expect(injected).toBe(3)
+  }, 30_000)
+})

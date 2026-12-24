@@ -16,6 +16,7 @@
  */
 
 import { CONTEXTS_OPEN_FLAGS, normalizeArgsSplit } from "../normalize"
+import { iosOperands } from "../commands/ios"
 import { BUILTIN_BRIDGE_PREFIXES } from "../../shared/extensions"
 
 export type Surface = "browser" | "macos" | "desktop" | "ios" | "local"
@@ -32,7 +33,7 @@ const READ_VERBS: Record<Surface, Set<string>> = {
   browser: new Set([
     "state", "tree", "diff", "find", "text", "html", "links", "images",
     "forms", "query", "exists", "count", "table", "attr", "style", "screenshot",
-    "net", "network", "headers", "inspect", "tabs", "read", "status", "meta",
+    "net", "network", "inspect", "tabs", "read", "status", "meta",
     "info", "page_info", "events", "modals", "panels", "sessions", "capabilities",
     "delegate", "idle", "history", "bookmarks", "downloads", "frames", "canvas",
     "ocr", "what-at", "contexts", "manifest", "verify",
@@ -43,7 +44,7 @@ const READ_VERBS: Record<Surface, Set<string>> = {
     "log", "sounds", "detect", "translate", "thumbnail", "read", "capture", "notifications", "audio", "vad", "listen", "trust", "stream",
   ]),
   ios: new Set([
-    "tree", "find", "inspect", "screenshot", "apps", "status", "devices",
+    "read", "tree", "find", "inspect", "screenshot", "apps", "status", "devices",
     "discover", "diag", "crash", "profiles", "springboard", "proc", "ps", "top",
     "gpu", "shot", "axtree", "screen", "backup", "logs", "notify",
     // The newest frame the stream already delivered; nothing is sent to the phone.
@@ -62,6 +63,8 @@ const EXEC: TierMap = {
   // through this gate; MCP callers use interceptor_browser steps instead,
   // which gates every step.
   "browser:run": "exec", "local:run": "exec",
+  // `live` starts the person's own coding agent, which runs what its model asks.
+  "browser:live": "exec", "local:live": "exec", "macos:live": "exec", "macos:macro": "exec",
   "macos:script": "exec", "macos:intent": "exec", "macos:container": "exec",
   // issue #244: sudo runs an arbitrary command as root; reveal prints a secret
   // to a human and is refused for model callers anyway (INTERCEPTOR_MCP).
@@ -160,6 +163,9 @@ function subVerbOf(args: string[]): string {
 
 export type Classification = { tier: Tier; surface: Surface; verb: string; sub: string }
 
+// Subcommands of `interceptor macro`; the tier follows the first one named.
+const MACRO_SUBCOMMANDS = new Set(["save", "list", "show", "set", "run", "pause", "resume", "stop", "status", "rename", "rm", "use", "record", "records", "verify", "export", "keep"])
+
 /**
  * Classify a call. `verb` is the top-level verb (for macos/ios this is args[0]
  * of the surface command, e.g. "vm"); `args` are the remaining tokens.
@@ -174,7 +180,9 @@ export function classify(surface: Surface, verb: string, args: string[]): Classi
   }
   // Notification reads require the operation first. A leading flag's value
   // must never classify a later post/cancel as a read-only operation.
-  const sub = surface === "macos" && verb === "notifications" ? args[0] ?? "" : subVerbOf(args)
+  const operands = surface === "ios" && ["shot", "fs", "crash", "notify", "location"].includes(verb)
+    ? iosOperands(["ios", verb, ...args], 2).positionals : undefined
+  const sub = operands ? operands[0] ?? "" : surface === "macos" && verb === "notifications" ? args[0] ?? "" : subVerbOf(args)
   const key3 = `${surface}:${verb}:${sub}`
   const key2 = `${surface}:${verb}`
 
@@ -209,6 +217,10 @@ export function classify(surface: Surface, verb: string, args: string[]): Classi
     return mk('mutate')
   }
 
+  // Capture writes raw page data to an operator-selected path. Gate it like
+  // save, including when selectors precede the subcommand.
+  if ((surface === "browser" || surface === "local") && verb === "net" &&
+      normalizeArgsSplit([verb, ...args]).argv[1] === "capture") return mk("exec")
   if ((surface === "browser" || surface === "local") && verb === "monitor") {
     const normalized = normalizeArgsSplit([verb, ...args]).argv
     if (normalized[1] === "task") {
@@ -222,6 +234,24 @@ export function classify(surface: Surface, verb: string, args: string[]): Classi
 
   if (["macos","local","desktop"].includes(surface) && verb === "share") return mk(sub === "services" ? "read" : "destructive")
 
+  // macro run plays a file of commands in child processes that never pass this
+  // gate (as run does), and macro record start records the person's screen.
+  // macro rm deletes a saved file, macro save --force replaces one, macro set
+  // changes what it does and asks, and macro record discard deletes a recording.
+  // The subcommand is the first argument that names one, so a
+  // macro called "run" or a flag's value cannot change the tier.
+  if ((surface === "browser" || surface === "local") && verb === "macro") {
+    const subcommand = args.find(a => MACRO_SUBCOMMANDS.has(a))
+    if (subcommand === "record") {
+      // One of these words can be a flag's value (`--title status start`), so the strictest of them counts.
+      const ops = args.slice(args.indexOf("record") + 1).filter(a => ["start", "pause", "resume", "stop", "discard", "status", "show"].includes(a))
+      return mk(!ops.length || ops.includes("start") ? "exec" : ops.includes("discard") ? "destructive" : ops.every(a => a === "status" || a === "show") ? "read" : "mutate")
+    }
+    if (subcommand === "run") return mk("exec")
+    if (subcommand === "records" || subcommand === "verify") return mk("read")
+    if (subcommand === "rm" || subcommand === "set" || (subcommand === "save" && args.includes("--force"))) return mk("destructive")
+  }
+
   // 1. exec (highest) — exact sub, then whole verb.
   if (EXEC[key3]) return mk("exec")
   if (EXEC[key2]) return mk("exec")
@@ -231,13 +261,21 @@ export function classify(surface: Surface, verb: string, args: string[]): Classi
   if (DESTRUCTIVE_SUB[key3]) return mk("destructive")
   if (DESTRUCTIVE_SUB[key2]) return mk("destructive")
   if (surface === "macos" && verb === "thumbnail" && args.some(arg => arg === "--save" || arg === "--out" || arg.startsWith("--out="))) return mk("destructive")
+  // A caller-selected capture destination can overwrite an existing file.
+  if ((surface === "ios" || surface === "macos" && verb === "screenshot") &&
+      args.some(arg => arg === "--out" || arg.startsWith("--out="))) return mk("destructive")
+  if (surface === "ios") {
+    if (verb === "shot" && operands?.length) return mk("destructive")
+    if (verb === "crash" && operands?.length && sub !== "list") return mk("destructive")
+    if (verb === "notify" && sub === "post") return mk("mutate")
+  }
   if (["macos","local","desktop"].includes(surface) && verb === "share" && SHARE_SEND.has(sub)) return mk("destructive")
   if (surface === "macos" && verb === "pdf" && PDF_WRITE.has(sub)) return mk("destructive")
   if (surface === "macos" && verb === "pdf" && args[0] === "forms" && args[1] === "set") return mk("destructive")
   if (surface === "macos" && PD_VERBS.has(verb) && PD_WRITE_SUBS.has(sub)) return mk("destructive")
   if (surface === "ios" && (verb === "setup" || verb === "refresh" || verb === "install" ||
       verb === "login" || verb === "logout" || verb === "kill")) return mk("destructive")
-  if (surface === "ios" && verb === "location" && sub === "set") return mk("destructive")
+  if (surface === "ios" && verb === "location" && sub !== "clear") return mk("destructive")
   if (surface === "ios" && verb === "profiles" && (sub === "install" || sub === "remove")) return mk("destructive")
   // `diagnose extension --fix/--prompt` quits and restarts the user's browser; --welcome opens browser tabs.
   if (surface === "local" && verb === "diagnose" && (args.includes("--fix") || args.includes("--prompt") || args.includes("--welcome"))) return mk("destructive")
@@ -307,7 +345,6 @@ const FAMILY_MUTATE_SUBS: Record<string, Set<string>> = {
   "macos:camera": new Set(["start", "stop"]),
   "ios:app": new Set(["launch", "activate"]),
   "ios:web": new Set(["attach", "detach", "click", "type", "keys", "scroll", "calibrate"]),
-  "ios:fs": new Set(["pull"]),
 }
 function isFamilyRead(surface: Surface, verb: string, sub: string): boolean {
   return FAMILY_READ_SUBS[`${surface}:${verb}`]?.has(sub) ?? false

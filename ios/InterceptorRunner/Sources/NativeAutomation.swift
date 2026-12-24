@@ -56,11 +56,22 @@ enum NativeAutomation {
             }
             return Runner.ok(data)
         case "element":
-            let element = try resolve(args["target"], app: app)
+            let tap = ["tap", "double-tap"].contains(action)
+            let resolved = try resolve(args["target"], app: app, checkCover: tap || action == "two-finger-tap")
+            var element = resolved.element
             let velocity = Runner.dbl(args["velocity"], 1000)
             guard velocity.isFinite && velocity > 0 && velocity <= 10000 else { throw failure("velocity must be greater than 0 and at most 10000") }
-            if ["tap", "double-tap", "two-finger-tap", "swipe", "pinch", "rotate"].contains(action) && !element.isHittable {
-                throw failure("element is not hittable; reveal it or read a fresh tree")
+            if ["tap", "double-tap", "two-finger-tap", "swipe", "pinch", "rotate"].contains(action) && (resolved.covered || !element.isHittable) {
+                guard resolved.unique, tap else {
+                    throw failure("element is not hittable; reveal it or read a fresh tree")
+                }
+                if let error = ICInvokeVoid(element, "scrollToVisible") { throw error }
+                // Scrolling can recycle an index-bound cell and invalidates the old frame.
+                let moved = failure("the screen moved; re-read ios tree before tapping")
+                guard let fresh = try? resolve(args["target"], app: app, afterScroll: true, checkCover: true), fresh.unique else { throw moved }
+                if fresh.covered { throw failure("the screen moved and Search still covers the row. Scroll until it is uncovered and re-read ios tree.") }
+                guard fresh.element.isHittable else { throw moved }
+                element = fresh.element
             }
             switch action {
             case "tap": element.tap()
@@ -190,26 +201,73 @@ enum NativeAutomation {
         }
     }
 
-    private static func resolve(_ raw: Any?, app: XCUIApplication) throws -> XCUIElement {
+    private static func resolve(_ raw: Any?, app: XCUIApplication, afterScroll: Bool = false, checkCover: Bool = false) throws -> (element: XCUIElement, unique: Bool, covered: Bool) {
         guard let target = raw as? [String: Any], let bundle = target["bundleId"] as? String,
               bundle == ICApplicationBundleID(app), let type = target["type"] as? UInt,
               let elementType = XCUIElement.ElementType(rawValue: type),
               let identifier = target["identifier"] as? String, let label = target["label"] as? String else {
             throw failure("invalid or stale native target; re-read ios tree")
         }
-        if let foreground = ICActiveApplicationBundleID(), foreground != bundle { throw failure("target app is no longer foreground; re-read ios tree") }
-        if elementType == .application { return app }
+        guard let foreground = ICActiveApplicationBundleID() else { throw failure("could not determine a single foreground app; re-read ios tree") }
+        guard foreground == bundle else { throw failure("target app is no longer foreground; re-read ios tree") }
+        if elementType == .application { return (app, true, false) }
         let query = app.descendants(matching: elementType)
         let matches = identifier.isEmpty ? query.matching(NSPredicate(format: "label == %@", label)) : query.matching(identifier: identifier)
-        var elements = matches.allElementsBoundByIndex.filter { $0.label == label && $0.identifier == identifier }
+        // One snapshot per candidate. Every XCUIElement property read re-resolves the query
+        // against the whole app (label, identifier, four frame reads per filter, isEnabled),
+        // which made one tap on a Messages row take 2.5 s on 2026-12-18.
+        var found: [(element: XCUIElement, snap: XCUIElementSnapshot)] = []
+        for element in matches.allElementsBoundByIndex {
+            let snap = try element.snapshot()
+            guard snap.elementType == elementType, snap.label == label, snap.identifier == identifier else { continue }
+            found.append((element, snap))
+        }
+        let named = !identifier.isEmpty || !label.isEmpty
+        let candidateCount = found.count
+        let near = { (a: CGRect, b: CGRect) in abs(a.minX - b.minX) < 1 && abs(a.minY - b.minY) < 1 && abs(a.width - b.width) < 1 && abs(a.height - b.height) < 1 }
         // Unnamed picker wheels and repeated labels need the snapshot geometry too.
-        if identifier.isEmpty && label.isEmpty || elements.count > 1 {
+        if !named || (found.count > 1 && !afterScroll) {
             guard let rect = target["rect"] as? [String: Any] else { throw failure("anonymous or ambiguous target needs a fresh tree") }
             let expected = CGRect(x: Runner.dbl(rect["x"], .nan), y: Runner.dbl(rect["y"], .nan), width: Runner.dbl(rect["width"], .nan), height: Runner.dbl(rect["height"], .nan))
-            elements = elements.filter { abs($0.frame.minX - expected.minX) < 1 && abs($0.frame.minY - expected.minY) < 1 && abs($0.frame.width - expected.width) < 1 && abs($0.frame.height - expected.height) < 1 }
+            found = found.filter { near($0.snap.frame, expected) }
+            // A saved frame cannot disambiguate a tap, even when the rows have no name.
+            if checkCover && found.count != candidateCount {
+                throw failure("native target is missing or ambiguous; re-read ios tree")
+            }
         }
-        guard elements.count == 1 else { throw failure("native target is missing or ambiguous; re-read ios tree") }
-        guard elements[0].isEnabled else { throw failure("native target is disabled") }
-        return elements[0]
+        // Messages nests the same conversation cell. Overlapping siblings are ambiguous.
+        let parentFrame = found.first?.snap.frame
+        func containsTwin(_ parent: XCUIElementSnapshot) -> Bool {
+            parent.children.contains { child in
+                (child.elementType == elementType && child.label == label && child.identifier == identifier
+                    && child.frame == parentFrame && child.isEnabled) || containsTwin(child)
+            }
+        }
+        let unique = named && found.count == candidateCount
+        if candidateCount == 2, found.count == 2, found[1].snap.frame == parentFrame, found.allSatisfy({ $0.snap.isEnabled }),
+           found.contains(where: { containsTwin($0.snap) }) {
+            found.removeLast()
+        }
+        guard found.count == 1 else { throw failure("native target is missing or ambiguous; re-read ios tree") }
+        guard found[0].snap.isEnabled else { throw failure("native target is disabled") }
+        // Messages reports a hittable cell even when its floating search field covers the tap.
+        let cell = found[0].snap
+        let center = CGPoint(x: cell.frame.midX, y: cell.frame.midY)
+        func containsField(_ parent: XCUIElementSnapshot, _ frame: CGRect) -> Bool {
+            parent.children.contains { child in
+                (child.elementType == .searchField && child.frame == frame) || containsField(child, frame)
+            }
+        }
+        var covered = false
+        if checkCover && elementType == .cell {
+            for field in app.descendants(matching: .searchField).allElementsBoundByIndex {
+                let frame = try field.snapshot().frame
+                if frame.contains(center) && !containsField(cell, frame) && field.isHittable {
+                    covered = true
+                    break
+                }
+            }
+        }
+        return (found[0].element, unique, covered)
     }
 }

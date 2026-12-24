@@ -37,6 +37,10 @@ export function actionLogSummary(action: unknown): string {
     const value = action as { type: string; protocolVersion?: unknown; reason?: unknown }
     return JSON.stringify({ type: value.type, protocolVersion: value.protocolVersion, reason: value.reason, token: "<redacted>" })
   }
+  // A macro's messages carry what the person typed, in words: "Type Blue Bottle in Merchant".
+  const it = action as Record<string, unknown> | undefined
+  if (it?.type === "macos_macro") return JSON.stringify({ type: it.type, sub: it.sub, id: it.id, kind: it.kind, phase: it.phase })
+  if (it?.type === "macro") return JSON.stringify({ type: it.type, op: it.op, runId: it.runId, step: it.step, total: it.total })
   return JSON.stringify(redactAction(action)).slice(0, 100)
 }
 
@@ -62,6 +66,9 @@ export function redactMessage(msg: unknown): unknown {
 
 /** Inbound native-messaging frames: responses and events. Only the shape is logged when a value could be inside. */
 export function inboundLogSummary(msg: unknown): string {
+  const it = msg as Record<string, unknown> | undefined
+  // One event of a monitor session: what it holds is in the session's own file.
+  if (it?.type === "event" && typeof it.sid === "string") return JSON.stringify({ type: it.type, event: it.event, sid: it.sid, s: it.s })
   return JSON.stringify(redactMessage(msg)).slice(0, 200)
 }
 

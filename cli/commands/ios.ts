@@ -11,11 +11,13 @@
 
 import { sendCommand, jsonFailure, type DaemonResponse, type DaemonResult } from "../transport"
 import { helpForCommand } from "../help"
+import { FLAG_INVENTORY } from "../normalize"
 import { runIosWebCommand } from "./ios-web"
 import { runIosSvcCommand } from "./ios-svc"
 import { runIosDevCommand } from "./ios-dev"
 import { resolve } from "node:path"
-import { IOS_AUTOMATION_OPS, validateIosAutomation } from "../../shared/ios-automation"
+import { resolveUdid } from "../../daemon/ios/state"
+import { IOS_AUTOMATION_OPS, iosClickRef, validateIosAutomation } from "../../shared/ios-automation"
 
 /** Device-service introspection subcommands, delegated to ios-svc.ts. */
 const IOS_SVC_SUBCOMMANDS = new Set(["diag", "logs", "fs", "crash", "profiles", "notify", "springboard"])
@@ -52,7 +54,7 @@ export function buildIosAutomationAction(args: string[]): Action {
   if (bundleId !== undefined) action.bundleId = bundleId
   if (op === "element") {
     Object.assign(action, { ref: p[0], action: p[1], value: p[2] })
-    if (["pinch", "rotate", "slider"].includes(p[1])) action.value = p[2] === undefined ? undefined : Number(p[2])
+    if (["pinch", "rotate", "slider"].includes(p[1])) action.value = p[2]?.trim() ? Number(p[2]) : undefined
     if (["swipe", "pinch", "rotate"].includes(p[1])) action.velocity = hasFlag(args, "--velocity") ? Number(flagValue(args, "--velocity")) : p[1] === "swipe" ? 1000 : 2
     if (p.length > 3) throw new Error("ios element: too many arguments")
   } else if (op === "key") {
@@ -60,7 +62,15 @@ export function buildIosAutomationAction(args: string[]): Action {
     if (p.length > 1) throw new Error("ios key requires one key")
   } else if (op === "device") {
     Object.assign(action, { action: p[0], value: p[1] })
-    if (p[0] === "location" && p[1] !== "clear") { action.lat = p[1] === undefined ? undefined : Number(p[1]); action.lon = p[2] === undefined ? undefined : Number(p[2]) }
+    if (p[0] === "open" && p[1]) {
+      const host = p[1].split(/[/?#]/, 1)[0].replace(/:\d+$/, "").replace(/\.$/, "")
+      const domain = host.includes(".") && host.split(".").every(part => /^[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?$/u.test(part))
+      if (domain || /^localhost$|^\[.*\]$/i.test(host)) action.value = "https://" + p[1]
+    }
+    if (p[0] === "location" && p[1] !== "clear") {
+      action.lat = p[1]?.trim() ? Number(p[1]) : undefined
+      action.lon = p[2]?.trim() ? Number(p[2]) : undefined
+    }
     if (p.length > (p[0] === "location" && p[1] !== "clear" ? 3 : p[0] === "present" ? 1 : 2)) throw new Error("ios device: too many arguments (quote Siri text)")
   } else if (op === "authorization") {
     Object.assign(action, { action: p[0], bundleId: p[1], value: p[2] })
@@ -118,7 +128,11 @@ export function buildIosScrollAction(args: string[]): Action {
 /** `ios click [<ref> | --x N --y N]`: a ref, or a screen point with fractions kept. */
 export function buildIosClickAction(args: string[]): Action {
   const ref = args[2] && !args[2].startsWith("--") ? args[2] : undefined
-  return { type: "ios_click", ref, x: numFlag(args, "--x"), y: numFlag(args, "--y") }
+  const x = numFlag(args, "--x"), y = numFlag(args, "--y")
+  if ((hasFlag(args, "--x") || hasFlag(args, "--y")) && (x === undefined || y === undefined)) {
+    throw new Error("a point needs both --x N and --y N")
+  }
+  return { type: "ios_click", ref: ref && iosClickRef(ref), x, y }
 }
 
 export const MAX_IOS_DRAG_DURATION_S = 55
@@ -130,9 +144,8 @@ export function buildIosDragAction(args: string[]): Action {
     console.error("error: ios drag requires <from> <to>: each a ref or an x,y coordinate"); process.exit(1)
   }
   // Seconds, fractional allowed: parseInt turned a 1.5 s long press into 1 s and 0.5 s into 0.
-  const raw = flagValue(args, "--duration")
-  const duration = raw === undefined ? undefined : Number(raw)
-  if (duration !== undefined && !(Number.isFinite(duration) && duration >= 0)) {
+  const duration = numFlag(args, "--duration")
+  if (hasFlag(args, "--duration") && (duration === undefined || duration < 0)) {
     console.error("error: ios drag --duration takes seconds, for example 0.6 or 2"); process.exit(1)
   }
   // The CLI, the daemon, and the runner channel all stop waiting at 60 s. A longer hold could
@@ -160,9 +173,8 @@ export function parseGestureFinger(spec: string, holdMs: number): GestureSample[
 
 /** `ios gesture <finger> [<finger> ...] [--hold ms]`: every positional is one finger. */
 export function buildIosGestureAction(args: string[]): Action {
-  const holdRaw = flagValue(args, "--hold")
-  const holdMs = holdRaw === undefined ? 100 : Number(holdRaw)
-  if (!(Number.isFinite(holdMs) && holdMs >= 0)) { console.error("error: ios gesture --hold takes milliseconds, for example 600"); process.exit(1) }
+  const holdMs = hasFlag(args, "--hold") ? numFlag(args, "--hold") : 100
+  if (holdMs === undefined || holdMs < 0) { console.error("error: ios gesture --hold takes milliseconds, for example 600"); process.exit(1) }
   const specs = positionalsExcept(args, 2, ["--hold", "--on", "--context"])
   if (!specs.length) {
     console.error('error: ios gesture requires at least one finger, e.g. ios gesture "380,700@0>380,700@600" "120,650@100>120,650@300"'); process.exit(1)
@@ -280,15 +292,16 @@ Drive a phone (add --on <name>, or it uses your only phone):
   element <ref> pinch <scale> | rotate <radians> [--velocity N]
   element <ref> slider <0..1> | picker "<exact value>"
   key <key> [--modifiers command,shift]      single key; modifiers on physical iOS 27+
-  device open <url> [--app <bundle>]         URL / deep link through the runner
+  device open <url> [--app <bundle>]         A bare host or host:port gets https://; write an app link as scheme://…
   device appearance light|dark|unspecified | orientation portrait|portrait-upside-down|landscape-left|landscape-right
   device location <lat> <lon> | location clear | siri "<text>" | present
                                              check capabilities for Siri availability
   audit [--app <bundle>]                     structured accessibility issues (iOS 17+)
   authorization reset <bundle> <resource>   explicit permission reset
   voiceover status|enable|disable|next|previous|in|out|speech  (iOS 27+)
-  tree    [--filter interactive|all|full]    on-screen elements (ref-tagged)
-  find    --label "Send" [--role button]     find elements
+  read    [--json]                          on-screen refs in plain text, or the visible tree and count as JSON
+  tree    [--filter all|interactive|full|visible] [--all]   page tree and count as JSON for scripts
+  find    --label "Send" [--role button]     search beyond the printed tree
   inspect <ref>                              element details
   click   <ref> | --x N --y N                tap
   type    <ref> "text" | --secret <name>     focus + type (a vault secret by name never shows the value)
@@ -298,7 +311,7 @@ Drive a phone (add --on <name>, or it uses your only phone):
                                              swipe from a ref, a point, or (bare) the screen center; --dir defaults to down
   drag    <from> <to> [--duration s]         each end is a ref or x,y (120,330); the same point twice is a long press
   press   home|lock|volume-up|volume-down|action|camera    hardware button (checks device support)
-  screenshot                                 capture the screen (one JPEG, VLM-budget resized)
+  screenshot [--out <path>]                  save a resized screen capture
   stream  start|stop|status [--fps N] [--scale S] [--quality Q] [--out <path>]
                                              the runner pushes JPEG frames continuously (default 10 fps, half size, quality 0.3);
                                              --out is rewritten atomically with every frame, so a loop just reads that file
@@ -307,8 +320,9 @@ Drive a phone (add --on <name>, or it uses your only phone):
                                              lifts at --hold (default 100). "380,700@0>380,700@600" "120,650@100>120,650@300"
                                              holds a pedal 600 ms while an arrow is tapped from 100 to 300 ms. Hold over 500 ms
                                              or UIKit reads a tap. Same screen points as click and drag.
-  apps                                       installed apps
-  app     launch|activate|terminate <id>     app lifecycle
+  apps                                       apps built on this Mac, as JSON
+  apps --all [--json]                        find bundle IDs for all installed apps, or get full JSON records
+  app     activate|launch|terminate <id>     activate to open, launch for a fresh start
   eval    "<js>" | --file <f.js>              run a JS program in the on-device brain (Interceptor.tree/tap/type/sleep/log/foreground)
 
 Connection model (how the runner reaches the phone):
@@ -366,7 +380,8 @@ Troubleshooting — when things aren't working, try these IN ORDER:
      keystrokes to it. Agents: STOP and ask for a tap on the phone (or a paired
      hardware keyboard). Then restart the daemon (so it drops the stale
      testmanagerd session) and retry a verb.
-  3. Verbs time out / Instruments (proc, top, shot) return nothing — the Developer
+  3. After a timeout, check 'interceptor ios status'. Verify the screen before
+     repeating input. If Instruments (proc, top, shot) also return nothing, the Developer
      Disk Image unmounts every boot. Re-mount it:
        'xcrun devicectl device info details --device <udid>'   (brings back
        testmanagerd/Instruments), then retry.
@@ -382,16 +397,92 @@ Drives UI only: nothing can fake Face ID or Apple Pay. Passcode sheets are typed
 ('ios type <ref> --secret ios-passcode' after tapping "Enter Passcode"), and 'ios unlock --secret'
 unlocks the lock screen while the runner is resident.`
 
+const IOS_SWITCHES = new Set([...FLAG_INVENTORY.globalBoolean, "--all", "--follow", "--mutating", "--probe", "--replace", "--suspended", "--watch"])
+const IOS_VALUE_FLAGS = new Set([
+  "--on", "--context", "--app", "--bundle", "--bundle-id", "--udid", "--wda-url", "--team", "--team-id",
+  "--project", "--service", "--rc", "--secret", "--file", "--out", "--filter", "--label", "--query", "--role",
+  "--x", "--y", "--dir", "--duration", "--hold", "--velocity", "--modifiers", "--fps", "--scale", "--quality",
+  "--target-max-long-edge", "--key", "--env", "--seconds", "--session", "--timeout", "--params-json", "--mode",
+  "--ref", "--dx", "--dy", "--webview",
+])
+
+function sameDevice(a: string, b: string): boolean {
+  if (a === b) return true
+  const id = resolveUdid(a)
+  return id !== undefined && id === resolveUdid(b)
+}
+
+export function iosOperands(input: string[], start: number) {
+  const args = input.slice(0, start)
+  const positionals: string[] = []
+  const spawnArgs: string[] = []
+  for (let i = start; i < input.length; i++) {
+    const arg = input[i]
+    if (arg === "--") {
+      args.push(arg) // Keep the terminator visible to strict native verb validation.
+      const literals = input.slice(i + 1)
+      positionals.push(...literals)
+      if (literals.length && args.includes("--secret")) throw new Error("--secret and literal text are mutually exclusive")
+      // These native parsers still read their positionals from args.
+      if (input[1] === "scroll" || input[1] === "gesture") {
+        if (literals.some(v => v.startsWith("--"))) throw new Error(`ios ${input[1]}: unexpected flag after --`)
+        args.push(...literals)
+      }
+      break
+    }
+    if (!arg.startsWith("--")) { positionals.push(arg); args.push(arg); continue }
+    if (IOS_SWITCHES.has(arg)) { args.push(arg); continue }
+    const eq = arg.indexOf("=")
+    const flag = eq < 0 ? arg : arg.slice(0, eq)
+    const value = eq < 0 ? input[i + 1] : arg.slice(eq + 1)
+    // Forward spawn arguments verbatim. A literal --on or --suspended is not an iOS option.
+    if (input[1] === "spawn" && flag === "--arg") {
+      if (!value) throw new Error("--arg requires a value")
+      spawnArgs.push(value)
+      if (eq < 0 && value !== "--") i++
+      continue
+    }
+    // A plain value after an unknown option must not become a bundle or file operation.
+    if (!IOS_VALUE_FLAGS.has(flag)) {
+      args.push(arg)
+      if (eq < 0 && value?.trim() && !value.startsWith("--")) args.push(input[++i])
+      continue
+    }
+    if (!value?.trim() || value.startsWith("--")) throw new Error(`${flag} requires a value`)
+    if (["--session", "--on", "--context", "--udid", "--app", "--bundle", "--mode"].includes(flag)) {
+      const previous = flagValue(args, flag)
+      if (previous !== undefined && previous !== value &&
+          !(["--on", "--context", "--udid"].includes(flag) && sameDevice(previous, value))) {
+        throw new Error(`conflicting ${flag} values`)
+      }
+    }
+    args.push(flag, value)
+    if (eq < 0) i++
+  }
+  return { args, positionals, spawnArgs }
+}
+
+/**
+ * The words given to `ios type` and `ios keys`. After `--` they are literal, wherever the flags sit.
+ * One word too many there is refused: a flag after `--` is text, and `--on phone` left behind would type on another phone.
+ * Without it they come before the first flag, so a mistyped flag cannot turn its value into typed text.
+ */
+function typedWords(args: string[], positionals: string[], count: number): string[] {
+  if (args.includes("--")) {
+    if (positionals.length > count) { console.error("error: everything after -- is the text. Quote it as one word, and put flags such as --on before --. Nothing was typed."); process.exit(1) }
+    return positionals
+  }
+  const flag = args.findIndex((a) => a.startsWith("--"))
+  return args.slice(2, flag < 0 ? undefined : flag)
+}
+
 export async function runIosCommand(
   filtered: string[],
-  opts: { jsonMode?: boolean; contextId?: string },
+  opts: { jsonMode?: boolean; contextId?: string; defaultContextId?: string },
 ): Promise<void> {
   // filtered = ["ios", <sub>, ...args]
   const sub = filtered[1]
-  const args = filtered
   const jsonMode = opts.jsonMode === true
-  // `--on <name>` is the friendly device selector; `--context` still works.
-  const contextId = opts.contextId ?? flagValue(filtered, "--on") ?? flagValue(filtered, "--context")
 
   if (!sub || sub === "help" || sub === "--help" || sub === "-h") {
     // Progressive disclosure: show the full surface only once a phone has the agent.
@@ -405,11 +496,20 @@ export async function runIosCommand(
   // `ios … --help` here expecting help, so answer it BEFORE any lane is
   // delegated or any daemon request is sent. Without this, `ios setup --help`
   // performed a full build/sign/install. `web` keeps its own help page.
-  if (sub !== "web" && args.slice(2).some((a) => a === "--help" || a === "-h")) {
+  // `type` and `keys` send what follows `--`; no other verb takes literal text there.
+  const literals = sub === "type" || sub === "keys" ? filtered.indexOf("--") : -1
+  if (sub !== "web" && filtered.slice(2, literals < 0 ? undefined : literals).some((a) => a === "--help" || a === "-h")) {
     console.log(helpForCommand("ios", sub) ?? FULL_HELP)
     return
   }
 
+  const { args, positionals, spawnArgs } = iosOperands(filtered, sub === "web" ? 3 : 2)
+  const context = flagValue(args, "--context")
+  if (opts.contextId && context && !sameDevice(opts.contextId, context)) throw new Error("conflicting --context values")
+  const selected = opts.contextId ?? context ?? flagValue(args, "--on")
+  // A named web session identifies its phone. Only an explicit selector may narrow it.
+  const contextId = selected ?? (sub === "web" && hasFlag(args, "--session") ? undefined : opts.defaultContextId)
+  const bundleId = flagValue(args, "--bundle")
   if (IOS_AUTOMATION_OPS.has(sub)) {
     try { emitExit(await send(buildIosAutomationAction(args), contextId), jsonMode) }
     catch (error) { console.error(`error: ${(error as Error).message}`); process.exit(1) }
@@ -417,18 +517,27 @@ export async function runIosCommand(
   }
 
   // ios web … — the WebKit-inspection lane. Delegated wholesale.
-  if (sub === "web") { await runIosWebCommand(filtered, { jsonMode, contextId }); return }
+  if (sub === "web") {
+    const route = !selected && contextId ? { defaultDevice: contextId } : contextId
+    await runIosWebCommand(args, { jsonMode, contextId: route, positionals })
+    return
+  }
 
   // ios diag|logs|fs|crash|profiles|notify|springboard — device-service
   // introspection lane. Runner-free classic Lockdown.
-  if (sub && IOS_SVC_SUBCOMMANDS.has(sub)) { await runIosSvcCommand(filtered, { jsonMode, contextId }); return }
+  if (sub && IOS_SVC_SUBCOMMANDS.has(sub)) { await runIosSvcCommand(args, { jsonMode, contextId, positionals }); return }
 
   // ios proc|top|spawn|kill|location|gpu|shot|backup|screen|axtree —
   // Instruments/DTX + telemetry + developer-service lanes. Runner-free.
-  if (sub && IOS_DEV_SUBCOMMANDS.has(sub)) { await runIosDevCommand(filtered, { jsonMode, contextId }); return }
+  if (sub && IOS_DEV_SUBCOMMANDS.has(sub)) { await runIosDevCommand(args, { jsonMode, contextId, positionals, spawnArgs }); return }
 
-  // device ref for setup commands = first non-flag positional after the subcommand
-  const deviceRef = args[2] && !args[2].startsWith("--") ? args[2] : undefined
+  let deviceRef: string | undefined
+  if (["install", "setup", "refresh", "enable", "disable", "tunnel"].includes(sub)) {
+    if (positionals.length > 1 || (positionals.length && !positionals[0].trim())) throw new Error(`ios ${sub} accepts a single device`)
+    const selectors = [positionals[0], flagValue(args, "--udid"), selected].filter((s): s is string => s !== undefined)
+    if (selectors.some(id => !sameDevice(id, selectors[0]))) throw new Error(`ios ${sub}: conflicting device selectors`)
+    deviceRef = selectors[0]
+  }
 
   switch (sub) {
     case "install":
@@ -440,6 +549,7 @@ export async function runIosCommand(
       return
 
     case "name": {
+      const deviceRef = args[2] && !args[2].startsWith("--") ? args[2] : undefined
       const alias = args[3] && !args[3].startsWith("--") ? args[3] : undefined
       if (!deviceRef || !alias) { console.error("usage: interceptor ios name <device> <alias>"); process.exit(1) }
       emitExit(await send({ type: "ios_name", device: deviceRef, alias }), jsonMode)
@@ -486,20 +596,20 @@ export async function runIosCommand(
 
     case "enable": {
       // Mostly unnecessary now (verbs auto-connect). Kept for the --wda-url path.
-      const udid = (args[2] && !args[2].startsWith("--") ? args[2] : flagValue(args, "--udid")) ?? contextId
+      const udid = deviceRef ?? contextId
       emitExit(await send({
         type: "ios_enable",
         udid,
-        device: contextId,
+        device: udid,
         wdaUrl: flagValue(args, "--wda-url"),
-        bundleId: flagValue(args, "--bundle") ?? flagValue(args, "--bundle-id"),
+        bundleId: bundleId ?? flagValue(args, "--bundle-id"),
       }), jsonMode)
       return
     }
 
     case "disable": {
-      const udid = args[2] && !args[2].startsWith("--") ? args[2] : undefined
-      emitExit(await send({ type: "ios_disable", udid, contextId }, contextId), jsonMode)
+      const target = deviceRef ?? contextId
+      emitExit(await send({ type: "ios_disable", udid: deviceRef, contextId: target }, target), jsonMode)
       return
     }
 
@@ -530,6 +640,16 @@ export async function runIosCommand(
       }, contextId), jsonMode)
       return
 
+    case "read": {
+      const result = await send({ type: "ios_tree", filter: "visible" }, contextId)
+      const data = result.data as { tree?: string; count?: number } | undefined
+      if (result.success && !jsonMode && typeof data?.tree === "string") {
+        if (data.tree) console.log(data.tree)
+        console.log(`count: ${data.count}`)
+      } else emitExit(result, jsonMode)
+      return
+    }
+
     case "find":
       emitExit(await send({
         type: "ios_find",
@@ -547,7 +667,8 @@ export async function runIosCommand(
     }
 
     case "click": {
-      emitExit(await send(buildIosClickAction(args), contextId), jsonMode)
+      try { emitExit(await send(buildIosClickAction(args), contextId), jsonMode) }
+      catch (error) { emitExit({ success: false, error: `ios click: ${(error as Error).message}` }, jsonMode) }
       return
     }
 
@@ -558,15 +679,14 @@ export async function runIosCommand(
       if (hasFlag(args, "--secret")) {
         if (!secretName) { console.error("error: --secret requires a secret name"); process.exit(1) }
         // Every positional after the verb other than the ref is literal text, wherever it sits.
-        const literals = positionalsExcept(args, 2, ["--secret", "--bundle", "--on", "--context"]).filter((p) => p !== ref)
+        const literals = positionalsExcept(args, ref && /^e\d+$/.test(ref) ? 3 : 2, ["--secret", "--bundle", "--on", "--context"])
         if (literals.length) { console.error("error: --secret and literal text are mutually exclusive"); process.exit(1) }
-        emitExit(await send({ type: "ios_type", ref, secret: secretName, bundleId: flagValue(args, "--bundle") }, contextId), jsonMode)
+        emitExit(await send({ type: "ios_type", ref, secret: secretName, bundleId }, contextId), jsonMode)
         return
       }
-      // text is the last non-flag arg (or the only one when no ref is given)
-      const text = ref ? (args[3] && !args[3].startsWith("--") ? args[3] : undefined) : (args[2] && !args[2].startsWith("--") ? args[2] : undefined)
-      if (text === undefined) { console.error('error: ios type requires text, e.g. ios type e5 "hello"'); process.exit(1) }
-      emitExit(await send({ type: "ios_type", ref: ref && args[3] !== undefined ? ref : undefined, text, bundleId: flagValue(args, "--bundle") }, contextId), jsonMode)
+      const [target, text] = typedWords(args, positionals, 2)
+      if (!target || !text) { console.error('error: ios type requires text, e.g. ios type e5 "hello"'); process.exit(1) }
+      emitExit(await send({ type: "ios_type", ref: target, text, bundleId }, contextId), jsonMode)
       return
     }
 
@@ -575,12 +695,12 @@ export async function runIosCommand(
       if (hasFlag(args, "--secret")) {
         if (!secretName) { console.error("error: --secret requires a secret name"); process.exit(1) }
         if (positionalsExcept(args, 2, ["--secret", "--bundle", "--on", "--context"]).length) { console.error("error: --secret and literal text are mutually exclusive"); process.exit(1) }
-        emitExit(await send({ type: "ios_keys", secret: secretName, bundleId: flagValue(args, "--bundle") }, contextId), jsonMode)
+        emitExit(await send({ type: "ios_keys", secret: secretName, bundleId }, contextId), jsonMode)
         return
       }
-      const text = args[2]
-      if (!text || text.startsWith("--")) { console.error("error: ios keys requires text"); process.exit(1) }
-      emitExit(await send({ type: "ios_keys", text: iosKeysText(text), bundleId: flagValue(args, "--bundle") }, contextId), jsonMode)
+      const [text] = typedWords(args, positionals, 1)
+      if (!text) { console.error("error: ios keys requires text"); process.exit(1) }
+      emitExit(await send({ type: "ios_keys", text: iosKeysText(text), bundleId }, contextId), jsonMode)
       return
     }
 
@@ -642,16 +762,18 @@ export async function runIosCommand(
     }
 
     case "screenshot": {
+      const out = flagValue(args, "--out")
+      if (hasFlag(args, "--out") && !out) { console.error("error: ios screenshot --out requires a path"); process.exit(1) }
       const edge = numFlag(args, "--target-max-long-edge")   // pixels: sips wants a whole number
-      const result = await send({ type: "ios_screenshot", targetMaxLongEdge: edge === undefined ? undefined : Math.trunc(edge) }, contextId)
+      const format = out?.toLowerCase().endsWith(".png") ? "png" : undefined
+      const result = await send({ type: "ios_screenshot", format, targetMaxLongEdge: edge === undefined ? undefined : Math.trunc(edge) }, contextId)
       if (result.success && result.data && typeof result.data === "object") {
         const d = result.data as { dataUrl?: string; format?: string }
         if (d.dataUrl) {
           const base64 = d.dataUrl.split(",")[1] ?? ""
           const ext = d.format === "png" ? "png" : "jpg"
-          const filename = `interceptor-ios-screenshot-${Date.now()}.${ext}`
-          await Bun.write(filename, Buffer.from(base64, "base64"))
-          const filePath = `${process.cwd()}/${filename}`
+          const filePath = resolve(out ?? `interceptor-ios-screenshot-${Date.now()}.${ext}`)
+          await Bun.write(filePath, Buffer.from(base64, "base64"))
           if (jsonMode) console.log(JSON.stringify({ filePath, format: d.format }))
           else console.log(`saved: ${filePath}`)
           return
@@ -661,9 +783,14 @@ export async function runIosCommand(
       return
     }
 
-    case "apps":
-      emitExit(await send({ type: "ios_apps" }, contextId), jsonMode)
+    case "apps": {
+      const all = hasFlag(args, "--all")
+      const result = await send({ type: "ios_apps", all }, contextId)
+      if (all && result.success && !jsonMode && Array.isArray(result.data)) {
+        for (const app of result.data) console.log(`${app.name}\t${app.bundleIdentifier}`)
+      } else emitExit(result, jsonMode)
       return
+    }
 
     case "app": {
       const op = args[2]

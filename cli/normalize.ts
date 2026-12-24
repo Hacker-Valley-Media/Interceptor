@@ -101,10 +101,10 @@ export const CONTEXTS_OPEN_FLAGS = ["--browser", "--profile", "--timeout"]
 
 const VALUE_FLAGS_BY_CMD: Record<string, string[]> = {
   // compound
-  open: COMPOUND, read: COMPOUND, act: [...COMPOUND, "--until"], inspect: COMPOUND,
+  open: COMPOUND, read: COMPOUND, act: [...COMPOUND, "--until", "--dialog", "--dialog-text"], inspect: COMPOUND,
   websearch: COMPOUND, search: COMPOUND,
   // state
-  state: STATE, tree: STATE, diff: STATE, find: STATE, text: STATE, html: STATE,
+  state: STATE, tree: [...STATE, "--tree-format"], diff: STATE, find: STATE, text: STATE, html: STATE,
   // actions
   click: CLICK, type: ACTIONS, select: ACTIONS, focus: ACTIONS, blur: ACTIONS,
   hover: ACTIONS, drag: ACTIONS, dblclick: ACTIONS, rightclick: ACTIONS,
@@ -114,7 +114,7 @@ const VALUE_FLAGS_BY_CMD: Record<string, string[]> = {
   // tabs (window carries the resize value flags; the rest are boolean-only)
   tabs: [], tab: [], window: WINDOW, frames: [], session: [],
   // network
-  network: NET, net: NET, headers: NET,
+  network: NET, net: [...NET, "--domain", "--mime", "--max-bytes", "--timeout"], headers: [...NET, "--domain"],
   // screenshot
   screenshot: [...SCREENSHOT, "--out"], canvas: SCREENSHOT, capture: SCREENSHOT, ocr: SCREENSHOT,
   // data
@@ -130,6 +130,7 @@ const VALUE_FLAGS_BY_CMD: Record<string, string[]> = {
   upgrade: [], init: [], research: RESEARCH, extensions: [], contexts: CONTEXTS_OPEN_FLAGS,
   skills: SKILLS, daemon: DAEMON, manifest: [],
   keepawake: POWER, idle: POWER,
+  browser: ["--host", "--browser"],
   verify: ["--app", "--ax-text", "--contains", "--count", "--file", "--gone", "--min-bytes", "--modified-within", "--selector", "--text", "--timeout", "--url", "--window-title"],
   run: [],
 }
@@ -162,7 +163,7 @@ const RESEARCH_BOOL = ["--capture", "--full", "--stdin", "--no-research-hint"]
 const SKILLS_BOOL = ["--all", "--force", "--no-skills-hint"]
 
 const BOOLEAN_FLAGS_BY_CMD: Record<string, string[]> = {
-  open: COMPOUND_BOOL, read: COMPOUND_BOOL, act: [...COMPOUND_BOOL, "--submit", "--tree"], inspect: COMPOUND_BOOL,
+  open: [...COMPOUND_BOOL, "--title"], read: COMPOUND_BOOL, act: [...COMPOUND_BOOL, "--submit", "--tree"], inspect: COMPOUND_BOOL,
   websearch: COMPOUND_BOOL, search: COMPOUND_BOOL,
   state: STATE_BOOL, tree: STATE_BOOL, diff: STATE_BOOL, find: STATE_BOOL, text: STATE_BOOL, html: STATE_BOOL,
   click: ACTIONS_BOOL, type: ACTIONS_BOOL, select: ACTIONS_BOOL, focus: ACTIONS_BOOL, blur: ACTIONS_BOOL,
@@ -182,6 +183,7 @@ const BOOLEAN_FLAGS_BY_CMD: Record<string, string[]> = {
   upgrade: ["--full"], init: ["--explain", "--verbose"], research: RESEARCH_BOOL, extensions: ["--remove"], contexts: ["--clear", "--verbose"],
   skills: SKILLS_BOOL, daemon: [], manifest: [],
   keepawake: POWER_BOOL, idle: POWER_BOOL,
+  browser: [],
   verify: [], run: ["--full", "--keep-going"],
 }
 
@@ -246,12 +248,15 @@ export function flagBundleHint(tok: string): string {
   return ` That one argument holds several flags, because the shell passed them as a single word (zsh does not split an unquoted $VAR). Split them: write \${=VAR} in zsh (interceptor \${=IC} tabs), or use a shell function such as ic() { interceptor --context <id> "$@"; }.`
 }
 
-function rejectUnknownFlag(cmd: string, tok: string): void {
+function rejectUnknownFlag(cmd: string, tok: string, sub?: string): void {
   const lax = process.env.INTERCEPTOR_LAX_FLAGS === "1"
   let extra = ""
   // The trap issue #212 documents verbatim. `screenshot --out <path>` exists
   //; the rest of the screenshot family writes with --save.
   const name = tok.includes("=") ? tok.slice(0, tok.indexOf("=")) : tok
+  if (cmd === "monitor" && sub === "export" && name === "--full") {
+    extra = " (--full belongs to run. For a replayable plan use monitor export <id> --plan)"
+  }
   if (name === "--out" && (cmd === "canvas" || cmd === "capture" || cmd === "ocr")) {
     extra = " (--out belongs to 'save', 'net log' and 'screenshot'; 'screenshot --out <path>' or '--save' writes an image to disk)"
   }
@@ -296,7 +301,7 @@ export function normalizeArgsSplit(filtered: string[]): NormalizedArgs {
       const eq = tok.indexOf("=")
       const name = eq > 2 ? tok.slice(0, eq) : tok
       if (!vf.has(name) && !bf.has(name) && !GLOBAL_BOOLEAN_FLAGS.has(name)) {
-        rejectUnknownFlag(cmd, tok)
+        rejectUnknownFlag(cmd, tok, positionals[0])
         // lax mode falls through: keep today's bare-flag behavior.
       }
       if (eq > 2) {

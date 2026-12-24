@@ -39,3 +39,15 @@ describe("pickTimeoutForAction", () => {
     expect(pickTimeoutForAction({ type: "tab_list" })).toBe(INTERCEPTOR_TIMEOUT_MS)
   })
 })
+
+// Nav_status waits as long as `act --timeout` asks; the request must outlast it.
+describe("nav_status with a wait", () => {
+  test("the request outlives the wait it was asked for", () => {
+    // INTERCEPTOR_TIMEOUT can raise the base; the request still outlives its wait by five seconds.
+    expect(pickTimeoutForAction({ type: "nav_status", wait: 20_000 })).toBe(Math.max(INTERCEPTOR_TIMEOUT_MS, 25_000))
+    expect(pickTimeoutForAction({ type: "nav_status", wait: 170_000 })).toBe(Math.max(INTERCEPTOR_TIMEOUT_MS, 175_000))
+    // Whatever INTERCEPTOR_TIMEOUT is set to (5 s or 30 s), a wait is never cut short by its own request.
+    expect(pickTimeoutForAction({ type: "nav_status", wait: 1_000 })).toBe(Math.max(INTERCEPTOR_TIMEOUT_MS, 6_000))
+    expect(pickTimeoutForAction({ type: "nav_status" })).toBe(INTERCEPTOR_TIMEOUT_MS)
+  })
+})

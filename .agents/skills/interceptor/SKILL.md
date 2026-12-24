@@ -16,7 +16,7 @@ Use this as the routing skill before loading a surface-specific skill.
 |---|---|
 | Page DOM, text, network, SPA state, browser monitor, screenshots of browser content | `interceptor-browser` |
 | Rich browser editors (Docs/Slides/Canva), canvas/WebGL camera viewers, scene-graph reads, page-world request overrides, blob/export capture, or "cooking" a live page with overlays/HUDs | `interceptor-browser` |
-| Native macOS apps, OS dialogs, browser chrome, URL bars, app windows, menu bars | `interceptor-macos` | <!-- os:darwin -->
+| Native Mac apps, OS dialogs, browser chrome, URL bars, app windows, menu bars | `interceptor-macos` covers both `interceptor macos` and `interceptor desktop` on Mac | <!-- os:darwin -->
 | Native apps on this computer: element trees, windows, dialogs, menus, background input, native screenshots, system services | `interceptor-desktop` | <!-- os:win32,linux -->
 | Electron / Chromium desktop app web contents, such as Slack, VS Code, Notion, or Descript DOM/network/JS | `interceptor macos cdp` / `interceptor macos cdp app` via `interceptor-macos/references/cdp-app.md` | <!-- os:darwin -->
 | Electron / Chromium desktop app web contents, such as Slack, VS Code, Notion, or Descript DOM/network/JS | `interceptor desktop cdp` via `interceptor-desktop` | <!-- os:win32,linux -->
@@ -25,6 +25,7 @@ Use this as the routing skill before loading a surface-specific skill.
 | Open or control a named app | `interceptor-desktop` | <!-- os:win32,linux -->
 | Backgrounded, occluded, minimized, or cross-Space app capture | `interceptor-macos` | <!-- os:darwin -->
 | Deep web research: investigate a topic across many sources with breadth + verification | `interceptor-research` |
+| The person wants to talk to their agent by voice (hold a key, speak, hear the answer) | `interceptor live`, which is theirs to start: see `interceptor help live` | <!-- os:darwin -->
 | Owned physical iPhone, app automation, runner state and device services | `interceptor-ios` | <!-- os:darwin -->
 | Capabilities added by an installed extension (operator-supplied) | run `interceptor extensions list`, then load the extension's own skill (`interceptor-ext-<name>`) |
 
@@ -57,8 +58,8 @@ Known foreground case: `app launch` of a Store app starts it through the activat
 - `interceptor open <url>`, `interceptor tab new <url>`, and `interceptor window new [url]` create background tabs and windows by default. Only `open --activate`, `tab new --activate`, `window new --activate`, `tab switch <id>`, and `window focus <id>` intentionally move browser focus.
 - A page that will not render while hidden is not a reason to switch tabs in the user's window. `interceptor tab keepalive <id>` makes it read as visible and run its animation frames in place. A page that needs a real paint (video playback, a virtualized grid that measures itself) goes in your own window: `interceptor window new <url>`.
 - A trusted click does not need a tab switch or a focused window: `interceptor click <ref> --trusted` reaches any tab on a full install. A tab that is not showing gets a background window of its own and goes back. The result ends `the page received it`, or fails with `the page reported none of it`: read the page before sending anything again. <!-- os:darwin -->
-- The macOS surface is background-first by default. Only `interceptor macos app activate <app>` and `interceptor macos open <app> --activate` intentionally move focus. <!-- os:darwin -->
-- `interceptor desktop <verb>` is the same command as `interceptor macos <verb>` on this Mac; use `macos`. <!-- os:darwin -->
+- On Mac, `macos` and `desktop` share the Swift bridge. Their flags and results differ. Keep the requested prefix. Use `interceptor desktop capabilities` to check the desktop provider. <!-- os:darwin -->
+- With either prefix, put the name directly after `open` and use `--app` for a targeted `read`. Reserve `app activate` and `open <app> --activate` for explicitly bringing an app forward. <!-- os:darwin -->
 - The native surface is background-first by default. Only `interceptor desktop app activate <name>` and `interceptor desktop open <name> --activate` intentionally move focus. <!-- os:win32,linux -->
 - If multiple browser profiles are connected, run `interceptor contexts` and pass `--context <id>`.
 - **A browser context that is gone (`context '<id>' not found`) means its browser profile closed. Run `interceptor contexts open <id>` and continue in that context once it is back. Never switch to another context, profile or browser, and never sign in somewhere else to continue: each context is its own signed-in account.** It opens a browser window that can come to the front: say so to the user first, and ask before reopening a profile they closed on purpose. If `contexts open` says the context did not connect, stop, run `interceptor diagnose extension`, and tell the user; do not run it again. Closing your own tabs, group or window never closes the profile. A context whose id starts with `app:`, `cdp:` or `ios:` is not a browser profile: never pass it to `contexts open`; reconnect it with the command that attached it.

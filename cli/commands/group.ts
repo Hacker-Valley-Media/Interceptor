@@ -18,10 +18,13 @@ type SendFn = (action: Action, tabId?: number, contextId?: string) => Promise<Da
 
 /** Browser-extension context ids the daemon currently holds (daemon-local). */
 export async function listExtensionContextIds(send: SendFn): Promise<string[]> {
+  let deadline: ReturnType<typeof setTimeout> | undefined
   try {
     const resp = await Promise.race([
       send({ type: "contexts", verbose: true }, undefined, undefined),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("contexts probe timed out after 2s")), 2000)),
+      new Promise<never>((_, reject) => {
+        deadline = setTimeout(() => reject(new Error("contexts probe timed out after 2s")), 2000)
+      }),
     ])
     const data = resp.result?.data
     if (!Array.isArray(data)) return []
@@ -31,6 +34,8 @@ export async function listExtensionContextIds(send: SendFn): Promise<string[]> {
       .map(e => e.contextId)
   } catch {
     return []
+  } finally {
+    clearTimeout(deadline)
   }
 }
 
@@ -68,20 +73,19 @@ export async function runGroupAcrossContexts(action: Action, contextIds: string[
     return { success: true, data: merged, ...(failures.length ? { warning: `unreachable: ${failures.join("; ")}` } : {}) } as DaemonResult
   }
 
-  // group_close: the first context that closed it wins; "not found" everywhere
-  // is one honest error; any other failure is reported as is.
-  // Every context that held the group closed it. One context keeps the flat
-  // shape; several are listed so the caller sees each close.
+  // An absent group needs no cleanup. A failed profile still needs verification.
   const closed = results.filter(r => r.result.success)
   const dataOf = (r: DaemonResult) => (typeof r.data === "object" && r.data) ? r.data as Record<string, unknown> : {}
-  if (closed.length === 1) return { success: true, data: { context: closed[0].contextId, ...dataOf(closed[0].result) } }
-  if (closed.length > 1) return { success: true, data: { closed: closed.map(c => ({ context: c.contextId, ...dataOf(c.result) })) } }
-  const notFound = results.every(r => /not found/.test(r.result.error ?? ""))
-  if (notFound) {
-    return { success: false, error: `group '${String(action.label)}' not found in any connected context (checked: ${contextIds.join(", ")})` }
+  const failures = results.filter(r => !r.result.success && !/^group .*not found/i.test(r.result.error ?? ""))
+    .map(r => `${r.contextId}: ${r.result.error ?? "group_close failed"}`)
+  if (closed.length) {
+    const rows = closed.map(c => ({ context: c.contextId, ...dataOf(c.result) }))
+    const data = rows.length === 1 ? rows[0] : { closed: rows }
+    if (failures.length) return { success: false, data, error: `closed in ${closed.map(c => c.contextId).join(", ")}. Check remaining profiles: ${failures.join("; ")}` }
+    return { success: true, data }
   }
-  const first = results.find(r => !/not found/.test(r.result.error ?? ""))
-  return { success: false, error: `${first?.contextId}: ${first?.result.error ?? "group_close failed"}` }
+  if (failures.length) return { success: false, error: failures.join("; ") }
+  return { success: false, error: `group '${String(action.label)}' not found in any connected context (checked: ${contextIds.join(", ")})` }
 }
 
 /** Mark the caller's own group (session or explicit) in `group list`. */

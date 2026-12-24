@@ -124,10 +124,16 @@ fi
 # When one is found the CLI detaches and asks the user whether to restart the
 # browser; nothing happens to the browser without that click.
 # A first install already ran this check inside the welcome window.
+# It takes about a second. macOS can also never answer for a browser's folder, so the
+# install waits about 20 seconds at most. It does have to wait: macOS ends everything this
+# script started when the script ends.
 if [[ -n "$TARGET_UID" && -n "$TARGET_HOME" && "$FIRST_INSTALL" == 0 ]]; then
   /bin/launchctl asuser "$TARGET_UID" /usr/bin/sudo -u "$TARGET_USER" \
     /usr/bin/env HOME="$TARGET_HOME" /usr/local/bin/interceptor diagnose extension --prompt \
-    >/dev/null 2>&1 || true
+    >/dev/null 2>&1 </dev/null &
+  EXTENSION_CHECK=$!
+  for _ in {1..40}; do kill -0 "$EXTENSION_CHECK" 2>/dev/null || break; /bin/sleep 0.5; done
+  kill "$EXTENSION_CHECK" 2>/dev/null || true
 fi
 
 # ── skills-refresh marker ────────────────────────────────────────

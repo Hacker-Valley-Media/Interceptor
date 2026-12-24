@@ -39,6 +39,15 @@ let inputDomain = InputDomain()
 let captureDomain = CaptureDomain()
 let cameraDomain = CameraDomain()
 let speechDomain = SpeechDomain()
+// `interceptor macos speak` and the helper side of `interceptor live` (talk key, microphone, pill).
+let speakDomain = SpeakDomain()
+let liveDomain = LiveDomain(speak: speakDomain)
+// The key opens Interceptor Live while live is off, so it is registered at launch.
+liveDomain.registerSavedKey()
+// `interceptor macro` on the pill: the key that opens the tray, and what a recording or a run says about itself.
+let macroDomain = MacroDomain(live: liveDomain)
+macroDomain.registerSavedKey()
+MacroMic.shared.talking = { liveDomain.talking }
 let soundDomain = SoundDomain()
 let visionDomain = VisionDomain()
 let nlpDomain = NLPDomain()
@@ -121,6 +130,9 @@ router.register("capture", handler: captureDomain)
 router.register("camera", handler: cameraDomain)
 router.register("listen", handler: speechDomain)
 router.register("vad", handler: speechDomain)
+router.register("speak", handler: speakDomain)
+router.register("live", handler: liveDomain)
+router.register("macro", handler: macroDomain)
 router.register("sounds", handler: soundDomain)
 router.register("vision", handler: visionDomain)
 router.register("nlp", handler: nlpDomain)
@@ -195,6 +207,8 @@ Platform.emitEvent("bridge_started")
 GlobalOverlayDomainRef.shared = overlayDomain
 
 signal(SIGINT) { _ in
+    // A second signal would run this again on another thread, where the main-thread check stops the process with a crash.
+    signal(SIGINT, SIG_IGN); signal(SIGTERM, SIG_IGN)
     Platform.log("SIGINT received — shutting down")
     GlobalOverlayDomainRef.shared?.handle("stop", action: ["sub": "stop"]) { _ in }
     // durably persist any buffered monitor events before exit.
@@ -206,6 +220,8 @@ signal(SIGINT) { _ in
 }
 
 signal(SIGTERM) { _ in
+    // A second signal would run this again on another thread, where the main-thread check stops the process with a crash.
+    signal(SIGINT, SIG_IGN); signal(SIGTERM, SIG_IGN)
     Platform.log("SIGTERM received — shutting down")
     GlobalOverlayDomainRef.shared?.handle("stop", action: ["sub": "stop"]) { _ in }
     // durably persist any buffered monitor events before exit.

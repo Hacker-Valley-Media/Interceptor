@@ -64,10 +64,34 @@ else
   fi
 fi
 
-if launchctl list | grep -q "$PLIST_NAME" 2>/dev/null; then
+# A job that bootout is still removing reads "SIGTERMed", not "running".
+running_job_pid() {
+  launchctl print "gui/$(id -u)/$PLIST_NAME" 2>/dev/null | \
+    awk '/^\tstate = running$/ { running = 1 } running && /^\tpid = / { print $3 }' || true
+}
+
+# True when a daemon that was asked for the bridge has loaded the job again since bootout.
+job_reloaded() {
+  local pid=""
+  pid="$(running_job_pid)"
+  [[ -n "$pid" && "$pid" != "$OLD_JOB_PID" ]]
+}
+
+# bootout returns before the job is gone, and a bootstrap in that window fails with
+# "5: Input/output error" and leaves no job loaded, so wait for it (at most 7 s).
+unload_launchagent() {
+  local service="gui/$(id -u)/$PLIST_NAME"
+  local deadline=$((SECONDS + 7))
+  OLD_JOB_PID="$(running_job_pid)"
+  launchctl print "$service" >/dev/null 2>&1 || return 0
   echo "==> Unloading existing LaunchAgent..."
-  launchctl bootout "gui/$(id -u)/$PLIST_NAME" 2>/dev/null || true
-fi
+  launchctl bootout "$service" 2>/dev/null || true
+  while launchctl print "$service" >/dev/null 2>&1 && (( SECONDS < deadline )); do
+    ! job_reloaded || break
+    sleep 0.1
+  done
+}
+unload_launchagent
 
 # The bridge keeps its pid/socket in the user's temp dir (Platform.runtimeDir);
 # a pre-0.26 bridge used /tmp. Stop whichever generation is running.
@@ -164,7 +188,11 @@ cat > "$PLIST_DST" <<PLIST
 PLIST
 
 echo "==> Loading LaunchAgent..."
-launchctl bootstrap "gui/$(id -u)" "$PLIST_DST"
+# A daemon can have loaded the job while the files were being replaced, so unload it once
+# more. One that is loaded again from here on runs the new files and is kept, also when
+# it comes up just before the bootstrap, which is then refused.
+unload_launchagent
+job_reloaded || launchctl bootstrap "gui/$(id -u)" "$PLIST_DST" || job_reloaded
 
 echo ""
 echo "==> interceptor-bridge installed."

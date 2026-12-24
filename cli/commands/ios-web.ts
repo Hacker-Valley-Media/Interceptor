@@ -8,8 +8,10 @@
  */
 
 import { sendCommand, jsonFailure, type DaemonResponse, type DaemonResult } from "../transport"
+import { IOS_WEB_SESSION_ACTION_TYPES } from "../../shared/ios-web"
 
 type Action = { type: string; [key: string]: unknown }
+type WebContext = string | { defaultDevice: string }
 
 /** `--timeout` is documented in seconds; the daemon session wants milliseconds. */
 export function timeoutMsFlag(args: string[]): number | undefined {
@@ -32,17 +34,13 @@ function numFlag(args: string[], flag: string): number | undefined {
   const n = parseInt(v, 10)
   return Number.isFinite(n) ? n : undefined
 }
-/** First positional arg after the subcommand that is not a flag or flag-value. */
-function positional(args: string[], startAt: number): string | undefined {
-  for (let i = startAt; i < args.length; i++) {
-    const a = args[i]
-    if (a.startsWith("--")) { i++; continue } // skip flag + its value
-    return a
-  }
-  return undefined
-}
 
-async function send(action: Action, contextId?: string, sessionId?: string): Promise<DaemonResult> {
+async function send(action: Action, context?: WebContext, sessionId?: string): Promise<DaemonResult> {
+  let contextId = typeof context === "string" ? context : context?.defaultDevice
+  if (typeof context === "object" && IOS_WEB_SESSION_ACTION_TYPES.has(action.type)) {
+    action.defaultDevice = context.defaultDevice
+    contextId = undefined
+  }
   const withSession = sessionId ? { ...action, sessionId } : action
   try {
     const resp: DaemonResponse = await sendCommand(withSession, undefined, contextId)
@@ -109,16 +107,16 @@ Target a device with --on <alias|udid>. Web sessions are addressed with --sessio
 
 export async function runIosWebCommand(
   filtered: string[],
-  opts: { jsonMode?: boolean; contextId?: string },
+  opts: { jsonMode?: boolean; contextId?: WebContext; positionals: string[] },
 ): Promise<void> {
   // filtered = ["ios", "web", <sub>, ...args]
   const sub = filtered[2]
   const args = filtered
   const jsonMode = opts.jsonMode === true
-  const contextId = opts.contextId ?? flagValue(filtered, "--on") ?? flagValue(filtered, "--context")
+  const { contextId, positionals } = opts
   const sessionId = flagValue(args, "--session")
 
-  if (!sub || sub === "help" || sub === "--help" || sub === "-h") { console.log(WEB_HELP); return }
+  if (!sub || sub === "help" || hasFlag(args, "--help") || hasFlag(args, "-h")) { console.log(WEB_HELP); return }
 
   switch (sub) {
     case "targets": {
@@ -128,7 +126,7 @@ export async function runIosWebCommand(
     }
 
     case "attach": {
-      const targetId = positional(args, 3)
+      const targetId = positionals[0]
       if (!targetId) { console.error("usage: interceptor ios web attach <target-id>  (from 'ios web targets')"); process.exit(1) }
       emitExit(await send({ type: "ios_web_attach", targetId, replace: hasFlag(args, "--replace") }, contextId), jsonMode, renderAttach)
       return
@@ -155,21 +153,21 @@ export async function runIosWebCommand(
       return
 
     case "find": {
-      const query = positional(args, 3)
+      const query = positionals[0]
       if (!query) { console.error("usage: interceptor ios web find <query> [--role <role>]"); process.exit(1) }
       emitExit(await send({ type: "ios_web_find", query, role: flagValue(args, "--role") }, contextId, sessionId), jsonMode, renderFind)
       return
     }
 
     case "inspect": {
-      const ref = positional(args, 3)
+      const ref = positionals[0]
       if (!ref) { console.error("usage: interceptor ios web inspect <wN>"); process.exit(1) }
       emitExit(await send({ type: "ios_web_inspect", ref }, contextId, sessionId), jsonMode)
       return
     }
 
     case "eval": {
-      const expression = positional(args, 3)
+      const expression = positionals[0]
       if (!expression) { console.error("usage: interceptor ios web eval <expression>"); process.exit(1) }
       emitExit(await send({ type: "ios_web_eval", expression, timeout: timeoutMsFlag(args) }, contextId, sessionId), jsonMode,
         (d) => JSON.stringify((d as { result?: unknown })?.result))
@@ -177,7 +175,7 @@ export async function runIosWebCommand(
     }
 
     case "call": {
-      const method = positional(args, 3)
+      const method = positionals[0]
       if (!method || !method.includes(".")) { console.error("usage: interceptor ios web call <Domain.method> [--params-json <json>]"); process.exit(1) }
       let params: unknown
       const raw = flagValue(args, "--params-json")
@@ -192,10 +190,11 @@ export async function runIosWebCommand(
     case "keys":
     case "scroll": {
       const mode = flagValue(args, "--mode")
+      if (mode && !["dom", "native", "auto"].includes(mode)) throw new Error("--mode requires dom, native or auto")
       const action: Action = { type: `ios_web_${sub}`, mode }
-      if (sub === "click") action.ref = positional(args, 3)
-      else if (sub === "type") { action.ref = positional(args, 3); action.text = positionalNth(args, 3, 2) }
-      else if (sub === "keys") action.text = positional(args, 3)
+      if (sub === "click") action.ref = positionals[0]
+      else if (sub === "type") { action.ref = positionals[0]; action.text = positionals[1] }
+      else if (sub === "keys") action.text = positionals[0]
       else { action.ref = flagValue(args, "--ref"); action.dx = numFlag(args, "--dx"); action.dy = numFlag(args, "--dy") }
       emitExit(await send(action, contextId, sessionId), jsonMode, renderAction)
       return
@@ -207,7 +206,7 @@ export async function runIosWebCommand(
 
     case "console":
     case "network": {
-      const operation = positional(args, 3) ?? "log"
+      const operation = positionals[0] ?? "log"
       if (!["start", "log", "stop"].includes(operation)) { console.error(`usage: interceptor ios web ${sub} start|log|stop`); process.exit(1) }
       emitExit(await send({ type: `ios_web_${sub}`, operation }, contextId, sessionId), jsonMode, renderEvents)
       return
@@ -237,17 +236,6 @@ export async function runIosWebCommand(
   }
 }
 
-/** For `type <ref> <text>`: the Nth positional (1-based) starting at index. */
-function positionalNth(args: string[], startAt: number, n: number): string | undefined {
-  let seen = 0
-  for (let i = startAt; i < args.length; i++) {
-    const a = args[i]
-    if (a.startsWith("--")) { i++; continue }
-    if (++seen === n) return a
-  }
-  return undefined
-}
-
 // ── plain renderers ────────────────────────────────────────────────────────────
 
 function renderTargets(data: unknown): string | undefined {
@@ -269,10 +257,10 @@ function renderAttach(data: unknown): string | undefined {
 }
 
 function renderStatus(data: unknown): string | undefined {
-  const d = data as { sessionId?: string; session?: null; transport?: string; envelopeMode?: string; setupVariant?: string; nativeLaneAvailable?: boolean }
+  const d = data as { sessionId?: string; session?: null; transport?: string; envelopeMode?: string; setupVariant?: string; nativeLaneAvailable?: boolean; closed?: boolean }
   if (d?.session === null) return `no web session on ${(d as { deviceContextId?: string }).deviceContextId ?? "device"} — native lane: ${d.nativeLaneAvailable ? "available" : "unavailable"}`
   if (!d?.sessionId) return undefined
-  return `session ${d.sessionId}\n  transport: ${d.transport}  envelope: ${d.envelopeMode}  setup: ${d.setupVariant}\n  native lane: ${d.nativeLaneAvailable ? "available" : "unavailable"}`
+  return `session ${d.sessionId}${d.closed ? " (closed; attach again)" : ""}\n  transport: ${d.transport}  envelope: ${d.envelopeMode}  setup: ${d.setupVariant}\n  native lane: ${d.nativeLaneAvailable ? "available" : "unavailable"}`
 }
 
 function renderExplain(data: unknown): string | undefined {
@@ -306,7 +294,7 @@ function renderEvents(data: unknown): string | undefined {
 
 // ── targets --watch (CLI polling; no new daemon protocol) ──────────
 
-async function watchTargets(contextId: string | undefined, jsonMode: boolean): Promise<void> {
+async function watchTargets(contextId: WebContext | undefined, jsonMode: boolean): Promise<void> {
   let prev = new Map<string, string>()
   let running = true
   const stop = () => { running = false }
@@ -315,7 +303,8 @@ async function watchTargets(contextId: string | undefined, jsonMode: boolean): P
 
   while (running) {
     const result = await send({ type: "ios_web_targets" }, contextId)
-    if (result.success && result.data && typeof result.data === "object") {
+    if (!result.success) return emitExit(result, jsonMode)
+    if (result.data && typeof result.data === "object") {
       const d = result.data as { deviceContextId?: string; applications?: Array<{ targets?: Array<Record<string, unknown>> }> }
       const next = new Map<string, string>()
       const observedAt = new Date().toISOString()

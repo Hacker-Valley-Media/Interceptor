@@ -2,9 +2,12 @@
  * cli/commands/data.ts — cookies, storage, history, bookmarks, downloads, clear, clipboard
  */
 
+import { normalizeArgsSplit } from "../normalize"
+
 type Action = { type: string; [key: string]: unknown }
 
-export function parseDataCommand(filtered: string[]): Action {
+export function parseDataCommand(args: string[], count?: number): Action {
+  const { argv: filtered, positionalCount } = count === undefined ? normalizeArgsSplit(args) : { argv: args, positionalCount: count }
   const cmd = filtered[0]
 
   switch (cmd) {
@@ -18,27 +21,19 @@ export function parseDataCommand(filtered: string[]): Action {
           return { type: "cookies_get", domain: filtered[1] }
       }
 
-    case "storage":
-      if (filtered[1] === "set") {
-        return {
-          type: "storage_write",
-          key: filtered[2],
-          value: filtered[3],
-          storageType: filtered.includes("--session") ? "session" : "local"
-        }
-      } else if (filtered[1] === "delete") {
-        return {
-          type: "storage_delete",
-          key: filtered[2],
-          storageType: filtered.includes("--session") ? "session" : "local"
-        }
-      } else {
-        return {
-          type: "storage_read",
-          key: filtered[1],
-          storageType: filtered.includes("--session") ? "session" : "local"
-        }
+    case "storage": {
+      const [verb, key, value] = filtered.slice(1, positionalCount + 1)
+      const storageType = filtered.slice(positionalCount + 1).includes("--session") ? "session" : "local"
+      if (verb === "set") {
+        if (value === undefined) throw new Error("storage set requires <key> <value>")
+        return { type: "storage_write", key, value, storageType }
       }
+      if (verb === "delete") {
+        if (key === undefined) throw new Error("storage delete requires <key>")
+        return { type: "storage_delete", key, storageType }
+      }
+      return { type: "storage_read", key: verb, storageType }
+    }
 
     case "history":
       if (filtered[1] === "delete") {
@@ -71,14 +66,22 @@ export function parseDataCommand(filtered: string[]): Action {
         return { type: "downloads_search", query: filtered[1] }
       }
 
-    case "clear":
-      return {
-        type: "browsing_data_remove",
-        types: filtered.slice(1),
-        since: filtered.includes("--since")
-          ? parseInt(filtered[filtered.indexOf("--since") + 1])
-          : 0
+    case "clear": {
+      const types = filtered.slice(1, positionalCount + 1)
+      // Ignoring an apparent time bound after -- would clear all history of the selected types.
+      if (types.some(type => type === "--since" || type.startsWith("--since="))) throw new Error("clear --since must precede --")
+      let since: number | undefined
+      for (let i = positionalCount + 1; i < filtered.length; i++) {
+        if (filtered[i] !== "--since") continue
+        const raw = filtered[++i]
+        if (!/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
+          throw new Error("clear --since requires a non-negative integer timestamp in milliseconds")
+        }
+        since ??= Number(raw)
       }
+      if (!types.length && since !== undefined) types.push("cache")
+      return { type: "browsing_data_remove", types, since: since ?? 0 }
+    }
 
     case "clipboard":
       if (filtered[1] === "write") {

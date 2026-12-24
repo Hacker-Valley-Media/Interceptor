@@ -16,6 +16,8 @@ import {
   type MonitorAttachmentMeta,
   type MonitorEvent,
   type MonitorSessionMeta,
+  MACRO_RECORDING,
+  readSessionMeta,
   updateSessionMeta,
 } from "../shared/monitor-artifacts"
 import { applyDefaultContext, chooseOutboundTransport, isRelayPing, MAX_RESPONSE_CHARS, relaySlotAfterClose, responseCapFor, truncateResponse, validateContextRouting } from "./outbound-routing"
@@ -39,6 +41,8 @@ import { cleanupOwnedRuntimeFiles, clearDaemonRuntimeFiles, constantTimeTokenEqu
 import { DAEMON_HEALTH_SERVICE, LEGACY_HEALTH_BODY, probeDaemonHealth } from "../shared/daemon-health"
 import { assertNoInstallMaintenance } from "../shared/install-maintenance"
 import { VERSION } from "../cli/version"
+import { handleMacroOp, CLI_MACRO_OPS } from "./macro-ops"
+import { MacroRuns } from "./macro-runs"
 import { actionLogSummary, inboundLogSummary, outboundLogSummary, isSecretBearing } from "./redact"
 import * as secrets from "./secrets"
 import {desktopSecretActionError,desktopSecretResultError} from "../shared/desktop-secret-validation"
@@ -83,7 +87,7 @@ const BRIDGE_RECOVERY_ACTION_TIMEOUT_MS = 1500
 
 let bridgeSocket: ReturnType<typeof Bun.connect> extends Promise<infer T> ? T | null : never = null as any
 let bridgeBuffer = Buffer.alloc(0)
-let bridgeConnecting = false
+let bridgeConnect: Promise<boolean> | null = null
 let bridgeSpawnAttempted = false
 const bridgePending = new Map<string, {
   resolve: (response: string) => void
@@ -190,8 +194,14 @@ async function spawnBridge(): Promise<boolean> {
   }
 }
 
-async function connectBridge(): Promise<boolean> {
-  if (bridgeConnecting) return false
+// One connection, one attempt at a time: the timers and every request share it. The pending
+// map and receive buffer below belong to that single connection.
+function connectBridge(): Promise<boolean> {
+  if (bridgeSocket) return Promise.resolve(true)
+  return bridgeConnect ??= openBridge().finally(() => { bridgeConnect = null })
+}
+
+async function openBridge(): Promise<boolean> {
   if (!existsSync(BRIDGE_SOCKET_PATH)) {
     if (!isBridgeAlive()) {
       const recovered = await spawnBridge()
@@ -200,7 +210,6 @@ async function connectBridge(): Promise<boolean> {
       return false
     }
   }
-  bridgeConnecting = true
   try {
     const sock = await Bun.connect({
       unix: BRIDGE_SOCKET_PATH,
@@ -210,7 +219,6 @@ async function connectBridge(): Promise<boolean> {
           browserInputCache.invalidate()
           bridgeSocket = socket as any
           bridgeBuffer = Buffer.alloc(0)
-          bridgeConnecting = false
         },
         data(_socket, raw) {
           bridgeBuffer = Buffer.concat([bridgeBuffer, Buffer.from(raw)])
@@ -227,13 +235,11 @@ async function connectBridge(): Promise<boolean> {
           releaseSocketQueue(socket as any)
           bridgeSocket = null as any
           browserInputCache.invalidate()
-          bridgeConnecting = false
           // Schedule reconnect
           setTimeout(() => connectBridge(), BRIDGE_RECONNECT_MS)
         },
         error(_socket, err) {
           log(`bridge socket error: ${err.message}`)
-          bridgeConnecting = false
         }
       }
     })
@@ -241,10 +247,9 @@ async function connectBridge(): Promise<boolean> {
     return true
   } catch (err) {
     log(`bridge connect failed: ${(err as Error).message}`)
-    bridgeConnecting = false
     if (!isBridgeAlive()) {
       const recovered = await spawnBridge()
-      if (recovered && existsSync(BRIDGE_SOCKET_PATH)) return connectBridge()
+      if (recovered && existsSync(BRIDGE_SOCKET_PATH)) return openBridge()
     }
     return false
   }
@@ -293,7 +298,7 @@ function sendToBridge(id: string, action: Record<string, unknown>, cliSocket: { 
     socketWriteAll(bridgeSocket as any, frame)
   } catch (err) {
     log(`bridge write error: ${(err as Error).message}`)
-    socketWriteFramed(cliSocket, JSON.stringify({ id, result: { success: false, error: "bridge connection lost" } }))
+    socketWriteFramed(cliSocket, JSON.stringify({ id, result: { success: false, code: "bridge_lost", error: "bridge connection lost" } }))
     return
   }
   const timer = setTimeout(() => {
@@ -326,8 +331,8 @@ function forwardDelegateToBridge(
 ): void {
   const actionType = (action?.type as string) || "unknown"
   emitEvent("native_delegate", { contextId, action: actionType, requestId: id })
-  const fail = (error: string) => {
-    try { agentWs.send(JSON.stringify({ id, result: { success: false, error } })) } catch {}
+  const fail = (error: string, code?: string) => {
+    try { agentWs.send(JSON.stringify({ id, result: { success: false, code, error } })) } catch {}
   }
   const dispatch = () => {
     const payload = JSON.stringify({ id, action })
@@ -337,7 +342,7 @@ function forwardDelegateToBridge(
     try {
       socketWriteAll(bridgeSocket as any, Buffer.concat([header, encoded]))
     } catch {
-      fail("bridge connection lost")
+      fail("bridge connection lost", "bridge_lost")
       return
     }
     const timer = setTimeout(() => {
@@ -353,7 +358,7 @@ function forwardDelegateToBridge(
     })
   }
   if (bridgeSocket) dispatch()
-  else connectBridge().then((ok) => { (ok && bridgeSocket) ? dispatch() : fail("bridge unavailable for delegation") })
+  else connectBridge().then((ok) => { (ok && bridgeSocket) ? dispatch() : fail("bridge unavailable for delegation", "bridge_unreachable") })
 }
 
 // Route a macos_ action to the bridge, connecting first when needed.
@@ -372,7 +377,7 @@ function routeToBridge(id: string, action: Record<string, unknown>, socket: { wr
     } else {
       socketWriteFramed(socket, JSON.stringify({
         id,
-        result: { success: false, error: formatBridgeUnavailableError(readBridgeRecoveryLayout(), bridgeLaunchState()) },
+        result: { success: false, code: "bridge_unreachable", error: formatBridgeUnavailableError(readBridgeRecoveryLayout(), bridgeLaunchState()) },
       }))
     }
   })
@@ -393,12 +398,12 @@ function bridgeCall(action: Record<string, unknown>, timeoutMs = REQUEST_TIMEOUT
   return new Promise((resolve) => {
     const id = crypto.randomUUID()
     const actionType = String(action.type ?? "unknown")
-    const fail = (error: string) => resolve({ success: false, error })
+    const fail = (error: string, code?: string) => resolve({ success: false, code, error })
     const dispatch = () => {
       const encoded = Buffer.from(JSON.stringify({ id, action }), "utf-8")
       const header = Buffer.alloc(4)
       header.writeUInt32LE(encoded.byteLength, 0)
-      try { socketWriteAll(bridgeSocket as any, Buffer.concat([header, encoded])) } catch { fail("bridge connection lost"); return }
+      try { socketWriteAll(bridgeSocket as any, Buffer.concat([header, encoded])) } catch { fail("bridge connection lost", "bridge_lost"); return }
       const timer = setTimeout(() => { bridgePending.delete(id); fail("bridge timeout") }, timeoutMs)
       bridgePending.set(id, {
         resolve: (response: string) => {
@@ -417,7 +422,7 @@ function bridgeCall(action: Record<string, unknown>, timeoutMs = REQUEST_TIMEOUT
     if (bridgeSocket) dispatch()
     else connectBridge().then((ok) => {
       if (ok && bridgeSocket) dispatch()
-      else fail(formatBridgeUnavailableError(readBridgeRecoveryLayout(), bridgeLaunchState()))
+      else fail(formatBridgeUnavailableError(readBridgeRecoveryLayout(), bridgeLaunchState()), "bridge_unreachable")
     })
   })
 }
@@ -802,8 +807,11 @@ async function deliverWithSecret(id: string, action: Record<string, unknown>, re
   let target: secrets.SecretTarget
   let nativeBinding: Awaited<ReturnType<typeof bindNativeSecretTarget>> | undefined
   let macDialogBinding: Awaited<ReturnType<typeof bindMacAuthDialogTarget>> | undefined
+  let iosBeforeRead: (() => Promise<void>) | undefined
   try {
-    if(actionType==='macos_authdialog'&&process.platform==='darwin') {
+    if (actionType === "ios_type" && typeof action.ref === "string") {
+      iosBeforeRead = await iosManager.bindTypeBundle(request.contextId, action, socket)
+    } else if(actionType==='macos_authdialog'&&process.platform==='darwin') {
       macDialogBinding=await bindMacAuthDialogTarget(action,async probe=>bridgeCall(probe,10_000))
       action={...action,bindingToken:macDialogBinding.bindingToken,secretBindingName:name}
     } else if(['macos_authdialog','desktop_authdialog'].includes(actionType)&&process.platform!=='darwin') {
@@ -822,7 +830,7 @@ async function deliverWithSecret(id: string, action: Record<string, unknown>, re
 
   let value: string
   try {
-    const res = await secrets.resolveSecret(await activeVault(), name, target, { gate: gateViaBridge, session, beforeRead:macDialogBinding?.beforeRead??nativeBinding?.beforeRead })
+    const res = await secrets.resolveSecret(await activeVault(), name, target, { gate: gateViaBridge, session, beforeRead:macDialogBinding?.beforeRead??nativeBinding?.beforeRead??iosBeforeRead })
     value = res.value
     emitEvent("secret_release", { requestId: id, name, target: secrets.describeTarget(target), action: actionType, outcome: "released", gated: res.gated })
   } catch (err) {
@@ -873,13 +881,13 @@ async function deliverResolvedValue(id: string, action: Record<string, unknown>,
     case "ios_type":
     case "ios_keys":
       delivered.text = value
-      iosManager.executeVerb(request.contextId ?? "", delivered as { type: string; [k: string]: unknown })
+      iosManager.executeVerb(request.contextId ?? "", delivered as { type: string; [k: string]: unknown }, socket)
         .then(reply)
         .catch((err) => reply({ success: false, error: `ios verb failed: ${(err as Error).message}` }))
       return
     case "ios_unlock":
       delivered.passcode = value
-      iosManager.executeVerb(request.contextId ?? "", delivered as { type: string; [k: string]: unknown })
+      iosManager.executeVerb(request.contextId ?? "", delivered as { type: string; [k: string]: unknown }, socket)
         .then(reply)
         .catch((err) => reply({ success: false, error: `ios verb failed: ${(err as Error).message}` }))
       return
@@ -961,10 +969,24 @@ function log(msg: string) {
   try { appendFileSync(LOG_PATH, line) } catch {}
 }
 
+/** Whether these events are what a person does while a macro is recorded. The page's recorder says so with each one, the Mac's with its first, and after a restart the saved session does. */
+const macroSids = new Map<string, boolean>()
+function ofMacro(sid: string, data: Record<string, unknown>): boolean {
+  if (data.macro === true) { macroSids.set(sid, true); return true }
+  const known = macroSids.get(sid)
+  if (known !== undefined) return known
+  let says: unknown, started = data.event === "mon_start" || data.ins !== undefined
+  try { const saved = started ? undefined : readSessionMeta(sid); started ||= !!saved; says = data.ins ?? saved?.instruction } catch {}
+  // One that has not said what it is for is asked again at its next event.
+  if (started) macroSids.set(sid, says === MACRO_RECORDING)
+  return says === MACRO_RECORDING
+}
+
 function emitEvent(event: string, data: Record<string, unknown> = {}) {
   const eventObj = { timestamp: new Date().toISOString(), event, ...data }
   const entry = JSON.stringify(eventObj)
-  try {
+  // Never in the shared file: discarding a recording deletes its session, and that is all there may be.
+  if (typeof data.sid !== "string" || !ofMacro(data.sid, data)) try {
     appendFileSync(EVENTS_PATH, entry + "\n")
     const stat = statSync(EVENTS_PATH)
     if (stat.size > EVENTS_MAX_SIZE) {
@@ -1467,6 +1489,10 @@ function handleNativeMessage(msg: { id?: string; type?: string; [key: string]: u
 }
 
 const extensionWsMap = new Map<string, ContextSocket>()
+
+// Macro runs execute in `interceptor macro run` processes; the daemon keeps their rows.
+const macroRuns = new MacroRuns()
+const macroDeps = { runs: macroRuns }
 // Runtime Agent surface: per-agent metadata for `macos runtime status`.
 // The agent's ws is stored in extensionWsMap under its runtime:<app> contextId so the
 // normal verb-routing / contexts / disambiguation paths work unchanged; this map
@@ -2187,6 +2213,14 @@ const socketHandlers: Bun.SocketHandler<undefined> = {
             continue
           }
 
+          if (action?.type === "macro") {
+            const { op, ...rest } = action as { op?: unknown; [k: string]: unknown }
+            handleMacroOp(String(op ?? ""), rest, macroDeps, CLI_MACRO_OPS).then((reply) => {
+              socketWriteFramed(socket, JSON.stringify({ id, result: reply }))
+            })
+            continue
+          }
+
           // Runtime Agent surface: list connected in-process agents.
           if (action?.type === "native_status") {
             socketWriteFramed(socket, JSON.stringify({ id, result: { success: true, data: [...nativeAgentMeta.values()] } }))
@@ -2242,7 +2276,7 @@ const socketHandlers: Bun.SocketHandler<undefined> = {
 
           // iOS device surface: lifecycle actions → manager; verbs for ios: contexts → manager.
           if (action?.type && IOS_ACTION_TYPES.has(action.type)) {
-            iosManager.handle(action as { type: string; [k: string]: unknown })
+            iosManager.handle(action as { type: string; [k: string]: unknown }, socket)
               .then((result) => socketWriteFramed(socket, JSON.stringify({ id, result })))
               .catch((err) => socketWriteFramed(socket, JSON.stringify({ id, result: { success: false, error: `ios dispatch failed: ${(err as Error).message}` } })))
             continue
@@ -2251,7 +2285,7 @@ const socketHandlers: Bun.SocketHandler<undefined> = {
           // below so a web action never reaches ensureRunner just for carrying a
           // device context. The web lane needs no runner / Developer Mode.
           if (action?.type && IOS_WEB_ACTION_TYPES.has(action.type)) {
-            iosWebManager.handle(action as { type: string; [k: string]: unknown }, request.contextId)
+            iosWebManager.handle(action as { type: string; [k: string]: unknown }, request.contextId, socket)
               .then((result) => socketWriteFramed(socket, JSON.stringify({ id, result })))
               .catch((err) => socketWriteFramed(socket, JSON.stringify({ id, result: { success: false, error: `ios web dispatch failed: ${(err as Error).message}` } })))
             continue
@@ -2267,13 +2301,13 @@ const socketHandlers: Bun.SocketHandler<undefined> = {
           // iOS Instruments/DTX + telemetry + developer-service lanes:
           // tested before the broad `ios:` fallback so they never reach ensureRunner.
           if (action?.type && IOS_DEV_ACTION_TYPES.has(action.type)) {
-            iosDevManager.handle(action as { type: string; [k: string]: unknown }, request.contextId)
+            iosDevManager.handle(action as { type: string; [k: string]: unknown }, request.contextId, socket)
               .then((result) => socketWriteFramed(socket, JSON.stringify({ id, result })))
               .catch((err) => socketWriteFramed(socket, JSON.stringify({ id, result: { success: false, error: `ios dev dispatch failed: ${(err as Error).message}` } })))
             continue
           }
           if ((action?.type && IOS_VERB_TYPES.has(action.type)) || (request.contextId && request.contextId.startsWith(IOS_CONTEXT_PREFIX))) {
-            iosManager.executeVerb(request.contextId ?? "", (action as { type: string; [k: string]: unknown }) ?? { type: "unknown" })
+            iosManager.executeVerb(request.contextId ?? "", (action as { type: string; [k: string]: unknown }) ?? { type: "unknown" }, socket)
               .then((result) => socketWriteFramed(socket, JSON.stringify({ id, result })))
               .catch((err) => socketWriteFramed(socket, JSON.stringify({ id, result: { success: false, error: `ios verb failed: ${(err as Error).message}` } })))
             continue
@@ -2549,7 +2583,7 @@ function startWsServer(): ReturnType<typeof Bun.serve> {
         // per-session token, binds the socket to a RunnerChannel, and the daemon
         // tags it so subsequent frames route to handleRunnerMessage (above).
         if (request.type === IOS_REGISTER_TYPE) {
-          registerIosRunner(ws, request as RunnerRegistration)
+          if (!registerIosRunner(ws, request as RunnerRegistration)) ws.close(1008, "runner registration refused")
           return
         }
 
@@ -2622,14 +2656,14 @@ function startWsServer(): ReturnType<typeof Bun.serve> {
 
         // iOS device surface over the WebSocket transport (screenshot etc.).
         if (IOS_ACTION_TYPES.has(actionType)) {
-          iosManager.handle(request.action as { type: string; [k: string]: unknown })
+          iosManager.handle(request.action as { type: string; [k: string]: unknown }, ws)
             .then((result) => ws.send(JSON.stringify({ id, result })))
             .catch((err) => { try { ws.send(JSON.stringify({ id, result: { success: false, error: `ios dispatch failed: ${(err as Error).message}` } })) } catch {} })
           return
         }
         // iOS WEB lane: tested before the broad `ios:` fallback below.
         if (IOS_WEB_ACTION_TYPES.has(actionType)) {
-          iosWebManager.handle(request.action as { type: string; [k: string]: unknown }, request.contextId)
+          iosWebManager.handle(request.action as { type: string; [k: string]: unknown }, request.contextId, ws)
             .then((result) => ws.send(JSON.stringify({ id, result })))
             .catch((err) => { try { ws.send(JSON.stringify({ id, result: { success: false, error: `ios web dispatch failed: ${(err as Error).message}` } })) } catch {} })
           return
@@ -2643,13 +2677,13 @@ function startWsServer(): ReturnType<typeof Bun.serve> {
         }
         // iOS Instruments/DTX + telemetry + developer-service lanes: before the broad `ios:` fallback.
         if (IOS_DEV_ACTION_TYPES.has(actionType)) {
-          iosDevManager.handle(request.action as { type: string; [k: string]: unknown }, request.contextId)
+          iosDevManager.handle(request.action as { type: string; [k: string]: unknown }, request.contextId, ws)
             .then((result) => ws.send(JSON.stringify({ id, result })))
             .catch((err) => { try { ws.send(JSON.stringify({ id, result: { success: false, error: `ios dev dispatch failed: ${(err as Error).message}` } })) } catch {} })
           return
         }
         if ((IOS_VERB_TYPES.has(actionType)) || (request.contextId && request.contextId.startsWith(IOS_CONTEXT_PREFIX))) {
-          iosManager.executeVerb(request.contextId ?? "", (request.action as { type: string; [k: string]: unknown }) ?? { type: "unknown" })
+          iosManager.executeVerb(request.contextId ?? "", (request.action as { type: string; [k: string]: unknown }) ?? { type: "unknown" }, ws)
             .then((result) => ws.send(JSON.stringify({ id, result })))
             .catch((err) => { try { ws.send(JSON.stringify({ id, result: { success: false, error: `ios verb failed: ${(err as Error).message}` } })) } catch {} })
           return

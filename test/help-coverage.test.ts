@@ -35,7 +35,8 @@ for (const platform of ["darwin", "win32", "linux"] as const) {
   test.each([true, false])(`${platform} full=%s lists precisely the supported commands`, async full => {
     const expected = dispatchNames(INDEX).filter(n => {
       if (n === "desktop") return full
-      if (n === "ios" || n === "macos") return platform === "darwin" && full
+      // live needs the Mac helper app (talk key, microphone, voice), so it is listed where macos is.
+      if (n === "ios" || n === "macos" || n === "live") return platform === "darwin" && full
       return true
     })
     const fixture = { macos: platform === "darwin" && full, ios: platform === "darwin" && full, desktop: full }
@@ -56,7 +57,8 @@ for (const platform of ["darwin", "win32", "linux"] as const) {
     expect(proc.exitCode, proc.stderr.toString()).toBe(0)
     const listing = JSON.parse(proc.stdout.toString())
     expect(listing.commands.map((c: {name: string}) => c.name).sort()).toEqual(expected)
-    expect(listing.short.match(/^Commands: (.+)$/m)?.[1].split(" ").sort()).toEqual(expected)
+    // The short card is at its size limit and every session reads it, so macro is only in the full help and the manifest.
+    expect(listing.short.match(/^Commands: (.+)$/m)?.[1].split(" ").sort()).toEqual(expected.filter(n => n !== "macro"))
     const rows = [...listing.full.matchAll(/^\s*interceptor ([a-z][\w-]*)(?=\s|$)/gm)].map(m => m[1])
     expect([...new Set(rows)].sort()).toEqual(expected)
     expect(listing.short.length).toBeLessThan(6000)
@@ -91,6 +93,8 @@ describe("help coverage", () => {
     // entry point. Everything else must have a page.
     test(`help ${name}`, () => {
       const page = helpForCommand(name)
+      // The voice loop exists on a Mac only: elsewhere it is not a command and has no page.
+      if (name === "live" && process.platform !== "darwin") { expect(page).toBeNull(); return }
       expect(page, `no help page for '${name}'`).not.toBeNull()
       expect(page).toContain(`interceptor ${name}`)
     })

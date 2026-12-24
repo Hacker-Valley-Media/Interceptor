@@ -163,6 +163,8 @@ enum Platform {
     // NDJSON (so `monitor tail` against /tmp/interceptor-bridge-events.jsonl
     // still works) AND the session-local events.jsonl. The CLI prefers the
     // session-local file when it exists, falling back to the rolling log.
+    // Not `shared`: only the session's own file. What a person does while a macro is
+    // recorded is theirs, and discarding the recording deletes that file.
     //
     // the actual disk I/O is delegated to MonitorEventWriter,
     // a single-writer serial queue with open-once FileHandles, so a scroll/AX
@@ -171,7 +173,7 @@ enum Platform {
     // start/stop ack past the 15s client deadline). Returns true when the writer
     // is over its high-water mark (backpressure signal).
     @discardableResult
-    static func appendMonitorEvent(sid: String, event: String, data: [String: Any] = [:]) -> Bool {
+    static func appendMonitorEvent(sid: String, event: String, data: [String: Any] = [:], shared: Bool = true) -> Bool {
         var entry = data
         entry["event"] = event
         entry["sid"] = sid
@@ -187,7 +189,7 @@ enum Platform {
         ensureSessionDir(sid)
         return MonitorEventWriter.shared.enqueue(
             sessionPath: sessionEventsPath(sid),
-            rollingPath: bridgeEventsPath,
+            rollingPath: shared ? bridgeEventsPath : nil,
             payload: payload
         )
     }
@@ -235,14 +237,14 @@ final class MonitorEventWriter: @unchecked Sendable {
     /// bridge log. Returns true when the in-flight queue is over the high-water
     /// mark (backpressure).
     @discardableResult
-    func enqueue(sessionPath: String, rollingPath: String, payload: Data) -> Bool {
+    func enqueue(sessionPath: String, rollingPath: String?, payload: Data) -> Bool {
         lock.lock()
         pendingCount += 1
         let over = pendingCount > highWaterMark
         lock.unlock()
         queue.async { [weak self] in
             guard let self = self else { return }
-            self.appendLocked(path: rollingPath, data: payload)
+            if let rollingPath { self.appendLocked(path: rollingPath, data: payload) }
             self.appendLocked(path: sessionPath, data: payload)
             self.lock.lock(); self.pendingCount -= 1; self.lock.unlock()
         }

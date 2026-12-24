@@ -16,6 +16,7 @@
  */
 
 import { IOS_RUNNER_OPS } from "../../shared/ios-device"
+import { beforeIosDispatch, remainingIosBudget } from "./deadline"
 
 export type IosWindowSize = { x: number; y: number; width: number; height: number }
 
@@ -39,7 +40,7 @@ export interface IosDeviceChannel {
   tap(x: number, y: number): Promise<void>
   drag(fromX: number, fromY: number, toX: number, toY: number, durationSec?: number): Promise<void>
   /** Type into the foreground app, or into `bundleId` (e.g. SpringBoard for a passcode sheet). */
-  sendKeys(text: string, bundleId?: string): Promise<void>
+  sendKeys(text: string, bundleId?: string, expectedBundleId?: string): Promise<void>
   pressButton(name: string): Promise<unknown>
   launchApp(bundleId: string): Promise<void>
   activateApp(bundleId: string): Promise<void>
@@ -52,21 +53,25 @@ export type RunnerSocket = { send: (data: string) => unknown; close?: () => void
 /** Result frame the runner replies with for every op. */
 export type RunnerResult = { success: boolean; data?: unknown; error?: string }
 
+// A phone-started helper can outlive the daemon. Keep the existing r<digits> wire format.
+let nextId = BigInt("0x" + crypto.randomUUID().replaceAll("-", ""))
+
 /**
  * Drives the on-device InterceptorRunner over its dial-in WebSocket. Every verb
  * is a `{ id, op, ...args }` frame; the runner answers `{ id, result }`. The
  * channel correlates by id and times out so a wedged device never hangs a verb.
  */
 export class RunnerChannel implements IosDeviceChannel {
+  private registeredAt = performance.now()
   private pending = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>()
   private readonly sessionId = "runner"
-  private nextId = 1
 
   constructor(private ws: RunnerSocket, private timeoutMs = 60_000) {}
 
   /** Send an op and await the runner's `{ id, result }` reply (data on success). */
-  private send<T = unknown>(op: string, args: Record<string, unknown> = {}): Promise<T> {
-    const id = `r${this.nextId++}`
+  private send<T = unknown>(op: string, args: Record<string, unknown> = {}, expired = false): Promise<T> {
+    const id = `r${nextId++}`
+    const elapsed = performance.now() - this.registeredAt
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id)
@@ -74,12 +79,32 @@ export class RunnerChannel implements IosDeviceChannel {
       }, this.timeoutMs)
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer })
       try {
-        this.ws.send(JSON.stringify({ id, op, ...args }))
+        // The phone starts measuring before it registers. This includes transit
+        // and queue time without assuming matching wall clocks on the two devices.
+        const budgetMs = remainingIosBudget()
+        const expiresAfterRegistrationMs = elapsed + Math.min(budgetMs ?? this.timeoutMs, this.timeoutMs)
+        const frame = JSON.stringify({ ...args, id, op, budgetMs: expired ? 0 : budgetMs, expiresAfterRegistrationMs })
+        beforeIosDispatch()
+        this.ws.send(frame)
       } catch (err) {
         clearTimeout(timer)
         this.pending.delete(id)
         reject(err instanceof Error ? err : new Error(String(err)))
       }
+    })
+  }
+
+  private checked?: Promise<boolean>
+  /**
+   * Whether the helper checks a deadline and the app a ref belongs to (both arrived in 2.1.32).
+   * Asked once per connection: a ping that has already expired is answered by an older helper
+   * and refused by a current one.
+   */
+  checksTargets(): Promise<boolean> {
+    return this.checked ??= this.send(IOS_RUNNER_OPS.ping, {}, true).then(() => false, (error: Error) => {
+      if (error.message.startsWith("expired before it ran")) return true
+      this.checked = undefined
+      throw error
     })
   }
 
@@ -104,6 +129,8 @@ export class RunnerChannel implements IosDeviceChannel {
 
   /** Point future ops at the socket a re-dialing runner registered on (same runner, same token). */
   rebind(ws: RunnerSocket): void {
+    this.registeredAt = performance.now()
+    this.checked = undefined
     this.ws = ws
   }
 
@@ -142,7 +169,9 @@ export class RunnerChannel implements IosDeviceChannel {
     await this.send(IOS_RUNNER_OPS.drag, { fromX, fromY, toX, toY, duration: durationSec })
   }
 
-  async sendKeys(text: string, bundleId?: string): Promise<void> { await this.send(IOS_RUNNER_OPS.keys, bundleId ? { text, bundleId } : { text }) }
+  async sendKeys(text: string, bundleId?: string, expectedBundleId?: string): Promise<void> {
+    await this.send(IOS_RUNNER_OPS.keys, { text, bundleId, expectedBundleId })
+  }
   /** issue #244: lock-screen passcode entry (see the runner's `unlock` op). */
   async unlock(passcode?: string, probe = false): Promise<unknown> { return this.send(IOS_RUNNER_OPS.unlock, { passcode: passcode ?? "", probe }) }
 

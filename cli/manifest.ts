@@ -33,7 +33,7 @@ export const COMMAND_SPECS: CommandSpec[] = [
   // ── compound (agent-optimized) ──────────────────────────────────────────────
   {
     name: "open", surface: "browser",
-    usage: "interceptor open <url> [--tree-only|--text-only] [--markdown] [--full] [--reuse|--no-reuse] [--activate] [--no-wait] [--timeout <ms>]",
+    usage: "interceptor open <url> [--tree-only|--text-only] [--title] [--markdown] [--full] [--reuse|--no-reuse] [--activate] [--no-wait] [--timeout <ms>]",
     summary: "Open URL in a background tab, wait for stability, return a11y tree + page text",
     returns: "tree: a11y tree (interactive elements + e<n> refs). text: document.body.innerText (visible rendered text), capped at 8,000 chars unless --full (200K). --markdown swaps text for a structure-preserving markdown render.",
     flags: [
@@ -67,7 +67,7 @@ export const COMMAND_SPECS: CommandSpec[] = [
   },
   {
     name: "act", surface: "browser",
-    usage: "interceptor act <ref> [value…] [--submit] [--keys <combo>] [--until <text>] [--tree] [--trusted] [--append] [--no-read] [--timeout <ms>]",
+    usage: "interceptor act <ref> [value…] [--submit] [--keys <combo>] [--until <text>] [--dialog accept|dismiss [--dialog-text <text>]] [--tree] [--tree-format compact|verbose] [--trusted] [--append] [--no-read] [--timeout <ms>]",
     summary: "Click (no value) or type (with value) on a ref, wait, return what changed",
     returns: "Same page: a '--- changes ---' block of plain lines (text added/removed, elements changed, new refs on the page) and no tree; refs from your last read still work. After a navigation, or with --tree: the a11y tree first, and the new page's text after a navigation. --json keeps {tree, diff, text}.",
     flags: [
@@ -83,7 +83,7 @@ export const COMMAND_SPECS: CommandSpec[] = [
   },
   {
     name: "inspect", surface: "browser",
-    usage: "interceptor inspect [--net-only] [--limit <n>] [--filter <pattern>]",
+    usage: "interceptor inspect [--net-only] [--limit <n>] [--filter <pattern>] [--tree-format compact|verbose]",
     summary: "Tree + text + network log + request headers in one call",
     returns: "a11y tree, 2,000-char text summary, recent network entries, request headers.",
     example: "interceptor inspect --net-only --filter api",
@@ -103,7 +103,7 @@ export const COMMAND_SPECS: CommandSpec[] = [
   },
   {
     name: "tree", surface: "browser",
-    usage: "interceptor tree [--filter interactive|all] [--depth <n>] [--max-chars <n>] [--native]",
+    usage: "interceptor tree [--filter interactive|all] [--depth <n>] [--max-chars <n>] [--tree-format compact|verbose] [--native]",
     summary: "Accessibility tree with e<n> refs",
     returns: "Indented a11y tree; refs are the input to act/click/type. filter=all includes headings and static text — use it to see document structure.",
   },
@@ -160,7 +160,7 @@ export const COMMAND_SPECS: CommandSpec[] = [
   { name: "type", surface: "browser", usage: "interceptor type e<ref> <text…>", summary: "Type into a field", returns: "ok / error." },
   { name: "select", surface: "browser", usage: "interceptor select e<ref> <value>", summary: "Select an option", returns: "ok / error." },
   { name: "keys", surface: "browser", usage: "interceptor keys <combo>", summary: "Send a keyboard shortcut", returns: "ok / error." },
-  { name: "scroll", surface: "browser", usage: "interceptor scroll up|down|top|bottom [--amount <px>]", summary: "Scroll the page", returns: "ok." },
+  { name: "scroll", surface: "browser", usage: "interceptor scroll up|down|top|bottom [--amount <px>] | interceptor scroll <ref>", summary: "Scroll the page, or bring one element into view", returns: "ok for a direction. For a ref: 'scrolled into view', or an error (exit 1) when the element cannot be shown. Any other word is an error (exit 1), which stops a run batch." },
   { name: "hover", surface: "browser", usage: "interceptor hover e<ref>", summary: "Hover an element", returns: "ok." },
   { name: "drag", surface: "browser", usage: "interceptor drag e<ref> [--from x,y --to x,y --steps <n>]", summary: "Drag an element or coordinates", returns: "ok." },
   { name: "upload", surface: "browser", usage: "interceptor upload e<ref> <path> [--dropzone] [--picker]", summary: "Attach a local file to an <input type=file>, drag-and-drop dropzone, or File System Access picker (--picker). Up to 100 MB — large files auto-chunk, bigger ones are refused up front. No CDP.", returns: "ok with {method, fileName, size, verified}. method: input | dropzone-trusted | dropzone-isolated | picker-staged." },
@@ -193,6 +193,28 @@ export const COMMAND_SPECS: CommandSpec[] = [
     returns: "Per step: a header with exit status and time, then its output (1500 chars per step except the last unless --full). Then one summary line. Stops at the first failure unless --keep-going; exits with the failed step's code. --json: {completed, total, steps}.",
   },
   {
+    name: "macro", surface: "local",
+    usage: `interceptor macro record start ${process.platform === "darwin" ? "[--tab front|<id>|--window front|<id>|--screen] [--mic] [--network] [--also <list>]" : "[--tab front|<id>] [--network]"} [--keep <level>] | record pause|resume|stop|discard|status | save <name> [<recording id>|<sid>] [--force] | list | show <name> | set <name> [--title|--goal|--done-when <text>] [--keep <level>] [--browser <context>|--no-browser] [--ask|--no-ask|--input|--no-input|--drop <n>] | run <name> [--url <url> | --here] [--set <input>=<value>] [--yes] [--from <n>] [--keep <level>] [--keep-going] [--detach] | pause|resume|stop [<runId>] | status [<runId>] | rename <old> <new> | rm <name> | records [<name>] | record show <id> | verify <id|folder|zip> | export <id> [--out <path>] | keep <id>`,
+    summary: "Record a task once, keep it by name and run it again; every run leaves a sealed record",
+    returns: "record stop: the steps in plain words, each with its command, and the recording's id. save: the saved name and step count (refuses an existing name without --force). list: name, start site, step count, saved date. show: the plan text. run: the same per-step output as 'run', then one summary line; a failed step stops the run and names its line. A step that sends, buys, deletes or runs code waits for a person, and no flag passes it; with nobody to ask the run ends with exit code 3. Exit 0 done, 2 stopped, 4 finished but its finish text is not there. Every run leaves a sealed record: records lists them, verify exits 1 and names what changed. --url swaps the opening 'tab new' URL, --here drops that line and acts on the current target tab. pause/resume/stop act between steps (the step in flight finishes) on the one active run, or the <runId> given. Names use a-z, 0-9 and hyphens, 1 to 64 characters.",
+    flags: [
+      { name: "--tab", value: "front|<id>", description: "record start: the tab in front, or one by id; one outside Interceptor's groups also needs --any-tab" },
+      ...(process.platform === "darwin" ? [{ name: "--mic", description: "record start: also take what is said, as notes on the steps; the sound is not kept" }] : []),
+      { name: "--network", description: "record start, run, set: also list requests as method, address and status, never headers or bodies" },
+      { name: "--url", description: "run: open this http(s) URL instead of the macro's recorded start URL" },
+      { name: "--here", description: "run: skip the opening tab and run on the current target tab" },
+      { name: "--keep-going", description: "run: continue after a failed step" },
+      { name: "--set", value: "<input>=<value>", description: "run: the value of one input, typed exactly as given" },
+      { name: "--yes", description: "run: take the saved value of every input not set; never passes a step that asks first" },
+      { name: "--from", value: "<n>", description: "run: go on at this step in the tab an earlier run left" },
+      { name: "--keep", value: process.platform === "darwin" ? "steps|pictures|video" : "steps|pictures", description: "run, set: how much a run's record holds" },
+      { name: "--detach", description: "run: answer at once with the run's id" },
+      { name: "--browser", value: "<context>", description: "set: the connected browser it runs in when none is named; a recording fills it in" },
+      { name: "--done-when", value: "<text>", description: "set: text that is on the page when the macro worked" },
+      { name: "--force", description: "save: overwrite an existing macro of that name" },
+    ],
+  },
+  {
     name: "update", surface: "local",
     usage: "interceptor update [status|check]",
     summary: "Update Interceptor itself: checks the update feed and reports its selected version or no-update result. A newer release opens the update window and installs when the user clicks Install Update (Sparkle on macOS). Full install only.",
@@ -200,7 +222,7 @@ export const COMMAND_SPECS: CommandSpec[] = [
     example: "interceptor update",
   },
   { name: "network", surface: "browser", usage: "interceptor net [log] [--filter <pattern>] [--limit <n>] [--format har|json|pcapng --out <path>]", summary: "Passive network log (bare 'net' is 'net log')", returns: "Recent requests (method, url, status, type); exportable to HAR/pcapng." },
-  { name: "headers", surface: "browser", usage: "interceptor headers [--filter <pattern>]", summary: "Request headers seen", returns: "Header sets per request." },
+  { name: "headers", surface: "browser", usage: "interceptor headers add <name> <value> [--domain <host>] | remove <name> [--domain <host>] | clear", summary: "Set, strip or clear request-header rules (to read the headers a page sent: net headers)", returns: "ok for a rule on every site (with a warning on stderr); 'header rule set for <host> and its subdomains' with --domain; 'all header rules cleared' for clear." },
   { name: "screenshot", surface: "browser", usage: "interceptor screenshot [--element <ref>] [--out <path> | --save] [--format png|jpeg|webp] [--quality <n>]", summary: "Screenshot page/element", returns: "Image file. Without --out or --save the image is written under $TMPDIR/interceptor/screenshots; --out <path> writes that file (the extension picks the format; the folder must exist); --save writes one auto-named file in the current directory. Each prints 'saved: <path>' on stderr and filePath in the result. --data-url (or --json) carries the image inline as dataUrl instead." },
   { name: "eval", surface: "browser", usage: "interceptor eval <expr> [--main] [--frame <id>] [--no-reload]", summary: "Evaluate JS in the requested frame and world (isolated by default)", returns: "Expression result. Isolated eval needs userScripts support when extension CSP blocks eval. MAIN CSP recovery can reload the tab and returns {value,cspBypassApplied,originalError}; never switches world or frame. --no-reload refuses that reload and returns the CSP error instead. Use it on a stateful page a reload would destroy." },
   { name: "save", surface: "browser", usage: "interceptor save --out <abs-path> <expr>", summary: "Stream page-produced bytes (Blob/File/ArrayBuffer) to disk", returns: "{path, bytes, sha256} — integrity-checked." },
@@ -248,11 +270,11 @@ export const COMMAND_SPECS: CommandSpec[] = [
   { name: "canvas", surface: "browser", usage: "interceptor canvas list|status|model|routes | canvas log|objects [N] [--kind <kind>] | canvas ocr N | canvas read N [--format png] [--region X,Y,W,H] [--webgl] | canvas diff <url1> <url2> [--threshold <n>] [--image]", summary: "Inspect page canvases", returns: "Canvas descriptors, image data, text or a comparison." },
   { name: "capabilities", surface: "browser", usage: "interceptor capabilities", summary: "Inspect available browser capabilities", returns: "Feature availability and input support." },
   { name: "capture", surface: "browser", usage: "interceptor capture start|frame|stop", summary: "Capture the active tab", returns: "Capture state or the requested frame." },
-  { name: "check", surface: "browser", usage: "interceptor check <ref|role:name> [true|false]", summary: "Set the checked state", returns: "Checkbox or switch action result." },
+  { name: "check", surface: "browser", usage: "interceptor check <ref|role:name> [true|false]", summary: "Set a native checkbox or radio button", returns: "The checked state; a custom switch or box is refused with a note to click it." },
   { name: "clear", surface: "browser", usage: "interceptor clear <type...> [--since <ms>]", summary: "Clear selected browsing data", returns: "Removal result." },
   { name: "clipboard", surface: "browser", usage: "interceptor clipboard [write <text...>]", summary: "Read or write the clipboard", returns: "Clipboard text or write confirmation." },
   { name: "contexts", surface: "local", usage: "interceptor contexts [--verbose] | contexts default [<name>|--clear] | contexts rename <name>", summary: "List or manage connected contexts", returns: "Context IDs and optional connection details, or configuration status." },
-  { name: "dblclick", surface: "browser", usage: "interceptor dblclick <index|ref> [--at X,Y]", summary: "Double-click an element", returns: "Pointer action result." },
+  { name: "dblclick", surface: "browser", usage: "interceptor dblclick <index|ref|role:name> [--at X,Y]", summary: "Double-click an element", returns: "Pointer action result." },
   { name: "downloads", surface: "browser", usage: "interceptor downloads [<query>] | downloads start <url> [name] | downloads cancel <id>", summary: "List or manage browser downloads", returns: "Download records or the requested action result." },
   { name: "events", surface: "local", usage: "interceptor events [--tail] [--since <ms>]", summary: "Read the daemon event log", returns: "Timestamped event records." },
   { name: "extensions", surface: "local", usage: "interceptor extensions list|sync", summary: "List or synchronize Interceptor capability packs", returns: "Installed packs or sync status." },
@@ -265,7 +287,7 @@ export const COMMAND_SPECS: CommandSpec[] = [
   { name: "mcp", surface: "local", usage: "interceptor mcp install|status|uninstall|serve", summary: "Manage the MCP integration", returns: "Runtime registration status or the stdio server." },
   { name: "meta", surface: "browser", usage: "interceptor meta", summary: "Read page metadata", returns: "Meta tags from the current page." },
   { name: "modals", surface: "browser", usage: "interceptor modals", summary: "Find open dialogs", returns: "Visible dialogs on the page." },
-  { name: "net", surface: "browser", usage: "interceptor net [log] [--filter <pattern>] [--since <time>] [--limit <n>] [--format json|har|pcapng --out <path>] [--redact-auth] | net clear | net monitor on [--reload] | net monitor off|status | net page-comm log [--type <type>] | net page-comm clear | net headers [--filter <pattern>]", summary: "Inspect the tab's network captures", returns: "Captured traffic, export status or capture settings." },
+  { name: "net", surface: "browser", usage: "interceptor net [log] [--filter <pattern>] [--since <time>] [--limit <n>] [--format json|har|pcapng --out <path>] [--redact-auth] | net capture --tab <id> --out <absolute-path> [--filter <substring>] [--domain <host>] [--mime <type>] [--max-bytes <n>] [--timeout <ms>] | net clear | net monitor on [--reload] | net monitor off|status | net page-comm log [--type <type>] | net page-comm clear | net headers [--filter <pattern>]", summary: "Inspect the tab's network captures", returns: "Captured traffic, export status, capture settings or a saved file with byte count and SHA-256." },
   { name: "notify", surface: "browser", usage: "interceptor notify <title> <message...>", summary: "Post a browser notification", returns: "Notification creation result." },
   { name: "ocr", surface: "browser", usage: "interceptor ocr <css-selector> | ocr --region X,Y,W,H | ocr --element <ref>", summary: "Read text from a rendered page region", returns: "Recognized text and OCR source." },
   { name: "page_info", aliases: [{ name: "info" }], surface: "browser", usage: "interceptor page_info", summary: "Inspect the current page", returns: "Page title, URL and document metadata." },
@@ -273,7 +295,7 @@ export const COMMAND_SPECS: CommandSpec[] = [
   { name: "raw", surface: "browser", usage: "interceptor raw '<json-action>'", summary: "Submit a single action object", returns: "The action's response." },
   { name: "regions", surface: "browser", usage: "interceptor regions", summary: "Find landmark regions", returns: "Landmark roles, names and refs." },
   { name: "reload", surface: "browser", usage: "interceptor reload", summary: "Reload the targeted extension", returns: "Reload or store update status." },
-  { name: "rightclick", surface: "browser", usage: "interceptor rightclick <index|ref> [--at X,Y]", summary: "Right-click an element", returns: "Pointer action result." },
+  { name: "rightclick", surface: "browser", usage: "interceptor rightclick <index|ref|role:name> [--at X,Y]", summary: "Right-click an element", returns: "Pointer action result." },
   { name: "session", surface: "local", usage: "interceptor session start|end", summary: "Mark the start or end of a CLI session", returns: "Session status." },
   { name: "sessions", surface: "browser", usage: "interceptor sessions [count] | sessions restore <id> [--activate]", summary: "List or restore closed tabs and windows", returns: "Recently closed records or the restored session." },
   { name: "sse", surface: "browser", usage: "interceptor sse log [--filter <pattern>] [--limit N] | sse streams | sse tail [--filter <pattern>] [--timeout <ms>]", summary: "Inspect server-sent events", returns: "Stream records or delivered chunks." },
@@ -283,6 +305,7 @@ export const COMMAND_SPECS: CommandSpec[] = [
   // ── other surfaces (verbs enumerated via their own --help) ──────────────────
   { name: "desktop", surface: "desktop", usage: "interceptor desktop <verb> …", summary: "Shared desktop commands backed by the host native provider", returns: "Per operation. desktop capabilities reports current provider, permissions, limits and availability." },
   { name: "macos", surface: "macos", usage: "interceptor macos <verb> … (see: interceptor help macos)", summary: "Native macOS control: AX trees, background input, windows, screenshots, Apple Events, Electron CDP, app runtime", returns: "Per-verb; background-first — only 'app activate'/'open --activate' move focus." },
+  { name: "live", surface: "macos", usage: "interceptor live [start|stop|toggle|status|harnesses|use <id>|ask \"<request>\"|say \"<text>\"] [--harness <id>] [--model <m>] [--args \"<flags>\"] [--key <combo>]", summary: "Hold Control+Option+Space and speak, or press it twice to talk hands-free; your own agent does it through Interceptor and answers aloud", returns: "The loop prints one line per event: what it heard, each step and the reply. start answers once the agent is ready (or failed, or still starting after 30 s); with --json it and status carry ready, state and error. ask prints the reply. harnesses lists each installed agent, how it connects, its model and what it may run." },
   { name: "ios", surface: "ios", usage: "interceptor ios <verb> … (see: interceptor help ios)", summary: "iPhone automation via on-device XCUITest runner over WiFi", returns: "Per-verb: element trees, taps, typing, screenshots, app lifecycle. NOTE: 'ios devices' → connected:false means the runner is not dialed in; the next drive verb auto-connects ('ios unlock' needs it already connected). Keep the phone unlocked & awake." },
 ]
 

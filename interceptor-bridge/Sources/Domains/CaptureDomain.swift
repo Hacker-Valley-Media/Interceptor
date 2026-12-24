@@ -6,6 +6,8 @@ import CoreGraphics
 import UniformTypeIdentifiers
 import ImageIO
 
+private let captureImageContext = CIContext()
+
 final class CaptureDomain: DomainHandler, @unchecked Sendable {
     private var activeStream: SCStream?
     // Strong reference to the SCStreamOutput we registered. Apple's
@@ -101,7 +103,17 @@ final class CaptureDomain: DomainHandler, @unchecked Sendable {
         }
     }
 
-    private func takeScreenshot(_ action: [String: Any], completion: @escaping @Sendable ([String: Any]) -> Void) {
+    func takeScreenshot(
+        _ action: [String: Any],
+        windowInfo: @escaping @Sendable (CGWindowID) -> [String: Any]? = { id in
+            (CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]])?.first
+        },
+        captureWindow: @escaping @Sendable (CGWindowID) -> CGImage? = { id in
+            cgsCaptureWindow(windowID: id, options: [.ignoreGlobalClipShape, .bestResolution, .fullSize])
+        },
+        shareableContent: @escaping @Sendable () async throws -> SCShareableContent = { try await SCShareableContent.current },
+        completion: @escaping @Sendable ([String: Any]) -> Void
+    ) {
         let appName = action["app"] as? String
         let save = action["save"] as? Bool ?? false
         // WebP added to format union; default jpeg with q80.
@@ -111,14 +123,34 @@ final class CaptureDomain: DomainHandler, @unchecked Sendable {
         let windowId = action["window"] as? Int
         let mode = action["mode"] as? String  // "display" forces full-display capture
         let requestedCwd = action["cwd"] as? String
+        let region = action["region"].map { $0 as? [String: NSNumber] ?? [:] }
+        // A picture of a whole display without this app's own windows (the pill), when asked.
+        let excludeSelf = action["excludeSelf"] as? Bool ?? false
+        let own: @Sendable (SCShareableContent) -> [SCRunningApplication] = { StreamDomain.ownApplications($0, ["excludeSelf": excludeSelf]) }
         // cap longest edge at this value before encode. Defaults to 1568 —
         // matches Anthropic vision auto-resize ceiling for Sonnet (Opus is 2576). Set to
         // 0 to disable. The default keeps payloads <300 KB on a 1728×1084 display.
         let targetMaxLongEdge: Int = (action["target_max_long_edge"] as? Int) ?? 1568
 
         Task {
-            do {
-                let content = try await SCShareableContent.current
+            func capture() async throws -> (CGImage, CGSize)? {
+                if mode != "display", let windowId {
+                    guard let id = CGWindowID(exactly: windowId), id != kCGNullWindowID,
+                          let info = windowInfo(id), info[kCGWindowNumber as String] as? CGWindowID == id else {
+                        completion(WireFormat.error("window not found: \(windowId)"))
+                        return nil
+                    }
+                    if let appName, info[kCGWindowOwnerName as String] as? String != appName {
+                        completion(WireFormat.error("window \(windowId) does not belong to app: \(appName)"))
+                        return nil
+                    }
+                    if let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+                       let frame = CGRect(dictionaryRepresentation: bounds), let image = captureWindow(id) {
+                        return (image, frame.size)
+                    }
+                }
+
+                let content = try await shareableContent()
                 var filter: SCContentFilter
                 // track the SCWindow / SCDisplay we ended up filtering on so
                 // we can compute proper width/height for SCStreamConfiguration. SCK's
@@ -132,25 +164,25 @@ final class CaptureDomain: DomainHandler, @unchecked Sendable {
                 if mode == "display" {
                     guard let display = content.displays.first(where: { displayId == nil || Int($0.displayID) == displayId }) else {
                         completion(WireFormat.error(displayId.map { "display not found: \($0)" } ?? "no capturable display found"))
-                        return
+                        return nil
                     }
-                    filter = SCContentFilter(display: display, excludingApplications: [], exceptingWindows: [])
+                    filter = SCContentFilter(display: display, excludingApplications: own(content), exceptingWindows: [])
                     targetDisplay = display
                 } else if let windowId = windowId {
                     guard let window = content.windows.first(where: { Int($0.windowID) == windowId }) else {
                         completion(WireFormat.error("window not found: \(windowId)"))
-                        return
+                        return nil
                     }
                     if let appName = appName, window.owningApplication?.applicationName != appName {
                         completion(WireFormat.error("window \(windowId) does not belong to app: \(appName)"))
-                        return
+                        return nil
                     }
                     filter = SCContentFilter(desktopIndependentWindow: window)
                     targetWindow = window
                 } else if let appName = appName {
                     guard let _ = content.applications.first(where: { $0.applicationName == appName }) else {
                         completion(WireFormat.error("app not found: \(appName)"))
-                        return
+                        return nil
                     }
                     // Pick the largest window owned by the app (skip 0×0 helper windows
                     // and the menu-bar item that some apps register).
@@ -159,16 +191,16 @@ final class CaptureDomain: DomainHandler, @unchecked Sendable {
                         .sorted { ($0.frame.width * $0.frame.height) > ($1.frame.width * $1.frame.height) }
                     guard let chosen = appWindows.first else {
                         completion(WireFormat.error("app has no capturable window: \(appName)"))
-                        return
+                        return nil
                     }
                     filter = SCContentFilter(desktopIndependentWindow: chosen)
                     targetWindow = chosen
                 } else if let displayId = displayId {
                     guard let display = content.displays.first(where: { Int($0.displayID) == displayId }) else {
                         completion(WireFormat.error("display not found: \(displayId)"))
-                        return
+                        return nil
                     }
-                    filter = SCContentFilter(display: display, excludingApplications: [], exceptingWindows: [])
+                    filter = SCContentFilter(display: display, excludingApplications: own(content), exceptingWindows: [])
                     targetDisplay = display
                 } else {
                     let frontApp = FrontmostResolver.frontmostApplication()
@@ -179,12 +211,18 @@ final class CaptureDomain: DomainHandler, @unchecked Sendable {
                         filter = SCContentFilter(desktopIndependentWindow: window)
                         targetWindow = window
                     } else if let display = content.displays.first {
-                        filter = SCContentFilter(display: display, excludingApplications: [], exceptingWindows: [])
+                        filter = SCContentFilter(display: display, excludingApplications: own(content), exceptingWindows: [])
                         targetDisplay = display
                     } else {
                         completion(WireFormat.error("no capturable content found"))
-                        return
+                        return nil
                     }
+                }
+
+                // CGS reads the backing store even for occluded or minimized windows.
+                // An explicit window already tried it before the scan.
+                if windowId == nil, let window = targetWindow, let image = captureWindow(window.windowID) {
+                    return (image, window.frame.size)
                 }
 
                 // explicit width/height + 2x point→pixel scale.
@@ -215,40 +253,31 @@ final class CaptureDomain: DomainHandler, @unchecked Sendable {
                     config.showsCursor = false
                     config.captureResolution = .best
                 }
-                // For per-window captures, prefer the private SkyLight
-                // CGSHWCaptureWindowList path. SCK's `captureSampleBuffer`
-                // returns a black buffer for occluded / minimized / off-Space
-                // Electron windows because Chromium pauses rendering when
-                // unoccluded and SCK reads from the live framebuffer. The CGS
-                // path reads from the WindowServer's persistent backing store
-                // and works regardless of visibility — the same trick used by
-                // AltTab, DockDoor, Loop, and Raycast for ~10 years.
-                //
-                // Per macOS 15 release notes the *public* `CGWindowListCreateImage`
-                // is deprecated, but the private `CGSHWCaptureWindowList` (in
-                // SkyLight.framework) remains stable. Screen Recording TCC is
-                // still enforced.
-                var cgImg: CGImage
-                if let w = targetWindow,
-                   let cgs = cgsCaptureWindow(
-                    windowID: CGWindowID(w.windowID),
-                    options: [.ignoreGlobalClipShape, .bestResolution, .fullSize]
-                   ) {
-                    cgImg = cgs
-                } else {
-                    // Fallback to SCK (display captures + edge cases).
-                    let sampleBuffer = try await SCScreenshotManager.captureSampleBuffer(contentFilter: filter, configuration: config)
-                    guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
-                        completion(WireFormat.error("failed to get pixel buffer"))
+                let sampleBuffer = try await SCScreenshotManager.captureSampleBuffer(contentFilter: filter, configuration: config)
+                guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
+                    completion(WireFormat.error("failed to get pixel buffer"))
+                    return nil
+                }
+                let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+                guard let image = captureImageContext.createCGImage(ciImage, from: ciImage.extent) else {
+                    completion(WireFormat.error("failed to create CGImage"))
+                    return nil
+                }
+                return (image, targetWindow?.frame.size ?? targetDisplay?.frame.size ?? .zero)
+            }
+
+            do {
+                guard let (image, points) = try await capture() else { return }
+                var cgImg = image
+                if let region {
+                    let pixels = CGSize(width: image.width, height: image.height)
+                    guard let rect = Self.cropRect(region, points: points, pixels: pixels),
+                          let cropped = image.cropping(to: rect) else {
+                        let size = String(format: "%gx%g", points.width, points.height)
+                        completion(WireFormat.error("region must be x,y,width,height with a positive size inside the captured image (\(size) points)"))
                         return
                     }
-                    let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
-                    let ciContext = CIContext()
-                    guard let img = ciContext.createCGImage(ciImage, from: ciImage.extent) else {
-                        completion(WireFormat.error("failed to create CGImage"))
-                        return
-                    }
-                    cgImg = img
+                    cgImg = cropped
                 }
 
                 let originalWidth = cgImg.width
@@ -283,33 +312,23 @@ final class CaptureDomain: DomainHandler, @unchecked Sendable {
                 let mimeType = format == "png" ? "image/png" : (format == "webp" ? "image/webp" : "image/jpeg")
                 let ext = format == "png" ? "png" : (format == "webp" ? "webp" : "jpg")
 
+                var payload: [String: Any] = [
+                    "format": format, "bytes": data.count,
+                    "width": cgImg.width, "height": cgImg.height,
+                    "originalWidth": originalWidth, "originalHeight": originalHeight
+                ]
+                if let region { payload["region"] = region }
                 if save {
                     let filename = "interceptor-macos-screenshot-\(Int(Date().timeIntervalSince1970)).\(ext)"
                     let fileURL = try Self.writeWithoutOverwriting(data, to: resolveSaveURL(filename: filename, requestedCwd: requestedCwd))
                     // when save:true, strip dataUrl from the response so
                     // downstream agents don't re-pay for the bytes inline. The filePath is
                     // sufficient — the agent can re-read the file when needed.
-                    completion(WireFormat.success([
-                        "filePath": fileURL.path,
-                        "format": format,
-                        "bytes": data.count,
-                        "width": cgImg.width,
-                        "height": cgImg.height,
-                        "originalWidth": originalWidth,
-                        "originalHeight": originalHeight
-                    ]))
+                    payload["filePath"] = fileURL.path
                 } else {
-                    let dataUrl = "data:\(mimeType);base64,\(data.base64EncodedString())"
-                    completion(WireFormat.success([
-                        "dataUrl": dataUrl,
-                        "format": format,
-                        "bytes": data.count,
-                        "width": cgImg.width,
-                        "height": cgImg.height,
-                        "originalWidth": originalWidth,
-                        "originalHeight": originalHeight
-                    ]))
+                    payload["dataUrl"] = "data:\(mimeType);base64,\(data.base64EncodedString())"
                 }
+                completion(WireFormat.success(payload))
             } catch {
                 let errMsg = error.localizedDescription
                 if errMsg.contains("3801") || errMsg.contains("declined") {
@@ -319,6 +338,24 @@ final class CaptureDomain: DomainHandler, @unchecked Sendable {
                 }
             }
         }
+    }
+
+    static func cropRect(_ region: [String: NSNumber], points: CGSize, pixels: CGSize) -> CGRect? {
+        guard region.count == 4,
+              region.values.allSatisfy({ CFGetTypeID($0) != CFBooleanGetTypeID() && $0.doubleValue.isFinite }),
+              let x = region["x"]?.doubleValue, let y = region["y"]?.doubleValue,
+              let width = region["width"]?.doubleValue, let height = region["height"]?.doubleValue,
+              x >= 0, y >= 0, width > 0, height > 0,
+              x + width <= points.width, y + height <= points.height else { return nil }
+        let scale = pixels.width / points.width
+        // Round outward, allowing for a one-ULP error at pixel boundaries (100 * 1.1 > 110).
+        let left = floor((x * scale).nextUp)
+        let top = floor((y * scale).nextUp)
+        let right = ceil(((x + width) * scale).nextDown)
+        let bottom = ceil(((y + height) * scale).nextDown)
+        let rect = CGRect(x: left, y: top, width: right - left, height: bottom - top)
+        guard !rect.isEmpty, CGRect(origin: .zero, size: pixels).contains(rect) else { return nil }
+        return rect
     }
 
     /// resize a CGImage via CoreGraphics. Bilinear-style filtering at
@@ -694,10 +731,9 @@ final class CaptureStreamOutput: NSObject, SCStreamOutput, @unchecked Sendable {
 
         guard let imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let ciImage = CIImage(cvPixelBuffer: imageBuffer)
-        let context = CIContext()
         let width = CVPixelBufferGetWidth(imageBuffer)
         let height = CVPixelBufferGetHeight(imageBuffer)
-        if let cgImage = context.createCGImage(ciImage, from: CGRect(x: 0, y: 0, width: width, height: height)) {
+        if let cgImage = captureImageContext.createCGImage(ciImage, from: CGRect(x: 0, y: 0, width: width, height: height)) {
             let rep = NSBitmapImageRep(cgImage: cgImage)
             if let data = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.5]) {
                 onFrame(stream, data)

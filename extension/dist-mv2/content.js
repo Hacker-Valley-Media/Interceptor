@@ -11,10 +11,12 @@ var __esm = (fn, res, err) => () => {
 };
 
 // extension/src/page-channel.ts
-var prefix = "ubunvqwodl", CH;
+var prefix = "raxbujahhe", CH;
 var init_page_channel = __esm(() => {
   CH = {
     net: `${prefix}.n`,
+    captureRequest: `${prefix}.br`,
+    captureReply: `${prefix}.ba`,
     headers: `${prefix}.h`,
     pageComm: `${prefix}.p`,
     sse: `${prefix}.s`,
@@ -28,6 +30,7 @@ var init_page_channel = __esm(() => {
     fileDrop: `${prefix}.d`,
     fileDropAck: `${prefix}.da`,
     stageFile: `${prefix}.f`,
+    stageFileAck: `${prefix}.fa`,
     canvasLog: `${prefix}.cl`,
     canvasObject: `${prefix}.co`,
     netHello: `${prefix}.nh`,
@@ -37,7 +40,9 @@ var init_page_channel = __esm(() => {
     act: `${prefix}.a`,
     keepalive: `${prefix}.k`,
     canvasObserver: `${prefix}.ob`,
-    ttPolicy: `${prefix}.t`
+    ttPolicy: `${prefix}.t`,
+    dialog: `${prefix}.dg`,
+    dialogOff: `${prefix}.dx`
   };
 });
 
@@ -77,8 +82,31 @@ function watchCredentialReveals(root) {
   observer.observe(root, { subtree: true, attributes: true, attributeFilter: ["type", "autocomplete"], attributeOldValue: true });
   return observer;
 }
+function isReadOnlyTextBox(el) {
+  return el.tagName === "TEXTAREA" && (el.readOnly || el.getAttribute("aria-readonly") === "true");
+}
+function textBoxVisible(box) {
+  const rect = box.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0)
+    return false;
+  if (box.checkVisibility?.({ opacityProperty: true, checkOpacity: true, visibilityProperty: true }) === false)
+    return false;
+  const own = getComputedStyle(box).visibility;
+  if (own === "hidden" || own === "collapse")
+    return false;
+  for (let el = box;el; el = el.assignedSlot ?? el.parentElement ?? el.getRootNode().host) {
+    if (el.tagName === "DETAILS" && !el.hasAttribute("open") && !el.querySelector(":scope > summary")?.contains(box))
+      return false;
+    const style = getComputedStyle(el);
+    if (style.display === "none" || style.getPropertyValue("content-visibility") === "hidden" || style.opacity === "0")
+      return false;
+  }
+  return true;
+}
 function safeValue(el) {
-  const value = el.value || "";
+  if (isReadOnlyTextBox(el) && !textBoxVisible(el))
+    return "";
+  const value = String(el.value || "");
   const sensitive = isSensitive(el);
   return value && sensitive ? SECURE_MASK : value;
 }
@@ -185,12 +213,11 @@ function pruneStaleRefs() {
       refRegistry.delete(id);
   }
 }
-var g, refRegistry, elementToRef, refMetadata, refIdCounter;
+var g, refRegistry, elementToRef, refIdCounter;
 var init_ref_registry = __esm(() => {
   g = globalThis;
   refRegistry = g.__interceptor_refRegistry ?? (g.__interceptor_refRegistry = new Map);
   elementToRef = g.__interceptor_elementToRef ?? (g.__interceptor_elementToRef = new WeakMap);
-  refMetadata = g.__interceptor_refMetadata ?? (g.__interceptor_refMetadata = new Map);
   refIdCounter = g.__interceptor_nextRefId ?? (g.__interceptor_nextRefId = { value: 1 });
 });
 
@@ -253,6 +280,9 @@ function shortHref(raw, origin) {
   return out.length > TREE_HREF_CHARS ? `${out.slice(0, TREE_HREF_CHARS)}…` : out;
 }
 function getRelevantAttrs(el) {
+  return relevantAttrList(el).join(" ");
+}
+function relevantAttrList(el) {
   const attrs = [];
   const tag = el.tagName.toLowerCase();
   const role = el.getAttribute("role");
@@ -300,10 +330,19 @@ function getRelevantAttrs(el) {
   const selected = el.getAttribute("aria-selected");
   if (selected === "true")
     attrs.push("selected");
+  const ariaChecked = tag === "input" ? null : el.getAttribute("aria-checked");
+  if (ariaChecked)
+    attrs.push(`checked=${ariaChecked.slice(0, 20)}`);
+  const current = el.getAttribute("aria-current");
+  if (current && current !== "false")
+    attrs.push(`current=${current.slice(0, 20)}`);
+  const valuenow = el.getAttribute("aria-valuenow");
+  if (valuenow)
+    attrs.push(`valuenow=${valuenow.slice(0, 20)}`);
   const ariaHidden = el.getAttribute("aria-hidden");
   if (ariaHidden === "true")
     attrs.push("aria-hidden");
-  if (el.ariaDisabled === "true" || el.disabled)
+  if ((el.ariaDisabled === "true" || el.disabled) && !attrs.includes("disabled"))
     attrs.push("disabled");
   const live = el.getAttribute("aria-live");
   if (live && live !== "off")
@@ -314,7 +353,7 @@ function getRelevantAttrs(el) {
   const invalid = el.getAttribute("aria-invalid");
   if (invalid === "true")
     attrs.push("invalid");
-  return attrs.join(" ");
+  return attrs;
 }
 function hasOwnPointerCursor(cursor, parentCursor) {
   return cursor === "pointer" && parentCursor !== "pointer";
@@ -384,6 +423,8 @@ function walkWithShadow(root, callback) {
 function isVisible(el, style = getComputedStyle(el)) {
   if (style.visibility === "hidden" || style.display === "none")
     return false;
+  if (isReadOnlyTextBox(el) && !textBoxVisible(el))
+    return false;
   const pos = style.position;
   if (pos !== "fixed" && pos !== "sticky") {
     if (!el.offsetParent && el.tagName !== "BODY")
@@ -425,6 +466,16 @@ function isInteractive(el, tags, roles, style = getComputedStyle(el)) {
   }
   return false;
 }
+function assignInteractiveRefs() {
+  if (!document.body)
+    return;
+  walkWithShadow(document.body, (el) => {
+    const style = getComputedStyle(el);
+    if (!isInteractive(el, INTERACTIVE_TAGS, INTERACTIVE_ROLES, style) || !isVisible(el, style))
+      return;
+    getOrAssignRef(el);
+  });
+}
 function getInteractiveElements() {
   selectorMap.clear();
   nextIndex = 0;
@@ -440,7 +491,6 @@ function getInteractiveElements() {
       const tag = el.tagName.toLowerCase();
       const text = getAccessibleName(el);
       const attrs = getRelevantAttrs(el);
-      refMetadata.set(refId, { role: getEffectiveRole(el, style), name: text, tag, value: safeValue(el).slice(0, 40) });
       results.push({ index: idx, refId, element: el, selector, tag, text, attrs });
     }
   });
@@ -568,6 +618,26 @@ function displayRoleName(el, role, name) {
   }
   return { role, name: lineName(name) };
 }
+function buttonText(el) {
+  if (!el.childElementCount || isSensitive(el))
+    return safeText(el);
+  let text = "";
+  for (const node of Array.from(el.childNodes)) {
+    if (node.nodeType === Node.TEXT_NODE)
+      text += node.textContent;
+    if (!(node instanceof Element))
+      continue;
+    if (node.hasAttribute("hidden") || node.getAttribute("aria-hidden") === "true" || node.matches("script,style,template,noscript"))
+      continue;
+    const style = getComputedStyle(node);
+    if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse" || style.getPropertyValue("content-visibility") === "hidden")
+      continue;
+    const content = node.tagName === "IMG" ? node.getAttribute("alt") || "" : buttonText(node);
+    const separate = node.tagName === "BR" || style.display && !style.display.startsWith("inline") && style.display !== "contents";
+    text += separate ? ` ${content} ` : content;
+  }
+  return text;
+}
 function getAccessibleName(el) {
   const ariaLabel = el.getAttribute("aria-label");
   if (ariaLabel && ariaLabel.trim())
@@ -599,18 +669,34 @@ function getAccessibleName(el) {
       return alt.trim();
   }
   const title = el.getAttribute("title");
+  if (tag === "BUTTON" || tag === "SUMMARY" || el.getAttribute("role") === "button") {
+    return lineName(buttonText(el)) || title?.trim() || "";
+  }
   if (title && title.trim())
     return title.trim();
+  if (tag === "DETAILS") {
+    const summary = el.querySelector(":scope > summary");
+    return summary ? safeText(summary).trim().slice(0, 80) : "";
+  }
   return safeText(el).trim().slice(0, 80);
 }
 function compactAttrClause(attrs) {
-  if (!attrs)
-    return "";
-  const matches = attrs.matchAll(/(\S+?)="([^"]*)"/g);
   let out = "";
-  for (const m of matches)
+  for (const m of attrs.filter((a) => a.includes('="')).join(" ").matchAll(/(\S+?)="([^"]*)"/g))
     out += `|${m[1]}=${m[2]}`;
+  for (const state of attrs)
+    if (!state.includes('="'))
+      out += `|${state}`;
   return out;
+}
+function showsInside(hidden) {
+  if (getShadowRoot(hidden))
+    return true;
+  for (const el of Array.from(hidden.querySelectorAll("*"))) {
+    if (getComputedStyle(el).visibility === "visible" || (el.localName.includes("-") ? getShadowRoot(el) : el.shadowRoot))
+      return true;
+  }
+  return false;
 }
 function buildA11yTree(root, depth, maxDepth, filter, includeStyle = false, format = "verbose", opts = {}) {
   if (depth > maxDepth)
@@ -655,9 +741,9 @@ function buildA11yTree(root, depth, maxDepth, filter, includeStyle = false, form
     const style = el.tagName === "BODY" ? null : getComputedStyle(el);
     const selfVisible = el.tagName === "BODY" || isVisible(el, style);
     if (!selfVisible) {
-      if (style.display === "none" || style.visibility === "hidden")
+      if (style.display === "none")
         return;
-      if (!shouldDescendDespiteZeroArea(style.display, style.position))
+      if (style.visibility === "hidden" ? !showsInside(el) : !shouldDescendDespiteZeroArea(style.display, style.position))
         return;
     }
     const role = getEffectiveRole(el, style ?? undefined);
@@ -697,7 +783,7 @@ function buildA11yTree(root, depth, maxDepth, filter, includeStyle = false, form
       const refId = getOrAssignRef(el);
       const shown = displayRoleName(el, role || tag, getAccessibleName(el));
       const name = shown.name;
-      const attrs = getRelevantAttrs(el);
+      const attrs = relevantAttrList(el);
       const styleBundle = includeStyle ? getStyleBundle(el) : "";
       const uploadable = isUploadTarget(el);
       if (compact) {
@@ -708,7 +794,7 @@ function buildA11yTree(root, depth, maxDepth, filter, includeStyle = false, form
         lines.push(`${prefix}[${refId}|${shown.role}${nameClause}${attrClause}${styleClause}${uploadClause}]`);
       } else {
         const nameStr = name ? ` "${name}"` : "";
-        const attrStr = attrs ? ` ${attrs}` : "";
+        const attrStr = attrs.length ? ` ${attrs.join(" ")}` : "";
         const styleStr = styleBundle ? ` style="${styleBundle}"` : "";
         const uploadStr = uploadable ? ` upload="interceptor upload ${refId} <path>"` : "";
         lines.push(`${prefix}[${refId}] ${shown.role}${nameStr}${attrStr}${styleStr}${uploadStr}`);
@@ -719,10 +805,12 @@ function buildA11yTree(root, depth, maxDepth, filter, includeStyle = false, form
     const shadow = getShadowRoot(el);
     if (shadow) {
       const shadowPrefix = compact ? ">".repeat(d + 1) : `${prefix}  `;
-      lines.push(`${shadowPrefix}shadow-root`);
+      const at = lines.push(`${shadowPrefix}shadow-root`);
       for (const child of Array.from(shadow.children)) {
         walk(child, d + 2, inner, innerAbs);
       }
+      if (style?.visibility === "hidden" && lines.length === at)
+        lines.pop();
     }
     for (const child of Array.from(el.children)) {
       walk(child, isLandmark && selfVisible ? d + 1 : d, inner, innerAbs);
@@ -1145,6 +1233,19 @@ var init_ops = __esm(() => {
   init_input_simulation();
 });
 
+// extension/src/content/data/page-facts.ts
+function documentFacts(doc = document, perf = performance) {
+  let status;
+  try {
+    status = perf.getEntriesByType?.("navigation")[0]?.responseStatus;
+  } catch {}
+  return {
+    pageUrl: doc.location.href,
+    ...typeof perf.timeOrigin === "number" && Number.isFinite(perf.timeOrigin) ? { pageId: perf.timeOrigin } : {},
+    ...typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599 ? { httpStatus: status } : {}
+  };
+}
+
 // extension/src/content/canvas-bridge.ts
 init_page_channel();
 var CANVAS_LOG_CAP = 1000;
@@ -1338,6 +1439,190 @@ init_page_channel();
 init_sensitive();
 init_ref_registry();
 init_a11y_tree();
+
+// shared/mask.ts
+var MASK = "[masked]";
+var NAME = "passw(?:or)?d|passcode|passphrase|pwd|secret|token|(?:api|private|access)[_ -]?key|credential|csrf|xsrf|jwt|session[_-]?id|signature";
+var SECRET_PARAM = new RegExp(`${NAME}|auth(?!or)|\\b(?:key|code|sig|sid|pass|pin|otp|session|cookie)$`, "i");
+var SECRET_PLACE = /reset|invit|token|magic|verif|confirm|activat|hook|auth|login|signin|session|share|unsubscribe/i;
+var RANDOM = /(?<![A-Za-z0-9])(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z0-9]{20,}|(?<![\w-])(?=[\w-]*\d)(?=[\w-]*[a-z])(?=[\w-]*[A-Z])[\w-]{20,}/;
+var KNOWN_KEY = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)|\b(?:eyJ[\w-]{8,}\.[\w.-]+|sk[-_][\w-]{16,}|gh[a-z]_\w{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|xox[a-z]-[\w-]{10,}|A[KS]IA[A-Z0-9]{16}|AIza[\w-]{30,}|ya29\.[\w-]{10,})/g;
+var ADDRESS = /(?:\b[a-z][\w+.-]{0,20}:\/\/|(?<![\w:/.])\/)[^\s"'<>\\]+/gi;
+var QUOTED = String.raw`\\["'](?:\\{4}|\\{3}["']|(?!\\["']).)*(?:\\["'])?|"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?`;
+var field = (names, bare) => new RegExp(String.raw`((?:${names})(?:\\?["'])?\s*[:=]\s*)(?!\s*\[masked\])(${QUOTED}|${bare})`, "gi");
+var HEADER = field("authorization|cookie", String.raw`[^\r\n"']+`);
+var FIELD = field(`(?:${NAME})[\\w-]*`, String.raw`[^\s"'\\,;&<>)}\]]+`);
+function decoded(s) {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+function maskUrl(url) {
+  if (/^data:/i.test(url))
+    return `data:${MASK}`;
+  const cut = url.search(/[?#]/);
+  let secretPlace = false;
+  const path = (cut < 0 ? url : url.slice(0, cut)).replace(/\/\/[^/]*@/, `//${MASK}@`).split("/").map((part) => {
+    if (secretPlace && RANDOM.test(part))
+      return MASK;
+    secretPlace ||= SECRET_PLACE.test(part);
+    return part;
+  }).join("/");
+  const rest = (cut < 0 ? "" : url.slice(cut)).replace(/([?&;#])([^=&;#]*)(?:=([^&;#]*))?/g, (all, sep, key, value) => {
+    if (value === undefined)
+      return RANDOM.test(key) ? sep + MASK : all;
+    const plain = decoded(value);
+    return value && (SECRET_PARAM.test(decoded(key)) || RANDOM.test(plain) || maskSecrets(plain) !== plain) ? `${sep}${key}=${MASK}` : all;
+  });
+  return (path + rest).replace(KNOWN_KEY, MASK);
+}
+function maskSecrets(text) {
+  const hide = (_, name, value) => {
+    const quote = /^\\?["']/.exec(value)?.[0] ?? "";
+    return name + quote + MASK + quote;
+  };
+  return text.replace(KNOWN_KEY, MASK).replace(ADDRESS, (a) => maskUrl(a)).replace(HEADER, hide).replace(FIELD, hide).replace(/\b(bearer|basic)\s+(?=\S*\d)[\w.~+/=-]{8,}/gi, `$1 ${MASK}`);
+}
+
+// extension/src/content/monitor-replay.ts
+init_a11y_tree();
+init_deep_query();
+init_element_discovery();
+init_element_tree();
+init_ref_registry();
+
+// extension/src/content/semantic-match.ts
+init_sensitive();
+init_ref_registry();
+init_element_discovery();
+init_a11y_tree();
+function findBestMatch(name, role, text) {
+  const query = lineName(name || text || "").toLowerCase();
+  if ((name !== undefined || text !== undefined) && !query)
+    return null;
+  const targetRole = (role || "").toLowerCase();
+  const isTextPseudoRole = targetRole === "text";
+  let best = null;
+  for (const [refId, weakRef] of refRegistry) {
+    const el = weakRef.deref();
+    if (!el || !el.isConnected || !isVisible(el))
+      continue;
+    const elRole = getEffectiveRole(el).toLowerCase();
+    if (targetRole && !isTextPseudoRole && elRole !== targetRole)
+      continue;
+    const accessibleName = getAccessibleName(el);
+    const elName = lineName(accessibleName).toLowerCase();
+    let score = 0;
+    if (targetRole && !isTextPseudoRole) {
+      const label = elName || lineName(el.getAttribute("placeholder") || "").toLowerCase();
+      if (query && label !== query)
+        continue;
+      score = query ? elName ? 150 : 90 : 50;
+      if (best && targetRole === "button" && query && elName && best.score === score) {
+        return { success: false, delivered: false, error: `Multiple buttons match; nothing was sent. Read the page and use a specific ref (matches include ${best.refId} and ${refId}).` };
+      }
+    } else if (query) {
+      if (elName === query)
+        score += 100;
+      else if (elName.includes(query))
+        score += 60;
+      if (isTextPseudoRole) {
+        const elText = lineName(elRole === "button" ? buttonText(el) : safeText(el)).toLowerCase();
+        if (elText === query)
+          score += 80;
+        else if (elText.includes(query))
+          score += 50;
+      } else {
+        if (el.getAttribute("id")?.toLowerCase().includes(query))
+          score += 50;
+        if (el.getAttribute("placeholder")?.toLowerCase().includes(query))
+          score += 40;
+      }
+    }
+    if (score >= 30 && (!best || score > best.score)) {
+      best = { refId, role: getEffectiveRole(el), name: accessibleName, score, element: el };
+    }
+  }
+  return best;
+}
+
+// extension/src/content/monitor-replay.ts
+var REPLAY_VALUE_MAX = 2000;
+var NAME_MAX = 400;
+var REUSE_MS = 5000;
+function parentOf(el) {
+  return el.parentElement ?? (el.getRootNode().host ?? null);
+}
+function controlOf(target) {
+  for (let el = target;el && el !== document.body && el !== document.documentElement; el = parentOf(el)) {
+    if (isInteractive(el, INTERACTIVE_TAGS, INTERACTIVE_ROLES, getComputedStyle(el))) {
+      if (el instanceof HTMLLabelElement && el.control)
+        return el.control;
+      return el;
+    }
+  }
+  return target.closest("label")?.control ?? null;
+}
+function formButtons(el) {
+  const form = el.form ?? el.closest("form");
+  if (!form)
+    return [];
+  return Array.from(form.getRootNode().querySelectorAll('button, input[type="submit"], input[type="image"]')).filter((b) => b.form === form && (!(b instanceof HTMLButtonElement) || b.type === "submit")).map((b) => lineName(getAccessibleName(b) || (b instanceof HTMLButtonElement ? buttonText(b) : "")).slice(0, NAME_MAX)).filter(Boolean).slice(0, 5);
+}
+var nameOf = (el) => lineName(getAccessibleName(el)).slice(0, NAME_MAX);
+function describe(el) {
+  const role = getEffectiveRole(el), name = nameOf(el);
+  const out = { ref: getOrAssignRef(el), r: role };
+  if (name)
+    out.n = name;
+  assignInteractiveRefs();
+  const words = name || lineName(el.getAttribute("placeholder") ?? "");
+  const match = role && words ? findBestMatch(words, role) : null;
+  if (match && !("error" in match) && match.element === el)
+    out.q = `${role}:${words}`;
+  else {
+    const selector = buildSelector(el);
+    const nth = queryAllDeep(selector).indexOf(el);
+    if (nth >= 0) {
+      out.sel = selector;
+      if (nth)
+        out.nth = nth;
+    }
+  }
+  return out;
+}
+var last = null;
+function replayTarget(target, now = Date.now()) {
+  if (!(target instanceof Element))
+    return { ni: true };
+  const el = controlOf(target);
+  if (!el)
+    return { ni: true };
+  const fresh = last && last.el === el && now - last.at < REUSE_MS && (last.said.n ?? "") === nameOf(el) ? last.said : describe(el);
+  last = { el, at: now, said: fresh };
+  const box = el.getBoundingClientRect();
+  return { ...fresh, box: [box.x, box.y, box.width, box.height, innerWidth, innerHeight, outerWidth - innerWidth, outerHeight - innerHeight, screenX, screenY].map(Math.round) };
+}
+function replayEdit(target) {
+  if (target instanceof HTMLSelectElement)
+    return { opt: lineName(target.selectedOptions[0]?.textContent ?? "").slice(0, NAME_MAX), kind: "select" };
+  if (target instanceof HTMLInputElement && (target.type === "checkbox" || target.type === "radio"))
+    return { kind: target.type };
+  if (target instanceof HTMLInputElement && target.type === "file")
+    return { kind: "file", v: Array.from(target.files ?? []).map((f) => f.name).join(", ") };
+  return {};
+}
+var replayKey = (key, target) => {
+  const buttons = key === "Enter" && target instanceof Element && !(target instanceof HTMLButtonElement) ? formButtons(target) : [];
+  return buttons.length ? { fb: buttons } : {};
+};
+var forgetTarget = () => {
+  last = null;
+};
+
+// extension/src/content/monitor.ts
 var armed = false;
 var sessionId = "";
 var seq = 0;
@@ -1357,6 +1642,8 @@ var mutationObserver = null;
 var NET_BODY_PREVIEW_CAP_DEFAULT = 64 * 1024;
 var netBodyCap = NET_BODY_PREVIEW_CAP_DEFAULT;
 var persistBodiesAlways = false;
+var macro = null;
+var valueMax = () => macro ? REPLAY_VALUE_MAX : 120;
 var attachedListeners = [];
 function safe(fn, fallback) {
   try {
@@ -1395,6 +1682,8 @@ function findCause(eventT) {
   return;
 }
 function describeTarget(target) {
+  if (macro)
+    return safe(() => replayTarget(target), {});
   if (!target || !(target instanceof Element))
     return {};
   const el = target;
@@ -1508,10 +1797,10 @@ function handleInput(e) {
       if (target instanceof HTMLInputElement && isPasswordLike(target)) {
         v = maskedValue(target);
       } else {
-        v = truncate(target.value || "", 120);
+        v = truncate(target.value || "", valueMax());
       }
     } else if (target.isContentEditable) {
-      v = truncate(target.textContent || "", 120);
+      v = truncate(target.textContent || "", valueMax());
     }
     const t = Date.now();
     const sSnapshot = seq;
@@ -1519,6 +1808,7 @@ function handleInput(e) {
       k: "input",
       ...info,
       v,
+      ...macro ? replayEdit(target) : {},
       tr: e.isTrusted
     });
     pushUserAction(sSnapshot, t);
@@ -1539,12 +1829,12 @@ function handleChange(e) {
       } else if (target.type === "checkbox" || target.type === "radio") {
         v = target.checked ? "true" : "false";
       } else {
-        v = truncate(target.value || "", 120);
+        v = truncate(target.value || "", valueMax());
       }
     } else if (target instanceof HTMLSelectElement) {
-      v = truncate(target.value || "", 120);
+      v = truncate(target.value || "", valueMax());
     } else if (target instanceof HTMLTextAreaElement) {
-      v = truncate(target.value || "", 120);
+      v = truncate(target.value || "", valueMax());
     }
     const t = Date.now();
     const sSnapshot = seq;
@@ -1552,6 +1842,7 @@ function handleChange(e) {
       k: "change",
       ...info,
       v,
+      ...macro ? replayEdit(target) : {},
       tr: e.isTrusted
     });
     pushUserAction(sSnapshot, t);
@@ -1588,10 +1879,13 @@ function handleKeydown(e) {
     const info = describeTarget(target);
     const t = Date.now();
     const sSnapshot = seq;
+    const typedCharacter = [...ke.key].length === 1 && !ke.metaKey && (!ke.ctrlKey || ke.altKey);
+    const hidden = typedCharacter && target instanceof Element && isPasswordLike(target);
     emit({
       k: "key",
       ...info,
-      kc: parts.join("+"),
+      ...hidden ? {} : { kc: parts.join("+") },
+      ...macro ? replayKey(ke.key, target) : {},
       tr: ke.isTrusted
     });
     if (ke.key === "Enter" || ke.key === "Tab" || ke.key === "Escape" || ke.key.startsWith("Arrow")) {
@@ -1731,6 +2025,11 @@ function onInterceptorNet(e) {
     const bodyLen = typeof detail.body === "string" ? detail.body.length : 0;
     const now = Date.now();
     const cause = findCause(now);
+    if (macro) {
+      if (macro.network)
+        emit({ k: detail.type === "xhr" ? "xhr" : "fetch", u: truncate(maskUrl((detail.url || "").slice(0, 2000)), 512), m: detail.method || "GET", st: detail.status, ...cause !== undefined ? { cause } : {} });
+      return;
+    }
     const contentType = truncate(detail.contentType || "", 120);
     const preview = persistBodiesAlways || cause !== undefined ? buildBodyPreview(detail.contentType || "", detail.body || "") : null;
     emit({
@@ -1746,7 +2045,7 @@ function onInterceptorNet(e) {
   } catch {}
 }
 function onInterceptorSse(e) {
-  if (!armed)
+  if (!armed || macro)
     return;
   try {
     const detail = e.detail;
@@ -1771,7 +2070,7 @@ function onInterceptorPageComm(e) {
   } catch {}
 }
 function emitPageCommDetail(rawDetail) {
-  if (!armed)
+  if (!armed || macro)
     return;
   const detail = rawDetail;
   if (!detail)
@@ -1821,6 +2120,8 @@ function arm(newSessionId, _startedAt, opts) {
   if (armed)
     return;
   armed = true;
+  macro = opts?.macro ?? null;
+  forgetTarget();
   sessionId = newSessionId;
   seq = 0;
   recentUserActions.length = 0;
@@ -1897,6 +2198,7 @@ function disarm() {
   }
   const counts = { evt: seq, mut: 0, net: 0 };
   armed = false;
+  macro = null;
   sessionId = "";
   seq = 0;
   recentUserActions.length = 0;
@@ -1909,9 +2211,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     try {
       arm(msg.sessionId, msg.startedAt || Date.now(), {
         persistBodies: msg.persistBodies === true,
-        bodyCapBytes: typeof msg.bodyCapBytes === "number" ? msg.bodyCapBytes : undefined
+        bodyCapBytes: typeof msg.bodyCapBytes === "number" ? msg.bodyCapBytes : undefined,
+        macro: msg.macro && typeof msg.macro === "object" ? { network: msg.macro.network === true } : undefined
       });
-      sendResponse({ success: true, armed: true });
+      sendResponse({ success: true, armed: true, hidesPasswords: true });
     } catch (err) {
       sendResponse({ success: false, error: err.message });
     }
@@ -1939,6 +2242,7 @@ var READ_ACTIONS = new Set([
   "extract_html",
   "extract_markdown",
   "page_info",
+  "painted_frames",
   "query",
   "query_one",
   "count",
@@ -1984,6 +2288,7 @@ var READ_ACTIONS = new Set([
   "screenshot_background",
   "page_capture",
   "ocr",
+  "nav_status",
   "canvas_list",
   "canvas_read",
   "canvas_status",
@@ -2036,6 +2341,7 @@ var TAB_FREE_ACTIONS = new Set([
   "notification_clear",
   "browsing_data_remove",
   "headers_modify",
+  "headers_modify_scoped",
   "keepawake",
   "idle_state"
 ]);
@@ -2047,14 +2353,23 @@ function isReadAction(type) {
 init_page_channel();
 
 // extension/src/content/tree-lines.ts
-var lastTreeLines = new Map;
+var lastTreeRead = new Map;
 var REF_LINE = /\[e\d+(?:_\d+)?[\]|]/;
-function newTreeLines(key, tree) {
-  const lines = tree.split(`
+var refOf = (line) => /\[(e\d+(?:_\d+)?)[\]|]/.exec(line)?.[1];
+var refLines = (tree) => tree.split(`
 `).map((l) => l.trim()).filter((l) => REF_LINE.test(l));
-  const before = lastTreeLines.get(key);
-  lastTreeLines.set(key, new Set(lines));
-  return before ? lines.filter((l) => !before.has(l)) : null;
+function newTreeLines(scope, format, tree, inFormat) {
+  const lines = refLines(tree);
+  const prior = lastTreeRead.get(scope);
+  lastTreeRead.set(scope, { format, lines: new Set(lines) });
+  if (!prior)
+    return null;
+  if (prior.format === format)
+    return lines.filter((l) => !prior.lines.has(l));
+  if (!inFormat)
+    return null;
+  const fresh = new Set(refLines(inFormat(prior.format)).filter((l) => !prior.lines.has(l)).map(refOf));
+  return lines.filter((l) => fresh.has(refOf(l)));
 }
 
 // extension/src/content/snapshot-diff.ts
@@ -2211,6 +2526,7 @@ init_input_simulation();
 init_ref_registry();
 init_deep_query();
 init_a11y_tree();
+init_element_discovery();
 async function handleClick(action) {
   const el = resolveElement(action.index, action.ref);
   if (!el)
@@ -2254,10 +2570,21 @@ async function handleClickSelector(action) {
   }
   return { success: true, data: msg, refId: clickedRef };
 }
+function targetOf(action, done) {
+  const { role, name } = action.semantic ?? action;
+  if (action.ref === undefined && action.index === undefined && (name !== undefined || role !== undefined)) {
+    assignInteractiveRefs();
+    const match = findBestMatch(name, role);
+    if (!match)
+      return { success: false, error: `no element matching ${role}:${name}` };
+    return "error" in match ? match : match.element;
+  }
+  return resolveElement(action.index, action.ref) ?? staleElementError(action, done);
+}
 async function handleDblclick(action) {
-  const el = resolveElement(action.index, action.ref);
-  if (!el)
-    return staleElementError(action, "double-clicked");
+  const el = targetOf(action, "double-clicked");
+  if (!(el instanceof Element))
+    return el;
   scrollIntoViewIfNeeded(el);
   dispatchClickSequence(el, action.x, action.y);
   const rect = el.getBoundingClientRect();
@@ -2267,9 +2594,9 @@ async function handleDblclick(action) {
   return { success: true };
 }
 async function handleRightclick(action) {
-  const el = resolveElement(action.index, action.ref);
-  if (!el)
-    return staleElementError(action, "right-clicked");
+  const el = targetOf(action, "right-clicked");
+  if (!(el instanceof Element))
+    return el;
   scrollIntoViewIfNeeded(el);
   const rect = el.getBoundingClientRect();
   const x = action.x !== undefined ? rect.left + action.x : rect.left + rect.width / 2;
@@ -2437,9 +2764,10 @@ async function handleSubmitForm(action) {
   return { success: true, data: { submitted: true, action: form.getAttribute("action") ?? "", method: (form.getAttribute("method") || "get").toLowerCase(), submitter: submitter ? (submitter.value || submitter.textContent || "").trim() : null } };
 }
 async function handleSelectOption(action) {
-  const el = resolveElement(action.index, action.ref);
-  if (!el)
-    return staleElementError(action, "selected");
+  const found = targetOf(action, "selected");
+  if (!(found instanceof Element))
+    return found;
+  const el = found;
   if (el.tagName !== "SELECT")
     return { success: false, error: "select requires a native <select>; use click/read for a custom dropdown" };
   if (typeof action.value !== "string")
@@ -2478,6 +2806,9 @@ async function handleCheck(action) {
   const el = resolveElement(action.index, action.ref);
   if (!el)
     return staleElementError(action, "toggled");
+  if (el.tagName !== "INPUT" || el.type !== "checkbox" && el.type !== "radio") {
+    return { success: false, delivered: false, error: "check sets native checkboxes and radio buttons only; nothing was changed. Click this control instead: interceptor act <ref>" };
+  }
   const target = action.checked !== undefined ? !!action.checked : !el.checked;
   if (el.checked !== target) {
     el.checked = target;
@@ -2519,7 +2850,54 @@ async function handleScrollTo(action) {
   if (!el)
     return staleElementError(action, "scrolled to");
   el.scrollIntoView({ block: "center", behavior: "instant" });
-  return { success: true };
+  if (action.verify !== true)
+    return { success: true };
+  return inView(el) ? { success: true, data: "scrolled into view" } : { success: false, error: "the element could not be brought into view (it has no size, it is hidden, or a container hides it)" };
+}
+function drawnParent(el) {
+  if (el.assignedSlot)
+    return el.assignedSlot;
+  if (el.parentElement)
+    return el.parentElement;
+  const root = el.getRootNode();
+  return root instanceof ShadowRoot ? root.host : null;
+}
+function containsPositioned(style) {
+  const set = (v) => !!v && v !== "none" && v !== "auto" && v !== "normal";
+  return set(style.transform) || set(style.perspective) || set(style.filter) || set(style.backdropFilter) || /paint|layout|strict|content/.test(style.contain ?? "") || /transform|perspective|filter/.test(style.willChange ?? "") || set(style.containerType);
+}
+function inView(el) {
+  const r = el.getBoundingClientRect();
+  if (r.width <= 0 || r.height <= 0)
+    return false;
+  const own = getComputedStyle(el);
+  if (own.visibility === "hidden" || own.visibility === "collapse")
+    return false;
+  let top = 0, left = 0, { innerHeight: bottom, innerWidth: right } = window;
+  let position = own.position;
+  for (let p = drawnParent(el);p; p = drawnParent(p)) {
+    const style = getComputedStyle(p);
+    const positioned = !!style.position && style.position !== "static";
+    if (position === "fixed" && !containsPositioned(style))
+      continue;
+    if (position === "absolute" && !positioned && !containsPositioned(style))
+      continue;
+    position = style.position;
+    const paint = /paint|strict|content/.test(style.contain ?? "");
+    const clipsY = paint || !!style.overflowY && style.overflowY !== "visible", clipsX = paint || !!style.overflowX && style.overflowX !== "visible";
+    if (!clipsX && !clipsY)
+      continue;
+    const box = p.getBoundingClientRect();
+    if (clipsY) {
+      top = Math.max(top, box.top);
+      bottom = Math.min(bottom, box.bottom);
+    }
+    if (clipsX) {
+      left = Math.max(left, box.left);
+      right = Math.min(right, box.right);
+    }
+  }
+  return bottom > top && right > left && r.bottom > top && r.top < bottom && r.right > left && r.left < right;
 }
 async function handleGetPageDimensions(_action) {
   return {
@@ -2539,6 +2917,95 @@ async function handleGetPageDimensions(_action) {
 // extension/src/content/actions/wait.ts
 init_input_simulation();
 init_deep_query();
+
+// extension/src/content/data/page-text.ts
+init_sensitive();
+init_a11y_tree();
+var GUTTER_MIN_OWN_LINES = 5;
+var GUTTER_MIN_INLINE = 10;
+function dropLineNumberGutters(text) {
+  const parts = text.split(/(\s+)/);
+  const drop = new Set;
+  let run = [];
+  let next = NaN;
+  const flush = () => {
+    if (run.length >= GUTTER_MIN_OWN_LINES) {
+      const ownLines = run.slice(1).every((i) => parts[i - 1].includes(`
+`));
+      if (ownLines || run.length >= GUTTER_MIN_INLINE) {
+        for (const i of run) {
+          drop.add(i);
+          drop.add(i + 1);
+        }
+      }
+    }
+    run = [];
+  };
+  for (let i = 0;i < parts.length; i += 2) {
+    const token = parts[i];
+    const n = /^\d{1,7}$/.test(token) ? Number(token) : NaN;
+    if (Number.isNaN(n)) {
+      flush();
+      continue;
+    }
+    if (run.length && n !== next)
+      flush();
+    run.push(i);
+    next = n + 1;
+  }
+  flush();
+  if (!drop.size)
+    return text;
+  return parts.filter((_, i) => !drop.has(i)).join("").replace(/\n{3,}/g, `
+
+`);
+}
+var squash = (s) => s.replace(/\s+/g, " ").trim();
+function rendersWhole(text, value) {
+  const glue = /[\p{L}\p{M}\p{N}_]/u;
+  for (let at = text.indexOf(value);at !== -1; at = text.indexOf(value, at + 1)) {
+    const end = at + value.length;
+    const before = Array.from(text.slice(Math.max(0, at - 2), at)).pop() ?? "";
+    const after = Array.from(text.slice(end, end + 2))[0] ?? "";
+    if (!glue.test(before) && !glue.test(after))
+      return true;
+  }
+  return false;
+}
+function readOnlyTextBoxes(root) {
+  const boxes = root.tagName === "TEXTAREA" ? [root] : Array.from(root.querySelectorAll("textarea"));
+  return boxes.filter((box) => isReadOnlyTextBox(box) && !isSensitive(box) && textBoxVisible(box) && box.value.trim());
+}
+function readableText(root, rendered = false) {
+  let text = safeText(root, rendered);
+  for (const gutter of Array.from(root.querySelectorAll(".react-line-numbers, .line-numbers, .cm-lineNumbers, .gutter"))) {
+    if (!textBoxVisible(gutter))
+      continue;
+    const numbers = safeText(gutter, rendered).trim();
+    if (!numbers || !/^[\d\s]+$/.test(numbers) || dropLineNumberGutters(numbers).trim())
+      continue;
+    const start = text.indexOf(numbers);
+    if (start < 0 || start !== text.lastIndexOf(numbers))
+      continue;
+    const end = start + numbers.length;
+    if (/\d/.test(text[start - 1] ?? "") || /\d/.test(text[end] ?? ""))
+      continue;
+    text = text.slice(0, start) + text.slice(end);
+  }
+  const seen = squash(text);
+  for (const box of readOnlyTextBoxes(root)) {
+    if (rendersWhole(seen, squash(box.value)))
+      continue;
+    const name = getAccessibleName(box).replace(/\s+/g, " ").trim().slice(0, 60);
+    text += `${text.trim() ? `
+
+` : ""}[read-only text box${name ? ` "${name}"` : ""}]
+${box.value}`;
+  }
+  return text;
+}
+
+// extension/src/content/actions/wait.ts
 async function handleWait(action) {
   await new Promise((r) => setTimeout(r, action.ms));
   return { success: true };
@@ -2592,15 +3059,15 @@ function handleDomQuiet(action, now = performance.now(), pageLast = getLastMutat
 function handleConditionCheck(action) {
   const kind = action.kind;
   const needle = String(action.text ?? "").toLowerCase();
-  const pageText = () => (document.body?.innerText ?? document.documentElement?.textContent ?? "").toLowerCase();
+  const containsText = () => (document.body?.innerText ?? document.documentElement?.textContent ?? "").toLowerCase().includes(needle) || !!document.body && readOnlyTextBoxes(document.body).some((box) => box.value.toLowerCase().includes(needle));
   try {
     switch (kind) {
       case "text": {
-        const met = pageText().includes(needle);
+        const met = containsText();
         return { success: true, data: { met, observed: met ? `found "${action.text}"` : `"${action.text}" not on the page` } };
       }
       case "gone": {
-        const met = !pageText().includes(needle);
+        const met = !containsText();
         return { success: true, data: { met, observed: met ? `"${action.text}" is not on the page` : `"${action.text}" is still on the page` } };
       }
       case "selector":
@@ -2624,7 +3091,7 @@ var WATCHED = ["pointerdown", "mousedown", "mouseup", "click", "keydown", "befor
 var FRAME_TAGS = new Set(["IFRAME", "FRAME", "FENCEDFRAME", "OBJECT", "EMBED"]);
 var seen = [];
 var disarm2 = null;
-function targetOf(x, y) {
+function targetOf2(x, y) {
   const inRoot = (root) => x !== undefined && y !== undefined ? root.elementFromPoint(x, y) : root.activeElement;
   let el = inRoot(document);
   for (let root = el && getShadowRoot(el);root; root = el && getShadowRoot(el)) {
@@ -2637,7 +3104,7 @@ function targetOf(x, y) {
 }
 function handleInputWatch(action) {
   disarm2?.();
-  const target = targetOf(action.x, action.y);
+  const target = targetOf2(action.x, action.y);
   if (!target || FRAME_TAGS.has(target.tagName))
     return { success: true, data: { armed: false } };
   const events = seen = [];
@@ -2825,9 +3292,22 @@ function verifyUploaded(target, fileName, nameAlreadyPresent) {
 function stageForPicker(bytes, name, type) {
   const blob = new Blob([bytes.buffer], { type: type || "application/octet-stream" });
   const blobUrl = URL.createObjectURL(blob);
-  document.dispatchEvent(new CustomEvent(CH.stageFile, {
-    detail: { blobUrl, name, type }
-  }));
+  let staged = false;
+  const onAck = () => {
+    staged = true;
+  };
+  document.addEventListener(CH.stageFileAck, onAck, true);
+  try {
+    document.dispatchEvent(new CustomEvent(CH.stageFile, { detail: { blobUrl, name, type } }));
+  } finally {
+    document.removeEventListener(CH.stageFileAck, onAck, true);
+  }
+  if (staged)
+    return true;
+  try {
+    URL.revokeObjectURL(blobUrl);
+  } catch {}
+  return false;
 }
 var chunkBuffers = new Map;
 function handleFileUploadChunk(action) {
@@ -2879,7 +3359,9 @@ async function handleFileUpload(action) {
   }
   const file = new File([bytes.buffer], fileName, { type: mimeType });
   if (action.picker === true) {
-    stageForPicker(bytes, fileName, mimeType);
+    if (!stageForPicker(bytes, fileName, mimeType)) {
+      return { success: false, error: "--picker: this frame has no showOpenFilePicker() shim (a frame from another site, or a browser without the File System Access API); use the element's file input or --dropzone" };
+    }
     return {
       success: true,
       data: {
@@ -3303,6 +3785,12 @@ function withTruncationMarker(text, cap) {
   return text.slice(0, cap) + `
 ... (truncated: showed ${cap} of ${totalLen} chars. To see more: scope with 'read e<ref> --text-only', search with 'find "<term>"', or pass 'maxChars=<n>' in raw action. Do NOT fetch ?action=raw or view-source — raw markup is harder to parse than rendered text.)`;
 }
+var PLAIN_DOCUMENT = /^(application\/(.+\+)?json|text\/(plain|csv))$/i;
+function hiddenRead(doc = document) {
+  if (!doc.hidden)
+    return {};
+  return doc.readyState !== "loading" && PLAIN_DOCUMENT.test(doc.contentType ?? "") ? { hidden: true, plainDocument: true } : { hidden: true };
+}
 async function handleExtractText(action) {
   const maxChars = typeof action.maxChars === "number" && action.maxChars > 0 ? action.maxChars : DEFAULT_TEXT_MAX_CHARS;
   if (action.index !== undefined || action.ref !== undefined) {
@@ -3311,10 +3799,10 @@ async function handleExtractText(action) {
       const label = String(action.ref ?? action.index ?? "unknown");
       return { success: false, error: `stale element [${label}] — run interceptor state to refresh` };
     }
-    const raw = safeText(el).trim();
+    const raw = readableText(el).trim();
     return { success: true, data: withTruncationMarker(raw, Math.min(maxChars, ELEMENT_MAX_CHARS)) };
   }
-  return { success: true, data: withTruncationMarker(safeText(document.body, true), maxChars), ...document.hidden ? { hidden: true } : {} };
+  return { success: true, data: withTruncationMarker(readableText(document.body, true), maxChars), ...hiddenRead() };
 }
 async function handleExtractMarkdown(action) {
   const maxChars = typeof action.maxChars === "number" && action.maxChars > 0 ? action.maxChars : DEFAULT_TEXT_MAX_CHARS;
@@ -3326,7 +3814,7 @@ async function handleExtractMarkdown(action) {
     }
     return { success: true, data: withTruncationMarker(renderMarkdown(el), Math.min(maxChars, ELEMENT_MAX_CHARS)) };
   }
-  return { success: true, data: withTruncationMarker(renderMarkdown(document.body), maxChars) };
+  return { success: true, data: withTruncationMarker(renderMarkdown(document.body), maxChars), ...hiddenRead() };
 }
 async function handleExtractHtml(action) {
   const maxChars = typeof action.maxChars === "number" && action.maxChars > 0 ? action.maxChars : DEFAULT_HTML_MAX_CHARS;
@@ -3506,6 +3994,22 @@ async function handlePageInfo(_action) {
       scroll: { x: window.scrollX, y: window.scrollY, maxX: document.documentElement.scrollWidth, maxY: document.documentElement.scrollHeight }
     }
   };
+}
+
+// extension/src/content/paint.ts
+async function handlePaintedFrames(action) {
+  const ms = Math.min(1000, Math.max(50, Number(action.ms) || 300));
+  let frames = 0, on = true;
+  const count = () => {
+    if (on) {
+      frames++;
+      requestAnimationFrame(count);
+    }
+  };
+  requestAnimationFrame(count);
+  await new Promise((resolve) => setTimeout(resolve, ms));
+  on = false;
+  return { success: true, data: { frames, ms } };
 }
 
 // extension/src/content/data/storage.ts
@@ -3692,73 +4196,42 @@ async function handlePanels(_action) {
   return { success: true, data: { panels } };
 }
 
-// extension/src/content/semantic-match.ts
-init_sensitive();
-init_ref_registry();
-init_element_discovery();
-init_a11y_tree();
-function findBestMatch(name, role, text) {
-  const query = (name || text || "").toLowerCase();
-  const targetRole = (role || "").toLowerCase();
-  const isTextPseudoRole = targetRole === "text";
-  let best = null;
-  for (const [refId, weakRef] of refRegistry) {
-    const el = weakRef.deref();
-    if (!el || !el.isConnected || !isVisible(el))
-      continue;
-    const elRole = getEffectiveRole(el).toLowerCase();
-    const elName = getAccessibleName(el).toLowerCase();
-    let score = 0;
-    if (targetRole && !isTextPseudoRole && elRole !== targetRole)
-      continue;
-    if (targetRole && !isTextPseudoRole && elRole === targetRole)
-      score += 50;
-    if (query) {
-      if (elName === query)
-        score += 100;
-      else if (elName.includes(query))
-        score += 60;
-      const id = el.getAttribute("id")?.toLowerCase();
-      if (id?.includes(query))
-        score += 50;
-      const placeholder = el.getAttribute("placeholder")?.toLowerCase();
-      if (placeholder?.includes(query))
-        score += 40;
-      if (isTextPseudoRole) {
-        const elText = safeText(el).trim().toLowerCase();
-        if (elText === query)
-          score += 80;
-        else if (elText.includes(query))
-          score += 50;
-      }
-    }
-    if (score >= 30 && (!best || score > best.score)) {
-      best = { refId, role: getEffectiveRole(el), name: getAccessibleName(el), score, element: el };
-    }
-  }
-  return best;
-}
-
 // extension/src/content/find.ts
 init_ref_registry();
 init_element_discovery();
 init_a11y_tree();
 init_input_simulation();
 init_sensitive();
+function foldForFind(text) {
+  const folded = text.toLowerCase().replaceAll(" ", " ");
+  if (folded.length === text.length)
+    return { folded, span: (start, length) => [start, start + length] };
+  const starts = [], ends = [];
+  let at = 0;
+  for (const ch of text) {
+    for (let k = ch.toLowerCase().length;k > 0; k--) {
+      starts.push(at);
+      ends.push(at + ch.length);
+    }
+    at += ch.length;
+  }
+  const clamp = (i) => Math.max(0, Math.min(text.length, i));
+  return { folded, span: (start, length) => [clamp(starts[start] ?? start), clamp(ends[start + length - 1] ?? start + length)] };
+}
 function findRenderedText(renderedText, rawQuery, limit = 10, contextChars = 80) {
   const query = rawQuery.trim();
   const boundedLimit = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 10;
   const matches = [];
   let total = 0;
   if (query.length > 0) {
-    const haystack = renderedText.toLowerCase();
-    const needle = query.toLowerCase();
+    const { folded: haystack, span } = foldForFind(renderedText);
+    const needle = foldForFind(query).folded;
     let from = 0;
     while (from <= haystack.length - needle.length) {
-      const start = haystack.indexOf(needle, from);
-      if (start === -1)
+      const hit = haystack.indexOf(needle, from);
+      if (hit === -1)
         break;
-      const end = start + query.length;
+      const [start, end] = span(hit, needle.length);
       total++;
       if (matches.length < boundedLimit) {
         const snippetStart = Math.max(0, start - contextChars);
@@ -3772,7 +4245,7 @@ function findRenderedText(renderedText, rawQuery, limit = 10, contextChars = 80)
           snippet: `${prefix}${renderedText.slice(snippetStart, snippetEnd).replace(/\s+/g, " ").trim()}${suffix}`
         });
       }
-      from = end;
+      from = hit + needle.length;
     }
   }
   return {
@@ -3813,7 +4286,7 @@ function findAccessibleElements(rawQuery, rawRole, limit = 10) {
       const placeholder = el.getAttribute("placeholder")?.toLowerCase();
       if (placeholder?.includes(query))
         score += 40;
-      const value = isSensitive(el) ? "" : (el.value || "").toLowerCase();
+      const value = isSensitive(el) ? "" : String(el.value || "").toLowerCase();
       if (value.includes(query))
         score += 30;
     }
@@ -3834,40 +4307,58 @@ async function handleFindElement(action) {
   const mode = role ? "elements" : requestedMode;
   const data = { query, mode };
   if (mode !== "elements") {
-    data.text = findRenderedText(document.body ? safeText(document.body, true) : "", query, limit);
+    data.text = findRenderedText(document.body ? readableText(document.body, true) : "", query, limit);
   }
   if (mode !== "text") {
+    assignInteractiveRefs();
     data.elements = findAccessibleElements(query, role, limit);
   }
   return { success: true, data };
 }
+var NO_EXACT_MATCH = Object.freeze({
+  success: false,
+  delivered: false,
+  error: "no control has exactly that role and name; nothing was sent. Use the control's full name as the page read shows it, or its ref."
+});
 async function handleSemanticResolve(action) {
+  assignInteractiveRefs();
   const match = findBestMatch(action.name, action.role);
   if (!match)
     return { success: false, error: `no element matching ${action.role}:${action.name}` };
+  if ("error" in match)
+    return match;
   return { success: true, data: { ref: match.refId, role: match.role, name: match.name, score: match.score } };
 }
 async function handleFindAndClick(action) {
+  assignInteractiveRefs();
   const match = findBestMatch(action.name, action.role, action.text);
   if (!match)
-    return { success: false, error: "no matching element found (score < 30)" };
+    return NO_EXACT_MATCH;
+  if ("error" in match)
+    return match;
   scrollIntoViewIfNeeded(match.element);
   dispatchClickSequence(match.element, action.x, action.y);
   return { success: true, data: { matched: { ref: match.refId, role: match.role, name: match.name, score: match.score }, actionResult: `clicked [${match.refId}]` } };
 }
 async function handleFindAndType(action) {
+  assignInteractiveRefs();
   const match = findBestMatch(action.name, action.role, action.text);
   if (!match)
-    return { success: false, error: "no matching element found (score < 30)" };
+    return NO_EXACT_MATCH;
+  if ("error" in match)
+    return match;
   const typeResult = await handleInputText({ type: "input_text", ref: match.refId, text: action.inputText, clear: action.clear, sensitive: action.sensitive });
   return { ...typeResult, data: { matched: { ref: match.refId, role: match.role, name: match.name, score: match.score }, actionResult: typeResult } };
 }
 async function handleFindAndCheck(action) {
+  assignInteractiveRefs();
   const match = findBestMatch(action.name, action.role, action.text);
   if (!match)
-    return { success: false, error: "no matching element found (score < 30)" };
+    return NO_EXACT_MATCH;
+  if ("error" in match)
+    return match;
   const checkResult = await handleCheck({ type: "check", ref: match.refId, checked: action.checked });
-  return { success: true, data: { matched: { ref: match.refId, role: match.role, name: match.name, score: match.score }, actionResult: checkResult } };
+  return { ...checkResult, data: { matched: { ref: match.refId, role: match.role, name: match.name, score: match.score }, actionResult: checkResult } };
 }
 
 // extension/src/content/scene/adaptive.ts
@@ -4695,24 +5186,20 @@ var googleDocsProfile = {
 // extension/src/content/scene/profiles/google-slides.ts
 init_ops();
 init_sensitive();
-var FILMSTRIP_ID = /^filmstrip-slide-(\d+)-(gd[a-z0-9_-]+)$/i;
+var FILMSTRIP_ID = /^filmstrip-slide-(\d+)-(.+)$/;
 function gatherSlides() {
-  const all = Array.from(document.querySelectorAll('g[id^="filmstrip-slide-"]'));
   const byIndex = new Map;
-  for (const g of all) {
-    if (g.id.endsWith("-bg"))
+  for (const wrapper of Array.from(document.querySelectorAll("g.punch-filmstrip-thumbnail"))) {
+    const pageId = wrapper.getAttribute("data-slide-page-id");
+    const g = Array.from(wrapper.querySelectorAll('g[id^="filmstrip-slide-"]')).find((el) => FILMSTRIP_ID.exec(el.id)?.[2] === pageId);
+    if (!pageId || !g)
       continue;
-    const m = g.id.match(FILMSTRIP_ID);
-    if (!m)
-      continue;
-    const index = parseInt(m[1], 10);
+    const index = parseInt(FILMSTRIP_ID.exec(g.id)[1], 10);
     if (byIndex.has(index))
       continue;
     const rect = boundingBox(g);
     const img = g.querySelector("image");
     const blob = img ? img.getAttribute("xlink:href") || img.getAttribute("href") || undefined : undefined;
-    const wrapper = g.closest("g.punch-filmstrip-thumbnail");
-    const pageId = wrapper?.getAttribute("data-slide-page-id") || undefined;
     byIndex.set(index, { index, id: g.id, rect, blobUrl: blob, pageId });
   }
   const out = Array.from(byIndex.values()).sort((a, b) => a.index - b.index);
@@ -4729,10 +5216,10 @@ function gatherSlides() {
 function currentSlideId() {
   try {
     const h = window.location.hash;
-    const m = h.match(/slide=id\.([A-Za-z0-9_]+)/);
+    const m = h.match(/slide=id\.([\w:-]+)/);
     if (m) {
       const pageId = m[1];
-      if (pageId === "p") {
+      if (pageId === "p" && !document.querySelector('g.punch-filmstrip-thumbnail[data-slide-page-id="p"]')) {
         const firstThumb = document.querySelector("g.punch-filmstrip-thumbnail");
         return firstThumb?.getAttribute("data-slide-page-id") || null;
       }
@@ -4787,9 +5274,9 @@ var googleSlidesProfile = {
   },
   slideGoto(index) {
     const slides = gatherSlides();
-    if (index < 0 || index >= slides.length)
-      return { success: false, error: `slide index ${index} out of range (0..${slides.length - 1})` };
-    const target = slides[index];
+    const target = slides.find((s) => s.index === index);
+    if (!target)
+      return { success: false, error: `slide index ${index} out of range: the page has ${slides.length ? `slides ${slides.map((s) => s.index).join(", ")}` : "no slides"} loaded` };
     const filmstripGroup = document.getElementById(target.id);
     if (!filmstripGroup)
       return { success: false, error: `slide ${target.id} not in DOM` };
@@ -4808,7 +5295,7 @@ var googleSlidesProfile = {
     }
   },
   notes(slideIndex) {
-    const paragraphs = Array.from(document.querySelectorAll('[id^="speakernotes-i"][id*="paragraph"]'));
+    const paragraphs = Array.from(document.querySelectorAll('[id^="speakernotes-"][id*="-paragraph-"]'));
     if (paragraphs.length === 0) {
       const notesContainer = document.getElementById("speakernotes") || document.getElementById("speakernotes-workspace");
       if (notesContainer)
@@ -5062,10 +5549,18 @@ function canvasSlideCurrent(profileOverride) {
     return { success: false, error: `profile '${p.name}' does not support slideCurrent()`, profile: p.name };
   return wrap(p, () => p.slideCurrent());
 }
-function canvasSlideGoto(index, profileOverride) {
+function openSlide(p) {
+  const s = p.slideCurrent?.();
+  return s?.current === true ? s.index : undefined;
+}
+function canvasSlideGoto(target, profileOverride, relative) {
   const p = detectProfile(profileOverride);
   if (!p.slideGoto)
     return { success: false, error: `profile '${p.name}' does not support slideGoto()`, profile: p.name };
+  const open = relative ? openSlide(p) : undefined;
+  if (relative && open === undefined)
+    return { success: false, error: "cannot tell which slide is open, so nothing was moved; run 'interceptor scene slide goto <n>'", profile: p.name };
+  const index = open === undefined ? target : open + (relative === "prev" ? -1 : 1);
   const r = p.slideGoto(index);
   if (!r.success)
     return { success: false, error: r.error || "slideGoto failed", profile: p.name };
@@ -5075,6 +5570,10 @@ function canvasNotes(slideIndex, profileOverride) {
   const p = detectProfile(profileOverride);
   if (!p.notes)
     return { success: false, error: `profile '${p.name}' does not support notes()`, profile: p.name };
+  const open = slideIndex === undefined ? undefined : openSlide(p);
+  if (slideIndex !== undefined && open !== slideIndex) {
+    return { success: false, error: `${open === undefined ? "cannot tell which slide is open" : `slide ${open} is open, not slide ${slideIndex}`}, and only the open slide's notes can be read; run 'interceptor scene slide goto ${slideIndex}' first`, profile: p.name };
+  }
   return wrap(p, () => p.notes(slideIndex));
 }
 function canvasHit(x, y, profileOverride) {
@@ -5181,7 +5680,7 @@ async function handleCanvasAction(action) {
       case "scene_slide_current":
         return canvasSlideCurrent(profileOverride);
       case "scene_slide_goto":
-        return canvasSlideGoto(action.index, profileOverride);
+        return canvasSlideGoto(action.index, profileOverride, action.relative);
       case "scene_notes":
         return canvasNotes(action.slideIndex, profileOverride);
       case "scene_render": {
@@ -5201,6 +5700,7 @@ async function handleCanvasAction(action) {
 // extension/src/content/dom-screenshot.ts
 init_input_simulation();
 init_deep_query();
+init_sensitive();
 var TRANSPARENT_1PX = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGBgAAAABQABh6FO1AAAAABJRU5ErkJggg==";
 var SKIP_TAGS2 = new Set(["script", "noscript", "style", "link", "meta", "template", "iframe", "object", "embed"]);
 function extractUrls(cssValue) {
@@ -5263,6 +5763,27 @@ function inlineComputedStyle(srcEl, cloneEl, collect) {
       collect.urls.add(u);
   }
 }
+var DOTS = "•".repeat(8);
+function showFieldState(tag, el, clone) {
+  if (tag === "option") {
+    clone.toggleAttribute("selected", el.selected);
+    return;
+  }
+  if (tag !== "input" && tag !== "textarea")
+    return;
+  const { type, value, checked } = el;
+  if (type === "checkbox" || type === "radio") {
+    clone.toggleAttribute("checked", checked);
+    return;
+  }
+  if (type === "file")
+    return;
+  const shown = isSensitive(el) ? value && DOTS : value;
+  if (tag === "textarea")
+    clone.textContent = shown;
+  else if (shown || clone.hasAttribute("value"))
+    clone.setAttribute("value", shown);
+}
 function buildStyledClone(src, collect) {
   if (src.nodeType === Node.TEXT_NODE)
     return src.cloneNode(false);
@@ -5300,6 +5821,9 @@ function buildStyledClone(src, collect) {
       collect.urls.add(url);
     }
   }
+  showFieldState(tag, el, c);
+  if (tag === "textarea")
+    return c;
   const kids = el.childNodes;
   for (let i = 0;i < kids.length; i++) {
     const cc = buildStyledClone(kids[i], collect);
@@ -5307,6 +5831,11 @@ function buildStyledClone(src, collect) {
       c.appendChild(cc);
   }
   return c;
+}
+function pageBackdrop() {
+  const scheme = getComputedStyle(document.documentElement).colorScheme || "";
+  const dark = scheme.includes("dark") && (!scheme.includes("light") || matchMedia("(prefers-color-scheme: dark)").matches);
+  return dark ? "#121212" : "#ffffff";
 }
 async function nativeRenderToDataUrl(node, o) {
   const collect = { imgJobs: [], bgJobs: [], urls: new Set };
@@ -5351,6 +5880,10 @@ async function nativeRenderToDataUrl(node, o) {
   const ctx = canvas.getContext("2d");
   if (!ctx)
     throw new Error("2d canvas context unavailable");
+  if (o.format === "jpeg") {
+    ctx.fillStyle = pageBackdrop();
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
   if (o.crop) {
     ctx.drawImage(img, -Math.round(o.crop.x * o.pixelRatio), -Math.round(o.crop.y * o.pixelRatio), fullW, fullH);
   } else {
@@ -5473,7 +6006,7 @@ if (!__interceptorContentAlreadyLoaded)
 if (!__interceptorContentAlreadyLoaded)
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg.type === "execute_action") {
-      handleAction(msg.action).then(sendResponse).catch((err) => sendResponse({ success: false, error: err.message }));
+      handleAction(msg.action).then((result) => sendResponse(result?.success && (msg.action?.withTitle === true || msg.action?.withPage === true) ? { ...result, ...msg.action.withTitle === true ? { title: document.title } : {}, ...msg.action.withPage === true ? documentFacts() : {} } : result)).catch((err) => sendResponse({ success: false, error: err.message }));
       return true;
     }
     if (msg.type === "get_state") {
@@ -5610,8 +6143,11 @@ async function executeAction(action) {
         return handleTableData(action);
       case "page_info":
         return handlePageInfo(action);
+      case "painted_frames":
+        return handlePaintedFrames(action);
       case "get_a11y_tree": {
-        const maxDepth = action.depth || 15;
+        const FULL_DEPTH = 15;
+        const maxDepth = action.depth || FULL_DEPTH;
         const filter = action.filter || "interactive";
         const maxChars = action.maxChars || 50000;
         const includeStyle = action.includeStyle === true;
@@ -5624,9 +6160,11 @@ async function executeAction(action) {
         const treeOutput = buildA11yTree(root || document.body, 0, maxDepth, filter, includeStyle, treeFormat, { viewport: action.viewport === true });
         const truncated = treeOutput.length > maxChars ? treeOutput.slice(0, maxChars) + `
 ... (tree truncated at ${maxChars} chars: pass --viewport for what is on screen, scope with 'read e<ref>', or raise INTERCEPTOR_TREE_MAX_CHARS)` : treeOutput;
+        const draw = (format) => buildA11yTree(document.body, 0, FULL_DEPTH, filter, false, format === "compact" ? "compact" : "verbose", { viewport: action.viewport === true });
+        const remembered = wantsTarget || maxDepth === FULL_DEPTH && !includeStyle ? treeOutput : draw(treeFormat);
         setDomDirty(false);
         cacheSnapshot();
-        const treeAdded = wantsTarget ? null : newTreeLines(`${filter}|${treeFormat}|${action.viewport === true}`, treeOutput);
+        const treeAdded = wantsTarget ? null : newTreeLines(`${filter}|${action.viewport === true}`, treeFormat, remembered, draw);
         return { success: true, data: truncated, ...treeAdded ? { treeAdded } : {} };
       }
       case "diff": {

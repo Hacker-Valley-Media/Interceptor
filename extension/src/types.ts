@@ -26,6 +26,7 @@ export type Action =
   | { type: "storage_get"; keys?: string[] }
   | { type: "storage_set"; data: Record<string, unknown> }
   | { type: "headers_modify"; rules: HeaderRule[] }
+  | { type: "headers_modify_scoped"; rules: HeaderRule[]; domain: string }
   | { type: "focus"; index?: number; ref?: string }
   | { type: "hover"; index?: number; ref?: string; fromX?: number; fromY?: number; steps?: number }
   | { type: "drag"; index?: number; ref?: string; fromX: number; fromY: number; toX: number; toY: number; steps?: number; duration?: number }
@@ -37,8 +38,8 @@ export type Action =
   | { type: "get_a11y_tree"; depth?: number; filter?: "interactive" | "all"; maxChars?: number; includeStyle?: boolean; index?: number; ref?: string; frameId?: number }
   | { type: "diff" }
   | { type: "find_element"; query: string; role?: string; limit?: number; mode?: "hybrid" | "text" | "elements" }
-  | { type: "dblclick"; index?: number; ref?: string; x?: number; y?: number }
-  | { type: "rightclick"; index?: number; ref?: string; x?: number; y?: number }
+  | { type: "dblclick"; index?: number; ref?: string; semantic?: { role: string; name: string }; name?: string; role?: string; x?: number; y?: number }
+  | { type: "rightclick"; index?: number; ref?: string; semantic?: { role: string; name: string }; name?: string; role?: string; x?: number; y?: number }
   | { type: "check"; index?: number; ref?: string; checked?: boolean }
   | { type: "scroll_to"; index?: number; ref?: string }
   | { type: "attr_get"; index?: number; ref?: string; selector?: string; name: string }

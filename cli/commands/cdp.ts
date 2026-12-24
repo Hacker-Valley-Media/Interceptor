@@ -16,8 +16,19 @@ import {callDesktopProvider} from "../../daemon/desktop-provider"
 
 type Action = { type: string; [key: string]: unknown }
 
+function options(args: string[]): string[] {
+  const end = args.indexOf("--")
+  return end === -1 ? args : args.slice(0, end)
+}
+
+function positional(args: string[], index: number): string | undefined {
+  const end = args.indexOf("--")
+  if (end !== -1 && end <= index) return args[index + 1]
+  return args[index]?.startsWith("--") ? undefined : args[index]
+}
+
 function flagValue(args: string[], flag: string): string | undefined {
-  const idx = args.indexOf(flag)
+  const idx = options(args).indexOf(flag)
   if (idx === -1) return undefined
   const v = args[idx + 1]
   if (!v || v.startsWith("--")) return undefined
@@ -25,7 +36,25 @@ function flagValue(args: string[], flag: string): string | undefined {
 }
 
 function hasFlag(args: string[], flag: string): boolean {
-  return args.includes(flag)
+  return options(args).includes(flag)
+}
+
+function launchPort(args: string[], flag: string): number | undefined {
+  const opts = options(args)
+  const tokens = opts.filter(arg => arg === flag || arg.startsWith(flag + "="))
+  if (tokens.length > 1) {
+    console.error(`error: ${flag} may only be supplied once`)
+    process.exit(1)
+  }
+  const token = tokens[0]
+  if (!token) return undefined
+  const raw = token === flag ? flagValue(opts, flag) : token.slice(flag.length + 1)
+  const port = Number(raw)
+  if (!/^\d+$/.test(raw ?? "") || port < 1 || port > 65535) {
+    console.error(`error: ${flag} must be an integer 1..65535`)
+    process.exit(1)
+  }
+  return port
 }
 
 function unwrap(resp: DaemonResponse): DaemonResult {
@@ -106,7 +135,7 @@ export async function runCdpCommand(
   const jsonMode = opts.jsonMode === true
   const contextId = opts.contextId ?? flagValue(filtered, "--context")
 
-  if (!sub || sub === "help" || sub === "--help" || sub === "-h") {
+  if (!sub || sub === "help" || options(commandArgs).some(arg => arg === "--help" || arg === "-h")) {
     console.log(family === "app" ? APP_HELP : CDP_HELP)
     return
   }
@@ -144,8 +173,8 @@ async function runCdp(sub: string, args: string[], contextId: string | undefined
       return
     }
     case "attach": {
-      const targetId = args[2]
-      if (!targetId || targetId.startsWith("--")) { console.error("error: macos cdp attach requires a targetId"); process.exit(1) }
+      const targetId = positional(args, 2)
+      if (!targetId) { console.error("error: macos cdp attach requires a targetId"); process.exit(1) }
       emitExit(await send({ type: "cdp_attach", targetId, contextId }, contextId), jsonMode)
       return
     }
@@ -158,9 +187,9 @@ async function runCdp(sub: string, args: string[], contextId: string | undefined
       return
     }
     case "raw": {
-      const method = args[2]
-      if (!method || method.startsWith("--")) { console.error("error: macos cdp raw requires a method"); process.exit(1) }
-      const params = args[3] && !args[3].startsWith("--") ? args[3] : undefined
+      const method = positional(args, 2)
+      if (!method) { console.error("error: macos cdp raw requires a method"); process.exit(1) }
+      const params = positional(args, 3)
       emitExit(await send({ type: "cdp_raw", method, params, contextId }, contextId), jsonMode)
       return
     }
@@ -169,17 +198,16 @@ async function runCdp(sub: string, args: string[], contextId: string | undefined
       return
     }
     case "launch": {
-      const app = args[2]
-      if (!app || app.startsWith("--")) { console.error("error: macos cdp launch requires an app name"); process.exit(1) }
-      const port = flagValue(args, "--port")
+      const app = positional(args, 2)
+      if (!app) { console.error("error: macos cdp launch requires an app name"); process.exit(1) }
+      const port = launchPort(args, "--port")
+      const inspectPort = launchPort(args, "--inspect-port")
       if (!hasFlag(args, "--confirm")) {
-        const rerun = `interceptor ${process.argv.includes("desktop") ? "desktop" : "macos"} cdp launch ${/\s/.test(app) ? JSON.stringify(app) : app}${port ? ` --port ${port}` : ""} --confirm`
+        const rerun = `interceptor ${process.argv.includes("desktop") ? "desktop" : "macos"} cdp launch ${/\s/.test(app) ? JSON.stringify(app) : app}${port ? ` --port ${port}` : ""}${inspectPort ? ` --inspect-port ${inspectPort}` : ""} --confirm`
         emitExit({ success: false, code: "invalid_request", error: `relaunching "${app}" quits it and loses any unsaved state; nothing was launched. Re-run with --confirm to proceed: ${rerun}`, data: { confirmRequired: true, remediation: rerun } }, jsonMode)
         return
       }
-      const inspectPort = flagValue(args, "--inspect-port")
-      emitExit(await send({ type: "cdp_launch", app, port: port ? Number(port) : undefined,
-        inspectPort: inspectPort ? Number(inspectPort) : undefined, confirm: true }), jsonMode)
+      emitExit(await send({ type: "cdp_launch", app, port, inspectPort, confirm: true }), jsonMode)
       return
     }
     default:
@@ -191,7 +219,7 @@ async function runCdp(sub: string, args: string[], contextId: string | undefined
 async function runApp(sub: string, args: string[], contextId: string | undefined, jsonMode: boolean): Promise<void> {
   switch (sub) {
     case "attach": {
-      const app = args[2] && !args[2].startsWith("--") ? args[2] : undefined
+      const app = positional(args, 2)
       const pidStr = flagValue(args, "--pid")
       const pid = pidStr ? Number(pidStr) : undefined
       if (pidStr && (!/^\d+$/.test(pidStr) || !Number.isSafeInteger(pid) || pid! < 1 || pid! > 0xffffffff)) { console.error("error: --pid must be a positive32-bit integer"); process.exit(1) }
@@ -232,8 +260,9 @@ async function runApp(sub: string, args: string[], contextId: string | undefined
       return
     }
     case "detach": {
-      const app = args[2] && !args[2].startsWith("--") ? args[2] : undefined
-      emitExit(await send({ type: "app_detach", app, contextId }, contextId), jsonMode)
+      const app = positional(args, 2)
+      const target = app ? undefined : contextId
+      emitExit(await send({ type: "app_detach", app, contextId: target }, target), jsonMode)
       return
     }
     case "status": {

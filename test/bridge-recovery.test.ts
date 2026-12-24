@@ -113,6 +113,9 @@ describe("bridge recovery layout", () => {
     expect(error).toContain("launchctl bootstrap")
     expect(error).toContain(systemLaunchAgent)
     expect(error).toContain("log out and back in")
+    // bootstrap starts the helper; `kickstart -k` after it would kill that one.
+    expect(error).toContain("launchctl kickstart gui/")
+    expect(error).not.toContain("kickstart -k")
   })
 
   test("pkg full install with plist already bootstrapped falls back to kickstart guidance", () => {
@@ -183,15 +186,17 @@ describe("bridge disconnect fails in-flight requests (issue #222)", () => {
     expect(failPendingBridgeRequests(pending)).toBe(2)
     expect(pending.size).toBe(0)
 
-    const cli = JSON.parse(cliWrites[0]) as { id: string; result: { success: boolean; error: string } }
+    const cli = JSON.parse(cliWrites[0]) as { id: string; result: { success: boolean; code: string; error: string } }
     expect(cli.id).toBe("req-cli")
     expect(cli.result.success).toBe(false)
+    expect(cli.result.code).toBe("bridge_lost")
     expect(cli.result.error).toContain("macos_compound")
     expect(cli.result.error).toContain("bridge disconnected")
 
-    const agent = JSON.parse(agentSends[0]) as { id: string; result: { success: boolean; error: string } }
+    const agent = JSON.parse(agentSends[0]) as { id: string; result: { success: boolean; code: string; error: string } }
     expect(agent.id).toBe("req-agent")
     expect(agent.result.success).toBe(false)
+    expect(agent.result.code).toBe("bridge_lost")
     expect(agent.result.error).toContain("macos_tree")
 
     await new Promise((resolve) => setTimeout(resolve, 40))
@@ -208,6 +213,16 @@ describe("bridge disconnect fails in-flight requests (issue #222)", () => {
     expect(msg).toContain("interceptor status")
     expect(msg).toContain("~/Library/Logs/DiagnosticReports/interceptor-bridge-*.ips")
     expect(msg).not.toContain("TCC")
+  })
+
+  test("disconnect error says what was seen: no reply, outcome unknown, verify before retrying", () => {
+    const msg = formatBridgeDisconnectedError("macos_compound")
+    // `interceptor live` prints the first sentence alone, so it has to carry the facts.
+    expect(msg.split(". ")[0]).toBe("bridge disconnected while handling 'macos_compound': no reply was received, so whether the action ran is unknown")
+    expect(msg).toContain("verify the result before retrying")
+    expect(msg).toContain("If you suspect a crash")
+    // The daemon saw a closed connection. It did not see an exit, a report, a reconnect or a restart.
+    for (const claim of ["exited or crashed", "the report is in", "reconnects as soon as", "restarts it", "retry in a few seconds"]) expect(msg).not.toContain(claim)
   })
 })
 

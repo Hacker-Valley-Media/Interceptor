@@ -5,6 +5,7 @@ import {
   removeTabsAndEmptiedGroups, removeTabsLater
 } from "./tab-group"
 import { routeAction } from "./router"
+import { holdsDialogAction } from "./dialog-policy"
 import { needsTab } from "./no-tab-actions"
 import { isReadAction, TAB_FREE_ACTIONS } from "./read-actions"
 import { resolveWorkingTabId } from "./resolve-tab"
@@ -300,7 +301,7 @@ export async function handleDaemonMessage(msg: {
       // scope (or --any-tab) falls through to the active-tab path below
       // instead — that IS the pre-derivation behavior for a bare call, and
       // hard-failing here broke read-the-user's-tab workflows.
-      fail(`group '${groupLabel}' has no tabs — open one with 'interceptor open <url> --group ${groupLabel}', pass --any-tab to target the active tab, or set INTERCEPTOR_GROUP= (empty) to opt out of group scoping`)
+      fail(`group '${groupLabel}' has no tabs. Open one with 'interceptor open <url> --group ${groupLabel}'.`)
       return
     }
   }
@@ -357,7 +358,11 @@ export async function handleDaemonMessage(msg: {
       // showing before Interceptor's own switch. The user's tab is never
       // persisted as an auto-target below.
       switchBack = action.type === "tab_switch" && await consumeSwitchBack(tabId, groupLabel)
-      if (!switchBack) {
+      // A dialog action passed this gate when it was armed, and its id shows it is that one. Its answers are
+      // handed back even when the page has closed its tab since. That tab is nobody's next target.
+      const ownDialogs = action.type === "dialog_collect" && holdsDialogAction(tabId, action.id)
+      if (ownDialogs) action.keepTarget = true
+      if (!switchBack && !ownDialogs) {
         fail(softFallbackRefusal ?? membershipError)
         return
       }

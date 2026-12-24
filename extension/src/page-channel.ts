@@ -12,6 +12,8 @@ const prefix = typeof __INTERCEPTOR_CHANNEL__ === "string" ? __INTERCEPTOR_CHANN
 
 export const CH = {
   net: `${prefix}.n`,
+  captureRequest: `${prefix}.br`,
+  captureReply: `${prefix}.ba`,
   headers: `${prefix}.h`,
   pageComm: `${prefix}.p`,
   sse: `${prefix}.s`,
@@ -37,6 +39,8 @@ export const CH = {
   keepalive: `${prefix}.k`,
   canvasObserver: `${prefix}.ob`,
   ttPolicy: `${prefix}.t`,
+  dialog: `${prefix}.dg`,
+  dialogOff: `${prefix}.dx`,
 } as const
 
 // Trusted Types policy names (observable in CSP violation reports), unbranded.

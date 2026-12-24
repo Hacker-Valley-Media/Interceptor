@@ -4,8 +4,17 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
 
 import { COMMAND_SPECS } from "../cli/manifest"
-import { buildServer } from "../cli/mcp/server"
+import { buildServer, rawRoute, sessionFlags } from "../cli/mcp/server"
 import { withGlobalFlags } from "../cli/mcp/adapter"
+
+describe("interceptor_raw routing", () => {
+  test("a macro call reaches the surface the manifest lists it on", () => {
+    const listed = COMMAND_SPECS.find(spec => spec.name === "macro")?.surface
+    expect(listed).toBe("local")
+    expect(rawRoute(["macro", "run", "x"])).toEqual({ surface: "local", verb: "macro", rest: ["run", "x"] })
+    expect(rawRoute(["macos", "click"])).toEqual({ surface: "macos", verb: "click", rest: [] })
+  })
+})
 
 describe("buildServer", () => {
   test("new manifest entries do not expand typed menus or browser steps", async () => {
@@ -36,6 +45,41 @@ describe("buildServer", () => {
       }
     } finally {
       COMMAND_SPECS.splice(COMMAND_SPECS.indexOf(extra), 1)
+    }
+  })
+
+  test("iOS screenshot destinations require allowance and confirmation even through MCP", async () => {
+    const previous = process.env.INTERCEPTOR_MCP_ALLOW
+    const spawn = spyOn(Bun, "spawn").mockImplementation(() => ({
+      stdout: new Response("{}").body, stderr: new Response("").body, exited: Promise.resolve(0),
+    }) as ReturnType<typeof Bun.spawn>)
+    try {
+      for (const allow of ["", "destructive"]) {
+        process.env.INTERCEPTOR_MCP_ALLOW = allow
+        const server = buildServer("darwin")
+        const client = new Client({ name: "screenshot-policy", version: "1" })
+        const [a, b] = InMemoryTransport.createLinkedPair()
+        try {
+          await server.connect(a); await client.connect(b)
+          const read = (args: string[]) => client.callTool({ name: "interceptor_read", arguments: { surface: "ios", verb: "screenshot", args } })
+          assert.notEqual((await read([])).isError, true)
+          for (const args of [["--out", "fixture.jpg"], ["--out=fixture.jpg"]]) {
+            const before = spawn.mock.calls.length
+            assert.equal((await read(args)).isError, true)
+            assert.equal(spawn.mock.calls.length, before)
+            for (const confirm of [false, true]) {
+              const permitted = allow === "destructive" && confirm
+              const result = await client.callTool({ name: "interceptor_ios", arguments: { verb: "screenshot", args, confirm } })
+              assert.equal(result.isError === true, !permitted)
+              assert.equal(spawn.mock.calls.length - before, Number(permitted))
+            }
+          }
+        } finally { await client.close(); await server.close() }
+      }
+    } finally {
+      if (previous === undefined) delete process.env.INTERCEPTOR_MCP_ALLOW
+      else process.env.INTERCEPTOR_MCP_ALLOW = previous
+      spawn.mockRestore()
     }
   })
 
@@ -108,6 +152,11 @@ describe("buildServer", () => {
         [["--frame=0", "--json", "ios", "eval", "1+1"], /arbitrary-exec/],
         [["--json", "--tab", "42", "eval", "1+1"], /arbitrary-exec/],
         [["--json", "desktop", "fs", "write", "/owned.txt", "value"], /destructive/],
+        // A macro run plays ungated child steps, and rm / save --force lose a file: raw reaches the same gates as the manifest's local verb.
+        [["macro", "run", "sort-newest"], /arbitrary-exec/],
+        [["--json", "--group", "owned", "macro", "run", "sort-newest", "--here"], /arbitrary-exec/],
+        [["macro", "rm", "sort-newest"], /destructive/],
+        [["macro", "save", "sort-newest", "sid-1", "--force"], /destructive/],
       ] as [string[], RegExp][]) {
         const result = await client.callTool({ name: "interceptor_raw", arguments: { args, confirm: true } })
         assert.equal(result.isError, true)
@@ -255,6 +304,17 @@ describe("buildServer", () => {
 
   test("browser verb menu is non-empty (enum source of truth)", () => {
     expect(COMMAND_SPECS.filter(c => c.surface === "browser").length).toBeGreaterThan(20)
+  })
+
+  test("macro and run replays carry the MCP session's group, other local verbs do not", () => {
+    expect(withGlobalFlags(["macro", "run", "x", "--here"], sessionFlags("local", "macro", { group: "mcp-9" })))
+      .toEqual(["macro", "run", "x", "--here", "--group", "mcp-9"])
+    expect(withGlobalFlags(["run", "f.plan"], sessionFlags("local", "run", { group: "mcp-9" }))).toEqual(["run", "f.plan", "--group", "mcp-9"])
+    expect(withGlobalFlags(["status"], sessionFlags("local", "status", { group: "mcp-9" }))).toEqual(["status"])
+  })
+
+  test("a replay that opts out with --shared-group is not given the session group", () => {
+    expect(withGlobalFlags(["run", "f.plan", "--shared-group"], sessionFlags("local", "run", { group: "mcp-9" }))).toEqual(["run", "f.plan", "--shared-group"])
   })
 
   test("MCP keeps its explicit hard group instead of relying on host session scope", () => {

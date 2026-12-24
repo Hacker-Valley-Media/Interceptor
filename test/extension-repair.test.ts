@@ -237,7 +237,25 @@ describe("installer hooks", () => {
       expect(block).toContain('if [[ -n "$TARGET_UID" && -n "$TARGET_HOME" && "$FIRST_INSTALL" == 0 ]]; then')
       expect(block).toContain('/bin/launchctl asuser "$TARGET_UID" /usr/bin/sudo -u "$TARGET_USER"')
       expect(block).toContain("/usr/local/bin/interceptor diagnose extension --prompt")
-      expect(block).toContain("|| true")
+      // A check that never comes back: macOS can keep one waiting on a browser's folder.
+      const run = (check: string, tries: number) => {
+        const script = block.replace(/\/bin\/launchctl asuser[\s\S]*?--prompt/, () => check).replace("{1..40}", `{1..${tries}}`)
+        expect(script).toContain(check)
+        const started = performance.now()
+        const { status, stdout } = spawnSync("/bin/bash", ["-euo", "pipefail", "-c", `${script}\necho went on`], { encoding: "utf8", env: { TARGET_UID: "501", TARGET_USER: "me", TARGET_HOME: "/tmp", FIRST_INSTALL: "0", INSTALL_LOG_PATH: "/dev/null" } })
+        return { status, stdout, ms: performance.now() - started }
+      }
+      const stuck = run("/bin/sleep 30", 4)
+      expect([stuck.status, stuck.stdout]).toEqual([0, "went on\n"])
+      expect(stuck.ms).toBeLessThan(6000)
+      // macOS ends what the script started when the script ends, so a check that does answer is waited for.
+      const done = `/tmp/interceptor-check-${process.pid}-${pkg}`
+      try {
+        const answered = run(`/bin/bash -c 'sleep 1; touch ${done}'`, 40)
+        expect([answered.status, answered.stdout, existsSync(done)]).toEqual([0, "went on\n", true])
+        expect(answered.ms).toBeLessThan(6000)
+        expect(run("/usr/bin/false", 40).status).toBe(0)
+      } finally { rmSync(done, { force: true }) }
     })
     test(`${pkg} first install opens the welcome window, the store tab only if the CLI cannot run`, () => {
       const script = readFileSync(resolve(import.meta.dir, `../scripts/release/postinstall-${pkg}`), "utf8")

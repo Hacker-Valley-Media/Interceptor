@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { fileURLToPath } from "node:url"
 import { readFileSync } from "node:fs"
 import vm from "node:vm"
 import { CH } from "../extension/src/page-channel"
@@ -9,7 +10,7 @@ import { isReadAction } from "../extension/src/background/read-actions"
 // script, and the background; how the page-world bundles are built; and the
 // check that keeps Interceptor out of other sites' frames.
 
-const ROOT = new URL("../", import.meta.url).pathname
+const ROOT = fileURLToPath(new URL("../", import.meta.url))
 const buildSh = readFileSync(`${ROOT}scripts/build.sh`, "utf8")
 
 describe("page channel", () => {

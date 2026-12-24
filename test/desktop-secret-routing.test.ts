@@ -53,7 +53,7 @@ test('neutral credentials use daemon IPC while native actions retain the client 
   const result=JSON.parse(readFileSync(resultPath,'utf8'))
   expect(result.secret.result).toEqual({success:true,data:{backend:'owned-daemon-fixture'}})
   expect(result.frontmost.result).toEqual({success:true,data:null})
-  expect(result.daemonActions).toEqual([{type:'desktop_secret',sub:'status'},...result.credentialActions])
+  expect(result.daemonActions).toEqual([{type:'desktop_secret',sub:'status'},...result.credentialActions.map((a:{type:string})=>a.type==='ios_login'?{...a,deadlineMs:expect.any(Number)}:a)])
   expect(result.authenticated).toEqual(Array(result.daemonActions.length).fill(true))
   expect(result.missingLock.code).toBe('not_installed');expect(result.missingLock.error).toContain('daemon credential authentication is unavailable')
   expect(result.nativeActions).toEqual([{type:'desktop_hello'},{type:'desktop_frontmost'}])

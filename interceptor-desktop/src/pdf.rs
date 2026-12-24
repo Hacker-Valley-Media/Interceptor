@@ -78,7 +78,7 @@ impl Engine{fn load()->Result<Self>{
         if cookie.is_null(){return Err(native("PDF helper runtime directory could not be registered"));}
         DllDirectory(cookie)
     };
-    let b=Pdfium::bind_to_library(&path).map_err(|_|failure("version_mismatch","PDFium library cannot supply the selected 7881 API"))?;
+    let b=Pdfium::bind_to_library(&path).map_err(|_|failure("version_mismatch","PDFium library cannot supply the selected 8179 API"))?;
     unsafe{b.FPDF_InitLibrary();b.FPDF_SetSandBoxPolicy(0,0);}Ok(Self{b,#[cfg(windows)]_directory:directory})
 }}
 macro_rules! handle{($name:ident,$raw:ty,$close:ident)=>{struct $name<'a>{b:&'a dyn PdfiumLibraryBindings,raw:$raw}impl Drop for $name<'_>{fn drop(&mut self){unsafe{self.b.$close(self.raw);}}}};}
@@ -279,7 +279,7 @@ pub fn dispatch(a:&Value)->Value{
     let mutating=["forms_set","annotate","strip","merge","split"].contains(&a["sub"].as_str().unwrap());
     crate::thumbnail::image_helper("--pdf-engine",&json!({"action":a,"save":mutating}),Instant::now()+Duration::from_secs(30)).map(success).unwrap_or_else(|error|error)
 }
-pub fn capability(session:&str)->Value{json!({"operation":"pdf","compiled":true,"present":true,"effective":false,"background":"semantic","permission":"not_applicable","session":session,"provider":"interceptor-desktop-rust","versions":{"contract":"1","bindings":"pdfium-render0.9.4","api":"7881"},"limits":["30s disposable helper; 512 MiB address-space/job limit; 64 MiB sources; 4096 pages/annotations; 1 MiB metadata; 6 MB saved documents.","String writes cover text, choice, checkbox and radio widgets. Push buttons, signatures and XFA are unsupported string-value targets.","Requires a pinned licensed bundled PDFium 7881 library or explicit library/hash configuration. Installed runtime and document qualification remain open."],"reason":"Source implementation is present; effective runtime qualification remains false. Missing or changed assets are refused by the actual loader."})}
+pub fn capability(session:&str)->Value{json!({"operation":"pdf","compiled":true,"present":true,"effective":false,"background":"semantic","permission":"not_applicable","session":session,"provider":"interceptor-desktop-rust","versions":{"contract":"1","bindings":"pdfium-render0.9.8","api":"8179"},"limits":["30s disposable helper; 512 MiB address-space/job limit; 64 MiB sources; 4096 pages/annotations; 1 MiB metadata; 6 MB saved documents.","String writes cover text, choice, checkbox and radio widgets. Push buttons, signatures and XFA are unsupported string-value targets.","Requires a pinned licensed bundled PDFium 8218 library or explicit library/hash configuration. Installed runtime and document qualification remain open."],"reason":"Source implementation is present; effective runtime qualification remains false. Missing or changed assets are refused by the actual loader."})}
 
 #[cfg(test)]mod tests{use super::*;
     #[test]fn bounded_pdf_requests_preserve_empty_field_values_and_reject_cross_operation_fields(){

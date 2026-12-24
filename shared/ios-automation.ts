@@ -3,6 +3,12 @@ export const IOS_AUTOMATION_OPS = new Set(["capabilities", "element", "key", "de
 export const IOS_PERMISSION_RESOURCES = ["contacts", "calendar", "reminders", "photos", "microphone", "camera", "media-library", "homekit", "focus", "local-network", "bluetooth", "location", "health", "tracking"] as const
 export type IosNativeTarget = { bundleId: string; identifier: string; label: string; type: number; rect?: { x: number; y: number; width: number; height: number } }
 
+export function iosClickRef(ref: unknown): string {
+  const plain = typeof ref === "string" ? ref.replace(/^\[(e\d+)\]$/, "$1") : ""
+  if (!/^e\d+$/.test(plain)) throw new Error("not a ref. Use e12 from ios tree or --x N --y N for a point.")
+  return plain
+}
+
 export function validateIosAutomation(a: Record<string, unknown>): string | undefined {
   const op = a.op
   if (typeof op !== "string" || !IOS_AUTOMATION_OPS.has(op)) return "unknown native iOS operation"
@@ -26,8 +32,9 @@ export function validateIosAutomation(a: Record<string, unknown>): string | unde
   if (op === "device") {
     if (!["open", "appearance", "orientation", "location", "siri", "present"].includes(String(a.action))) return "device requires open|appearance|orientation|location|siri|present"
     if (a.action === "open") {
-      if (!text(a.value) || /[\s\x00-\x1f]/.test(a.value)) return "open requires an absolute URL"
-      try { if (!new URL(a.value).protocol) return "open requires an absolute URL" } catch { return "open requires an absolute URL" }
+      const error = "open requires an absolute URL, for example https://example.com"
+      if (!text(a.value) || /[\s\x00-\x1f]/.test(a.value)) return error
+      try { new URL(a.value) } catch { return error }
     }
     if (a.action === "appearance" && !["light", "dark", "unspecified"].includes(String(a.value))) return "appearance requires light|dark|unspecified"
     if (a.action === "orientation" && !["portrait", "portrait-upside-down", "landscape-left", "landscape-right"].includes(String(a.value))) return "orientation requires portrait|portrait-upside-down|landscape-left|landscape-right"

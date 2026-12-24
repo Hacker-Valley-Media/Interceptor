@@ -17,6 +17,7 @@
     section { padding: 0 0 16px; border-bottom: 1px solid color-mix(in srgb, CanvasText 18%, transparent); }
     section + section { padding-top: 16px; }
     h2 { margin: 0 0 4px; font-size: 18px; }
+    h3 { margin: 14px 0 0; font-size: 14px; }
     time { color: color-mix(in srgb, CanvasText 65%, transparent); font-size: 12px; }
     ul { margin: 9px 0 0; padding-left: 20px; }
     p { margin: 9px 0 0; }
@@ -26,6 +27,206 @@
 </head>
 <body>
 <main>
+  <section data-sparkle-version="2.1.35">
+    <h2>Interceptor 2.1.35</h2>
+    <time datetime="2026-12-23">December 23, 2026</time>
+    <h3>Macros: do it once, run it again</h3>
+    <ul>
+      <li>Show Interceptor a task once and keep it under a name. Press Control+Option+5 on a Mac with the Full install. The Live pill opens into a tray. (A Full install now holds that key. <code>interceptor macro use --no-key</code> gives it back, and <code>--key</code> picks another.) Pick a browser tab, a window or the whole screen, and do the task. When you stop, the steps are there in plain words.</li>
+      <li>The microphone and network requests are extra switches, and both are off until you turn them on. What you say becomes notes on the steps. The sound itself is not kept. Of a request, only the method, the address and the status are kept.</li>
+      <li>Run a macro with one key, one click, a spoken sentence, or <code>interceptor macro run &lt;name&gt;</code>. Values that change each time, such as an amount, can be asked for at the start.</li>
+      <li>Interceptor asks before a step whose button says that it sends, buys or deletes, such as Submit, Pay or Delete. It reads English. For a page in another language, turn the question on for that step yourself. No flag skips that question, and no command can answer it. You answer it in the pill, or in the terminal you started the run in. You can turn the question off for one step.</li>
+      <li>Give a macro a finish text, and a run counts as done only when that text is on the page. Otherwise it says that it finished and could not confirm it.</li>
+      <li>When a page has changed, your own agent (Claude Code or Codex) looks for the control that took the old one's place. You see both and decide: use it once, use it and update the macro, or stop. The agent can do nothing else while it looks.</li>
+      <li>Every run that gets as far as its first step leaves a record. You choose how much it holds: the steps, the steps with pictures, or the steps with pictures and a video. It is sealed, so any later change shows. <code>interceptor macro export &lt;id&gt;</code> saves one zip file, for when someone wants to see that it was done. Unpack it and open index.html in any browser.</li>
+      <li>A record says what it could not see. When something covered the browser window, its video stands still, and the record marks that stretch. The pictures from then are drawn from the page, and say so.</li>
+      <li>Pictures and videos older than 30 days and step lists older than a year are deleted when a new record is made, unless you keep them. Macros, records and saved files stay on your Mac when you uninstall Interceptor.</li>
+      <li>After a recording, your agent gets the list of steps and the page's text, to write clearer names for the steps. When a page has changed, it gets the step and the names of the controls on the page. One switch in the setup, Let Claude Code help with the steps, covers both, and so does <code>interceptor macro use --no-describe</code>. With it off no agent is asked for either, and a run that cannot find a control stops and names the step.</li>
+      <li>Saved macros were designed and built by <strong>Trillium Smith</strong>, who sent them in as a contribution. The recorder, the tray and the records are built on that work. Thank you, Trillium.</li>
+    </ul>
+    <h3>Recording and replay</h3>
+    <ul>
+      <li>Interceptor no longer records the keys you type into a password field. Recordings made before are cleaned when they are read.</li>
+      <li><code>interceptor monitor export --plan</code> writes one line for each field you edited, instead of one for each key, and quotes values with line breaks, quotes or dollar signs so that they come back exactly.</li>
+      <li><code>dblclick</code>, <code>rightclick</code> and <code>select</code> find a control by its role and name on a page nobody has read yet, as <code>click</code> and <code>type</code> do.</li>
+      <li>Agents that use Interceptor as a tool server: <code>run</code> now stays in the session's own tab group, and its output is marked as page content.</li>
+    </ul>
+    <h3>Screenshots</h3>
+    <ul>
+      <li>A page screenshot shows what is typed in a field, which boxes are ticked and what is chosen. It showed the page as it was before anyone filled it in. Password fields show dots.</li>
+      <li>A screenshot saved as JPEG is no longer black on a page that sets no background color.</li>
+    </ul>
+  </section>
+  <section data-sparkle-version="2.1.34">
+    <h2>Interceptor 2.1.34</h2>
+    <time datetime="2026-12-22">December 22, 2026</time>
+    <h3>If you use an iPhone</h3>
+    <ul>
+      <li>Run <code>interceptor ios setup</code> once after this update. One of the fixes below, the one for slow connections, lives in the helper on the phone, and <code>interceptor ios type &lt;ref&gt;</code> now refuses a helper that is too old to check which app is in front, instead of typing into the wrong one.</li>
+    </ul>
+    <h3>Interceptor Live</h3>
+    <ul>
+      <li>A first agent that is signed out, or fails to start, no longer closes Live. The pill shows the reason. Pick another agent, or sign in and pick the same one again. (With <code>--no-pill</code> there is nothing to pick from, so Live ends as before.) Pi, and Claude Code with <code>--no-warm</code>, are asked nothing at startup. Ready means their program was started. Your first request is the first check that they can answer. If it fails, the next request tries again.</li>
+      <li>Live opens while the helper app is restarting, which a Full install or update makes it do. A loop that is already running also starts a missing daemon by itself.</li>
+      <li><code>interceptor live start</code> waits about 30 seconds for the agent, and tells you to talk only when it has started. For an agent that starts anew for every request, such as Cursor, that means it is installed. For Pi, and for Claude Code with <code>--no-warm</code>, it means that the program was started. If the agent failed in that time, it prints the reason and exits 1 while Live stays open for another pick. If the agent is still starting, it says so, and <code>interceptor live status</code> has the outcome later.</li>
+      <li><code>interceptor live status --json</code> reports the agent and the voice setting of the session that is running. It reported the saved defaults before. It also says whether the agent is ready, in the same sense.</li>
+      <li><code>interceptor live use &lt;id&gt; --path &lt;file&gt;</code> refuses a folder or a file that cannot be run and keeps your earlier setting. <code>--path ""</code> goes back to the copy on your PATH. A saved path that has gone is named in the error.</li>
+      <li>The installed <code>interceptor</code> no longer starts a program called <code>daemon/interceptor-daemon</code> from the folder you are in when its own daemon is not running. It starts the one it was installed with.</li>
+      <li>If Live was open during this update, close it and open it again. Until then the earlier version keeps running, without these fixes, and <code>live status</code> cannot say whether its agent is ready.</li>
+    </ul>
+    <h3>Mac helper app</h3>
+    <ul>
+      <li>The daemon keeps one connection to the helper. It could open a second one, and closing the first then failed a request the helper was still handling.</li>
+      <li>When that connection closes in the middle of a request, the message says what was seen: no reply arrived, and the action may or may not have run. It no longer says the helper crashed.</li>
+      <li>A Full install or update no longer starts the new helper, stops it at once, and waits five seconds before the next start. In our update tests the helper was back within about a second.</li>
+      <li>If macOS does not answer when an update checks your browsers' folders, the installer now goes on after about 20 seconds. It used to stand still.</li>
+    </ul>
+    <h3>Browser</h3>
+    <ul>
+      <li>One element with a numeric value, such as a numbered list row you can click, no longer costs you the whole element tree in <code>open</code> and <code>read</code>, and no longer makes <code>act</code>, <code>state</code> and <code>find</code> fail for that page.</li>
+      <li>Compact trees show states such as checked, disabled and expanded, after the name and attributes: <code>[e5|button|Save|disabled]</code>. If a script of yours looks for a line that ends right after the name, let it also accept <code>|</code> there.</li>
+      <li><code>open</code> shows where a redirect ended. <code>act</code> names a 404 or 500 that loaded quickly (Safari does not report it). <code>read</code> of a whole page warns when another page replaced it halfway through.</li>
+      <li><code>act --dialog</code> lists the dialogs it answered (the first 20, and how many more) even when the action failed or the page moved on.</li>
+      <li><code>check</code> sets native checkboxes and radio buttons, and says so when the control is a custom switch. It reported success there without changing anything.</li>
+      <li>Trees include a visible control inside a hidden parent, and <code>scroll &lt;ref&gt;</code> no longer reports success for an element with <code>visibility: hidden</code>.</li>
+      <li><code>scene slide next</code> and <code>prev</code> work, and Interceptor finds the slides of decks it did not recognize before (it uses the thumbnails the page has drawn). <code>scene notes --slide</code> refuses a slide that is not open, where it used to return the open slide's notes.</li>
+    </ul>
+    <h3>iPhone</h3>
+    <ul>
+      <li>A slow connection no longer shortens the time every later command gets.</li>
+      <li><code>interceptor ios type &lt;ref&gt; -- &lt;text&gt;</code> and <code>interceptor ios keys -- &lt;text&gt;</code> type text that starts with <code>--</code>. Put flags such as <code>--on</code> before it.</li>
+      <li>Starting an app, ending an app and setting a location are not sent once the command's own time has run out.</li>
+    </ul>
+    <h3>Libraries</h3>
+    <ul>
+      <li>Updated libraries that had published security flaws: Sparkle, Apple's Containerization and the Swift networking packages on the Mac, PDFium, the Brotli decoder and the engine that runs scripts (QuickJS) on Windows and Linux.</li>
+      <li>Mac updates now need a signed update feed, and the signature is checked before a package is opened.</li>
+    </ul>
+  </section>
+  <section data-sparkle-version="2.1.33">
+    <h2>Interceptor 2.1.33</h2>
+    <time datetime="2026-12-21">December 21, 2026</time>
+    <h3>Talk to your own agent</h3>
+    <ul>
+      <li><code>interceptor live</code> turns the coding agent you already use into a voice assistant for your Mac. Press Control+Option+Space in any app and it opens. Hold the same key, say what you want, and let go. Your agent does the work through Interceptor in the background and the Mac says the answer back in a sentence or two.</li>
+      <li>Press the key twice quickly and you can let go: it keeps listening while you talk, and one more press sends. Holding the key still works the same as before.</li>
+      <li>It works with the agent you have. <code>interceptor live harnesses</code> lists the ones on your Mac. <code>live</code> picks one by itself. Where the agent has a mode for it, the agent is started once and kept open, so a request does not wait for a new process. Run for real: Claude Code, Codex, Antigravity, OpenCode and Hermes. Wired from their documentation and not yet run by us: Qwen Code, Gemini CLI, DeepSeek Harness, OpenClaw and Pi.</li>
+      <li>Nothing extra to buy or download. Listening uses the Mac's own speech recognition and speaking uses the Mac's built-in voice. Recognition happens on the Mac itself for the languages macOS can transcribe there. For any other language Apple transcribes the audio, and <code>live</code> says so when it starts.</li>
+      <li>The microphone is open only from a press to its release, or from a double press to the press that sends. After a single quick tap it stays open for up to 0.6 seconds, in case that tap is the first of two. The pill shows a red dot whenever it is open.</li>
+      <li>A small pill at the top of the screen shows what is happening (listening, thinking, the command being run, the reply) and has a dropdown to switch agents. It never takes focus. A quick tap of the key stops the agent and the voice. A tap that comes in the same second as the end of a request can reach the agent a moment after the request does: the request is then stopped, not answered. Move the mouse over the pill and an X appears at its top left: click it to close Interceptor Live.</li>
+      <li>Where an agent comes from a model vendor, <code>live</code> starts it on the model that scored best for its speed on the ACC benchmark: Claude Code on Sonnet, Codex on GPT-6.1 Terra, Antigravity on Gemini Helium, Grok on grok-4.7. <code>--model</code> changes it. <code>interceptor live use &lt;id&gt; --args "&lt;flags&gt;"</code> saves extra flags for an agent.</li>
+      <li>When an agent asks permission, <code>live</code> says yes to a single <code>interceptor</code> command, to reading and to searching, and no to everything else. It never answers "always", for yes or for no. How far that reaches depends on the agent. Claude Code gets an allow list: Interceptor's commands and MCP tools, skills, and reading the skill folders. Codex runs in its read-only sandbox and asks before anything leaves it. An agent you have set to approve its own tools never asks, and that setting is yours. Pi has no approval step at all, so <code>live</code> uses Pi only when you choose it.</li>
+      <li>The key is yours to change: <code>interceptor live use --key ctrl+shift+space</code>. If macOS uses Control+Option+Space on your Mac to switch keyboard layouts, <code>live</code> uses Control+Shift+Space by itself and says so.</li>
+      <li>The key is held by Interceptor's helper app from login, which is how it can open Interceptor Live when nothing is running. If you would rather it did not take the key until you start live yourself, run <code>interceptor live use --no-open-key</code>.</li>
+      <li>"Respond With Voice" in the pill's dropdown turns spoken replies off and on, and the choice is remembered. <code>interceptor live use --no-speak</code> and <code>--speak</code> save the same choice from a terminal; while Live is running, that takes effect the next time it starts, and the pill changes it at once.</li>
+      <li>If whisper.cpp is already on your Mac, <code>interceptor live use --stt whisper --stt-model &lt;ggml .bin&gt;</code> listens with it instead of the Mac's recognizer. On our own recorded requests it got more words right and took about a second longer per request. With Whisper chosen, what you say is never sent to Apple. Nothing is downloaded or bundled.</li>
+      <li><code>interceptor live ask "&lt;request&gt;"</code> sends one typed request through the same agent and prints the answer; <code>--speak</code> says it too. <code>interceptor live ask --audio &lt;file&gt;</code> sends a recording instead; a recording is transcribed by the Mac's recognizer.</li>
+      <li><code>interceptor live say "&lt;text&gt;"</code> speaks in the Mac's built-in voice from the helper app, which is already running, so it starts speaking at once. The <code>say</code> shell command starts a new process each time.</li>
+    </ul>
+    <h3>Fixed</h3>
+    <ul>
+      <li><code>interceptor macos listen start --device &lt;id&gt;</code> no longer ends the helper app when that microphone runs at a different sample rate from the Mac's default input. It also hears that microphone now: before, it received no audio from it.</li>
+    </ul>
+    <h3>Not in this release</h3>
+    <ul>
+      <li><code>live</code> is for the Mac with the Full package. There is no wake word, no voice away from the Mac, and no <code>live</code> on Windows or Linux yet.</li>
+      <li>Grok's own open mode did not answer in testing (Grok 1.0.116), so <code>live</code> starts a new Grok process per request, which is slower. Cursor's headless mode blocks commands unless you save <code>--force</code> as an extra flag.</li>
+      <li>The Mac's on-device recognizer is the weaker listener: on one person's recorded requests it got about one word in five wrong, where Whisper got far fewer. Use the Whisper option if you have it.</li>
+      <li>On a busy Mac an agent can take from several seconds to over a minute to start. The pill says "Starting…" until it is ready.</li>
+      <li>Hermes, stopped while one of its own commands is still running, can answer the next request with "Queued for the next turn" instead of doing it. Wait for the command to end, or close Interceptor Live with the X and open it again.</li>
+    </ul>
+  </section>
+  <section data-sparkle-version="2.1.32">
+    <h2>Interceptor 2.1.32</h2>
+    <time datetime="2026-12-18">December 18, 2026</time>
+    <h3>iPhone</h3>
+    <ul>
+      <li><code>ios read</code> shows the controls on screen in about 6,000 characters of plain text. It uses the numbering of <code>ios tree --all</code>. Existing <code>ios tree</code> filters keep their JSON and numbering. Use refs from the most recent read.</li>
+      <li>Taps work while a call is active. The helper picks the app that is in front even when the phone-call service also reports itself in front, and shows the Home Screen when no app is open.</li>
+      <li>A tap on a row below the fold scrolls it into view first. The helper checks the target again after scrolling and refuses ambiguous or covered controls.</li>
+      <li>A locked phone answers at once with "the phone is locked" for <code>app launch</code>, <code>app activate</code> and <code>device open</code>, and before a helper start. It used to wait up to a minute.</li>
+      <li>Queued commands expire at the caller’s deadline, including time in transit. A reconnect drops old queued input. If a command was already running, check the screen before retrying. The timeout message points to <code>ios status</code>.</li>
+      <li><code>ios apps</code> still returns developer apps as JSON and skips the wait for the helper. Use <code>ios apps --all</code> for every installed app and bundle ID. Add <code>--json</code> for full records.</li>
+      <li><code>ios click '[e12]'</code> works like <code>e12</code>. Something that is not a ref is called that, with the forms that work.</li>
+      <li><code>ios screenshot --out &lt;path&gt;</code> writes to that path. Resized screenshots saved as PNG keep the PNG format.</li>
+      <li><code>--on</code> takes precedence over the default device. Service commands keep paths separate from flags. Failed log streams and WebKit watches exit with an error.</li>
+      <li>Gesture commands reject missing times and blank numbers. A ref and an explicit bundle ID must agree before typing. Use either a secret or literal text.</li>
+      <li><code>ios device open example.com</code> opens <code>https://example.com</code>.</li>
+      <li><code>ios eval</code> exits 1 on a JavaScript error and says the script runs in the helper, not in a web page. <code>ios type</code> on a ref refuses to type when a different app has come to the front.</li>
+      <li>The helper now limits retries when the Mac refuses registration.</li>
+      <li>Run <code>interceptor ios setup</code> once after updating so the phone gets the new helper.</li>
+    </ul>
+    <h3>Browser</h3>
+    <ul>
+      <li>A label or CSS selector passed where a ref belongs is called that, with the forms that work: a ref copied from the tree without brackets (<code>e5</code>), <code>role:name</code>, or a ref from <code>find</code> or <code>query</code>. It used to come back as "stale element". Nothing is clicked or typed, as before.</li>
+      <li>When a named group has no tabs, the error says to open one with <code>interceptor open &lt;url&gt;</code> and nothing else.</li>
+      <li><code>open</code> waits up to 30 seconds for the browser to create the tab, and longer with a larger <code>--timeout</code> (up to 175 seconds). If it still times out, the message says the tab may yet open and to check <code>tab list</code> first.</li>
+      <li>An unknown command that is another tool's word for one of ours names ours: <code>snapshot</code> (<code>read</code>), <code>goto</code> (<code>open</code>), <code>press</code> (<code>keys</code>), <code>fill</code> (<code>type</code>).</li>
+      <li><code>find</code> names <code>--limit</code> when it cut the list, and says how to get a ref when only text matched.</li>
+      <li><code>act</code> no longer prints "the navigation check got no answer" when the browser is still running the previous version's extension.</li>
+      <li>Search queries, dialog text and session storage values stay separate from flags. A successful empty read counts as a success. <code>act --keys Cmd++</code> sends the plus key.</li>
+      <li>Invalid timeouts, limits and data removal timestamps fail before dispatch. Group cleanup leaves unrelated deletion prompts alone.</li>
+    </ul>
+    <h3>Fixes</h3>
+    <ul>
+      <li><code>type --secret</code> together with <code>--browser-login</code> is an error instead of quietly using the secret.</li>
+      <li><code>--at</code>, <code>--from</code> and <code>--to</code> without two numbers give an error instead of a crash.</li>
+      <li><code>macos cdp &lt;verb&gt; --help</code> prints help and does not run the verb. <code>cdp launch --port</code> rejects a value that is not a port or a port given twice, and its confirmation line keeps <code>--inspect-port</code>. <code>cdp app detach &lt;app&gt;</code> detaches the app you named.</li>
+      <li><code>browser creds</code> accepts <code>--host=x</code> and <code>--browser=x</code>, and a flag before the verb.</li>
+      <li>Extension cleanup preserves regular files. MCP setup validates client names before writing and reports failed changes. <code>init --json</code> returns JSON.</li>
+      <li>Mac commands keep targeting options separate from text, window coordinates, guest commands, translations and monitor IDs. Style commands require their CSS input.</li>
+    </ul>
+  </section>
+  <section data-sparkle-version="2.1.31">
+    <h2>Interceptor 2.1.31</h2>
+    <time datetime="2026-12-17">December 17, 2026</time>
+    <h3>Opening and reading pages</h3>
+    <ul>
+      <li><code>open</code> says how the page loaded: a warning with the HTTP status when a page answers 400 or higher, and a clear error when the browser shows its own error page. <code>--json</code> adds <code>status</code>, and <code>finalUrl</code> when the page landed somewhere else. The status is the one the page itself reports, so a page supplied by a service worker, a page reached again with Back, and a page that stayed while a download came and went each report their own.</li>
+      <li><code>open</code> and <code>read</code> on a hidden tab wait up to 3 seconds for a page that has drawn its controls but no text yet, then read again. A page that already has text is not delayed, and a JSON or plain-text reply is not waited for.</li>
+      <li><code>open --title</code> adds the page title, as a <code>Title:</code> line or a <code>title</code> field with <code>--json</code>.</li>
+      <li>Text reads include read-only code boxes and leave out line-number gutters. They preserve lists of numbers and skip hidden read-only values, read-only fields with no visible area, and read-only text hidden behind a transparent slot in a closed shadow root. Searches and verification follow the same rules.</li>
+      <li><code>find</code> works on a page that has not been read yet and matches text across non-breaking spaces. Tree lines show checked, current and slider values, and newly revealed controls appear even when the page text stays the same.</li>
+      <li><code>wait</code> reports what it last saw when it times out, instead of "page not readable yet" on a page that was readable.</li>
+      <li><code>scroll &lt;ref&gt;</code> brings an element into view, also inside a scrolling panel, and says when it could not. A misspelt direction is an error (exit 1) instead of a silent no-op.</li>
+    </ul>
+    <h3>Acting on pages</h3>
+    <ul>
+      <li><code>act</code> waits for a navigation it starts, so a form submit prints the page it led to. It keeps typing, submission and the result on the same tab. An unfinished navigation tells you to check the result, and a wait that ends without a new page is not reported as one.</li>
+      <li><code>act</code> answers in its usual time on a tab that is still loading pictures or other resources, in Chrome, Brave and other Chromium browsers. Safari still waits for such a tab. If the navigation check gets no answer, <code>act</code> still reads the page and says so.</li>
+      <li><code>act</code> prints only what changed after an <code>open --tree-format compact</code>. <code>act</code>, <code>inspect</code> and <code>tree</code> take <code>--tree-format compact</code>.</li>
+      <li><code>act --dialog accept|dismiss</code> answers a confirm, prompt or alert that a background tab would otherwise cancel, and lists it. Dialog answers stay in the target document.</li>
+      <li>A <code>role:name</code> action needs the control's full name; upper and lower case do not matter. The name is checked before clicking, typing or checking a box, including on the first action after opening a page. This is stricter than before: <code>button:Sign in</code> no longer acts on a button named "Sign in with Google". When nothing matches, the error says so and that nothing was sent. <code>text:</code> still matches part of a name, and if several buttons share a name, use the exact reference from <code>read</code>.</li>
+      <li>Button names ignore hidden label text and use the button's words before its tooltip. Stacked labels keep the space between words, so a button that shows "Print" above "preview" responds to <code>button:Print preview</code>.</li>
+      <li><code>act --timeout</code> takes a whole number of milliseconds, and anything else sends nothing. The <code>--until</code> text is waited for that long. A page the action opened is waited for that long too, and never less than 10 seconds. Both stop at 170 seconds.</li>
+      <li><code>headers add --domain &lt;host&gt;</code> limits a header rule to one site. A rule for every site prints a warning.</li>
+      <li><code>group close</code> reports which profiles still need checking if cleanup succeeds only in some profiles. With several browsers connected, the error names <code>--context</code>, <code>INTERCEPTOR_CONTEXT</code> and how to save a default.</li>
+    </ul>
+    <h3>macOS</h3>
+    <ul>
+      <li><code>macos screenshot --out &lt;path&gt;</code> writes the image to that file, also together with <code>--save</code>. <code>--region x,y,width,height</code> crops (plain numbers; <code>--region=…</code> works too). Window screenshots are faster, keep the requested app or window with either flag spelling, and stop on an invalid or conflicting target. A path after <code>--save</code> prints a warning.</li>
+      <li>A target flag placed before the name, ref or text is read as a flag: <code>macos open --app Messages</code> used to look for an app called <code>--app</code>. Fixed for <code>open</code>, <code>click</code>, <code>type</code>, <code>keys</code>, <code>find</code>, <code>drag</code> and <code>scroll</code>. <code>macos help</code> works.</li>
+      <li>A plain click on a ref presses the element through accessibility. Only an element that does not support the press falls back to a click addressed to its window, and a press that cannot be delivered says nothing was clicked and what to do next.</li>
+      <li>During a background launch, <code>macos open</code>, <code>read</code> and <code>inspect</code> keep the requested app's identity while macOS updates its running apps.</li>
+      <li><code>interceptor desktop screenshot</code> warns that <code>--out</code> writes no file there and points to <code>--save</code>.</li>
+    </ul>
+    <h3>MCP and skills</h3>
+    <ul>
+      <li>MCP: the macOS, desktop and iOS tools take <code>steps</code>, several commands in one call. Header rules count as changes, and clients see the hint that a hidden tab read empty and may need <code>tab keepalive</code>.</li>
+      <li>The browser skill is shorter and starts with <code>run -</code> for several steps in one call. It ends a finished batch with <code>group close</code> only when no result could need the page again, leaves a page open when the person asked to see it, clicks with <code>act --trusted</code>, and lists the less common commands in one line each.</li>
+    </ul>
+  </section>
+  <section data-sparkle-version="2.1.22">
+    <h2>Interceptor 2.1.22</h2>
+    <time datetime="2026-12-13">December 13, 2026</time>
+    <p>Use <code>net capture</code> to save one matching binary fetch or XHR response to a new file. Choose a managed tab and filter by URL, host or media type before triggering the request. The command reports the byte count and SHA-256. Ordinary network logs still skip media bodies, keeping okbrk’s memory fix in place.</p>
+  </section>
+  <section data-sparkle-version="2.1.21">
+    <h2>Interceptor 2.1.21</h2>
+    <time datetime="2026-12-13">December 13, 2026</time>
+    <p>Interceptor skips video, audio and other binary bodies when recording network traffic. This prevents long video sessions from filling the tab’s memory with copies of media segments. <code>net log</code> still lists the requests, marks omitted bodies as truncated and reserves space for the newest large text response. If capture receives no bytes for 15 seconds, it saves the available preview and leaves the page’s download running. Filter by URL to retrieve it while its entry is retained. Thanks to okbrk for reporting the problem and contributing the fix.</p>
+    <p><code>sse tail</code> can follow a stream past its 2 MiB history window. <code>sse log</code> keeps the last 2 MiB per stream. The CLI warns if earlier text expired or the page interrupted the stream. It exits with status 1 if no stream started, it lost data while following one, or a newer stream displaced it.</p>
+  </section>
   <section data-sparkle-version="2.1.20">
     <h2>Interceptor 2.1.20</h2>
     <time datetime="2026-12-08">December 8, 2026</time>

@@ -1,6 +1,7 @@
 import { waitForElement, waitForDomStable } from "../input-simulation"
 import { getLastMutation } from "../dom-observer"
 import { queryAllDeep } from "../deep-query"
+import { readOnlyTextBoxes } from "../data/page-text"
 
 type Action = { type: string; [key: string]: unknown }
 type ActionResult = { success: boolean; error?: string; warning?: string; data?: unknown }
@@ -94,15 +95,16 @@ export function resetDomQuietForTest(): void {
 export function handleConditionCheck(action: Action): ActionResult {
   const kind = action.kind as string
   const needle = String(action.text ?? "").toLowerCase()
-  const pageText = () => (document.body?.innerText ?? document.documentElement?.textContent ?? "").toLowerCase()
+  const containsText = () => (document.body?.innerText ?? document.documentElement?.textContent ?? "").toLowerCase().includes(needle)
+    || (!!document.body && readOnlyTextBoxes(document.body).some(box => box.value.toLowerCase().includes(needle)))
   try {
     switch (kind) {
       case "text": {
-        const met = pageText().includes(needle)
+        const met = containsText()
         return { success: true, data: { met, observed: met ? `found "${action.text}"` : `"${action.text}" not on the page` } }
       }
       case "gone": {
-        const met = !pageText().includes(needle)
+        const met = !containsText()
         return { success: true, data: { met, observed: met ? `"${action.text}" is not on the page` : `"${action.text}" is still on the page` } }
       }
       case "selector":

@@ -8,17 +8,28 @@ func axElementDisabled(_ element: AXUIElement, transport: any AXTransport = Live
     return result == .success && (value as? Bool) == false
 }
 
+func axElementFrame(_ element: AXUIElement, transport: any AXTransport) -> CGRect? {
+    let (posResult, posValue) = transport.copyAttributeValue(element, kAXPositionAttribute as String)
+    let (sizeResult, sizeValue) = transport.copyAttributeValue(element, kAXSizeAttribute as String)
+    guard posResult == .success, sizeResult == .success,
+          let point = AXValueCodec.point(from: posValue),
+          let size = AXValueCodec.size(from: sizeValue) else { return nil }
+    return CGRect(origin: point, size: size)
+}
+
 final class AccessibilityDomain: DomainHandler, @unchecked Sendable {
     let refRegistry = RefRegistry.shared
     // every AX C call in this domain now routes through the
     // injectable transport, and every value decodes through AXValueCodec — no
     // force casts on unverified AX values. Public command behavior is unchanged.
     private let transport: any AXTransport
+    private let refClick: RefClickFallback
     private var observer: AXObserver?
     private var observedPID: pid_t = 0
 
-    init(transport: any AXTransport = LiveAXTransport()) {
+    init(transport: any AXTransport = LiveAXTransport(), refClick: RefClickFallback = RefClickFallback()) {
         self.transport = transport
+        self.refClick = refClick
     }
 
     func handle(_ command: String, action: [String: Any], completion: @escaping @Sendable ([String: Any]) -> Void) {
@@ -308,14 +319,7 @@ final class AccessibilityDomain: DomainHandler, @unchecked Sendable {
     }
 
     private func getFrame(_ element: AXUIElement) -> CGRect? {
-        let (posResult, posValue) = transport.copyAttributeValue(element, kAXPositionAttribute as String)
-        let (sizeResult, sizeValue) = transport.copyAttributeValue(element, kAXSizeAttribute as String)
-        guard posResult == .success, sizeResult == .success,
-              let point = AXValueCodec.point(from: posValue),
-              let size = AXValueCodec.size(from: sizeValue) else {
-            return nil
-        }
-        return CGRect(origin: point, size: size)
+        axElementFrame(element, transport: transport)
     }
 
     private func searchRootElement(for app: AXUIElement) -> AXUIElement? {
@@ -494,29 +498,9 @@ final class AccessibilityDomain: DomainHandler, @unchecked Sendable {
                 completion(AXTypedError.errorDict("accessibility action failed", code: AXTypedError.productCode(result) ?? "timeout_unknown_outcome", axError: result))
                 return
             }
-            // Auto-escalation: try CGEvent click using element frame.
-            // NOTE (future work): this global-click fallback is slated for removal
-            // in favor of PID-routed InputDomain delegation; G0 preserves it.
-            if let frame = getFrame(element) {
-                let centerX = frame.origin.x + frame.size.width / 2
-                let centerY = frame.origin.y + frame.size.height / 2
-                let point = CGPoint(x: centerX, y: centerY)
-
-                guard let source = CGEventSource(stateID: .combinedSessionState) else {
-                    completion(WireFormat.error("action failed (code \(result.rawValue)), CGEvent escalation also failed"))
-                    return
-                }
-
-                let mouseDown = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left)
-                let mouseUp = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left)
-                mouseDown?.post(tap: .cghidEventTap)
-                usleep(50_000)
-                mouseUp?.post(tap: .cghidEventTap)
-
-                completion(WireFormat.success("ok (escalated to CGEvent click at \(Int(centerX)),\(Int(centerY)))"))
-            } else {
-                completion(WireFormat.error("action failed: \(result.rawValue)"))
-            }
+            // Use the same window-addressed gesture as a background coordinate click.
+            refClick.perform(after: result, action: axAction, on: element, transport: transport,
+                             expectedPID: refRegistry.resolvePID(ref), completion: completion)
         }
     }
 

@@ -27,12 +27,13 @@ import {
 import { sendCommand } from "../transport"
 
 async function probe(): Promise<{ reachable: boolean; reason?: string }> {
+  let deadline: ReturnType<typeof setTimeout> | undefined
   try {
     const resp = await Promise.race([
       sendCommand({ type: "tab_list" }, undefined),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("probe timed out after 2s")), 2000)
-      ),
+      new Promise<never>((_, reject) => {
+        deadline = setTimeout(() => reject(new Error("probe timed out after 2s")), 2000)
+      }),
     ])
     const result = resp.result
     if (!result.success) return { reachable: false, reason: result.error || "tab_list failed" }
@@ -41,12 +42,13 @@ async function probe(): Promise<{ reachable: boolean; reason?: string }> {
     return { reachable: false, reason: "no tabs in interceptor group; run 'interceptor open <url>' to verify" }
   } catch (err) {
     return { reachable: false, reason: (err as Error).message }
+  } finally {
+    clearTimeout(deadline)
   }
 }
 
-export async function runInitCommand(filtered: string[]): Promise<null> {
+export async function runInitCommand(filtered: string[], jsonMode = filtered.includes("--json")): Promise<null> {
   const verbose = filtered.includes("--verbose") || filtered.includes("--explain") || filtered.includes("-v")
-  const jsonMode = filtered.includes("--json")
 
   // Idempotent bootstrap. ensureDaemon writes to stderr if it actually spawns;
   // when the daemon is already running it returns silently.

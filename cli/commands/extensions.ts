@@ -13,7 +13,7 @@
  * installer's conclusion screen shows for the shipped skills.
  */
 
-import { existsSync, lstatSync, mkdirSync, readlinkSync, rmSync, symlinkSync, unlinkSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readlinkSync, symlinkSync, unlinkSync } from "node:fs"
 import { discoverExtensions, extensionsRoot, type DiscoveredExtension } from "../../shared/extensions"
 
 /** Host agent-runtime skill directories (the 4-runtime set). */
@@ -55,7 +55,7 @@ function syncExtensions(remove: boolean): { changed: SyncEntry[]; skipped: strin
       const linkPath = `${dir}/${linkName}`
       if (remove) {
         try {
-          if (linkExists(linkPath)) { rmSync(linkPath, { force: true }); changed.push({ extension: ext.name, link: linkPath, target: "", action: "removed" }) }
+          if (isSymlink(linkPath)) { unlinkSync(linkPath); changed.push({ extension: ext.name, link: linkPath, target: "", action: "removed" }) }
         } catch { /* best-effort */ }
         continue
       }

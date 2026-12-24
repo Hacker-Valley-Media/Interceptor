@@ -84,6 +84,23 @@ remove_bridge_runtime_files() {
   rm -f "$USER_RUNTIME_DIR"/interceptor-bridge.sock "$USER_RUNTIME_DIR"/interceptor-bridge.pid "$USER_RUNTIME_DIR"/interceptor-bridge.lock
 }
 
+# The person's macros, records and saved proofs stay. The rest of the folder is ours and goes.
+remove_user_folder() {
+  local dir="$1" name kept=()
+  # Somebody keeps this folder elsewhere: the link goes, and nothing behind it is touched.
+  if [[ -L "$dir" ]]; then rm -f "$dir"; echo "    removed the link $dir; the folder it pointed to is as it was"; return 0; fi
+  for name in macros records proof; do
+    [[ -d "$dir/$name" && -n "$(ls -A "$dir/$name")" ]] && kept+=("$name")
+  done
+  if [[ ${#kept[@]} -eq 0 ]]; then rm -rf "$dir"; return 0; fi
+  for name in "$dir"/* "$dir"/.[!.]*; do
+    [[ -e "$name" || -L "$name" ]] || continue
+    case " ${kept[*]} " in *" $(basename "$name") "*) ;; *) rm -rf "$name" || echo "    could not remove $name" ;; esac
+  done
+  echo "    kept what you made: ${kept[*]} in $dir"
+  echo "    delete that folder yourself if you no longer want it"
+}
+
 # ── Bridge-only path (downgrade) ──────────────────────────────────────────────
 if [[ "$BRIDGE_ONLY" == "1" ]]; then
   echo "==> Downgrading to browser-only mode (--bridge-only)..."
@@ -202,8 +219,14 @@ if [[ "$PLATFORM" == "Darwin" ]]; then
   done
 fi
 
-echo "==> Removing legacy CLI install directory if present..."
-rm -rf "$USER_HOME/.interceptor"
+echo "==> Removing Interceptor's own files in $USER_HOME/.interceptor..."
+# As the person, not as root: the folder is theirs, and what stands at that path can change while this runs.
+if [[ "$(id -u)" == "0" && -n "${SUDO_USER:-}" ]]; then
+  sudo -u "$SUDO_USER" /bin/bash -euo pipefail -c "$(declare -f remove_user_folder); remove_user_folder \"\$1\"" _ "$USER_HOME/.interceptor" \
+    || echo "    some files in $USER_HOME/.interceptor could not be removed"
+else
+  remove_user_folder "$USER_HOME/.interceptor"
+fi
 
 echo "==> Removing legacy shell PATH hooks if present..."
 for target in "$USER_HOME/.zprofile" "$USER_HOME/.zshrc" "$USER_HOME/.bash_profile" "$USER_HOME/.bashrc"; do

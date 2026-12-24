@@ -183,6 +183,9 @@ export function readSessionEvents(sessionId: string): MonitorEvent[] {
   return out
 }
 
+/** What a macro's recorders say they are for. Their events stay in their own session. */
+export const MACRO_RECORDING = "macro recording"
+
 export function readSessionMeta(sessionId: string): MonitorSessionMeta | null {
   const path = getSessionMetaPath(sessionId)
   if (!existsSync(path)) return null

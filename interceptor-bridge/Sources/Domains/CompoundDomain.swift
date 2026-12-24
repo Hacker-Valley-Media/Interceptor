@@ -494,15 +494,19 @@ final class CompoundDomain: DomainHandler, @unchecked Sendable {
     }
 
     private func describeApp(named appName: String?, pid: Int32? = nil) -> AppIdentity {
-        if let pid = pid,
-           let app = NSRunningApplication(processIdentifier: pid_t(pid)) {
+        // Launch can hand back a PID before the running-app list catches up.
+        // An explicit target must never inherit another app's identity.
+        if let pid {
+            guard let app = NSRunningApplication(processIdentifier: pid) else {
+                return (appName ?? "unknown", pid, "")
+            }
             return Self.preferredAppIdentity(
                 requested: (app.localizedName ?? appName ?? "unknown", app.processIdentifier, app.bundleIdentifier ?? ""),
                 frontmost: nil
             )
         }
-        if let appName = appName,
-           let app = RunningApps.resolve(appName) {
+        if let appName {
+            guard let app = RunningApps.resolve(appName) else { return (appName, 0, "") }
             return Self.preferredAppIdentity(
                 requested: (app.localizedName ?? appName, app.processIdentifier, app.bundleIdentifier ?? ""),
                 frontmost: nil

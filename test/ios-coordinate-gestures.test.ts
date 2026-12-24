@@ -193,8 +193,9 @@ describe("ios click and scroll keep fractional coordinates", () => {
     expect(buildIosClickAction(["ios", "click", "e3"])).toEqual({ type: "ios_click", ref: "e3", x: undefined, y: undefined })
   })
 
-  test("a value that is not a number is left out", () => {
-    expect(buildIosClickAction(["ios", "click", "--x", "abc", "--y", "1"]).x).toBeUndefined()
-    expect(buildIosClickAction(["ios", "click", "--x", "", "--y", "1"]).x).toBeUndefined()
+  test("a malformed coordinate cannot leave a partial point", () => {
+    for (const value of ["abc", ""]) {
+      expect(() => buildIosClickAction(["ios", "click", "--x", value, "--y", "1"])).toThrow(/--x.*--y/)
+    }
   })
 })

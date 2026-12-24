@@ -4,7 +4,7 @@ import { detectSurfaces, SURFACE_UPGRADE_HINT } from "./lib/surfaces"
 import { runSkillsCommand, maybeEmitSkillsHint } from "./commands/skills"
 import { runManifestCommand } from "./manifest"
 import { parseTabFlag, resolveContextId, resolveGroupScope, parseGroupColorFlag } from "./parse"
-import { formatState, formatTabs, formatCookies, formatFind, formatResult, printResult } from "./format"
+import { explainInvalidRef, formatState, formatTabs, formatCookies, formatFind, formatResult, printResult } from "./format"
 import { sendCommand, sendCommandWs, setGlobalGroup, setGlobalFrame, deferDaemonStartup, probeContexts, type DaemonResult, type DaemonResponse, type Action } from "./transport"
 import { UPLOAD_CHUNK_B64_BYTES } from "../shared/platform"
 import { readDefaultContext, setDefaultContext, userConfigPath } from "../shared/user-config"
@@ -22,7 +22,9 @@ import { parseActionsCommand } from "./commands/actions"
 import { parsePowerCommand, runDelegateCommand } from "./commands/power"
 import { parseNavigationCommand } from "./commands/navigation"
 import { parseTabsCommand } from "./commands/tabs"
-import { parseNetworkCommand } from "./commands/network"
+import { parseNetworkCommand, headerRuleWarning } from "./commands/network"
+import { parseCaptureArgs, runCapture } from "./net-capture"
+import type { CaptureReply } from "../shared/net-capture"
 import { parseScreenshotCommand, writeTempScreenshot } from "./commands/screenshot"
 import { parseDataCommand } from "./commands/data"
 import { parseMetaCommand } from "./commands/meta"
@@ -106,6 +108,11 @@ const MCP_CMDS = new Set(["mcp"])
 // Verify (D12) and run (D13). Both start the daemon themselves only when a step needs it.
 const VERIFY_CMDS = new Set(["verify"])
 const RUN_CMDS = new Set(["run"])
+// The voice loop: hold the talk key, speak, and the person's own agent acts through Interceptor.
+const LIVE_CMDS = new Set(["live"])
+const MACRO_CMDS = new Set(["macro"])
+// The subcommands that need the daemon started. A pause or a stop also reaches a run by itself; the rest only read and write macro files.
+const MACRO_DAEMON_SUBCOMMANDS = new Set(["run", "status", "record"])
 
 // Commands that don't require a daemon connection (or, in init's case,
 // bootstrap it themselves rather than relying on the pre-dispatch auto-spawn).
@@ -122,7 +129,7 @@ const ALL_KNOWN_CMDS = new Set<string>([
   ...COMPOUND_CMDS, ...OVERRIDE_CMDS, ...MACOS_CMDS, ...DESKTOP_CMDS, ...IOS_CMDS,
   ...UPDATE_CMDS, ...UPGRADE_CMDS, ...INIT_CMDS, ...RESEARCH_CMDS, ...EXTENSIONS_CMDS,
   ...SKILLS_CMDS, ...MANIFEST_CMDS, ...DIAGNOSE_CMDS, ...MCP_CMDS, ...DAEMON_CMDS,
-  ...POWER_CMDS, ...DELEGATE_CMDS, ...BROWSER_CMDS, ...VERIFY_CMDS, ...RUN_CMDS,
+  ...POWER_CMDS, ...DELEGATE_CMDS, ...BROWSER_CMDS, ...VERIFY_CMDS, ...RUN_CMDS, ...LIVE_CMDS, ...MACRO_CMDS,
   "help", "contexts",
 ])
 
@@ -158,7 +165,10 @@ async function main() {
   const carriesSecret = args.includes("--secret") || (["macos", "desktop"].includes(args[0]) && (args[1] === "secret" || args[1] === "sudo" || args[1] === "authdialog"))
   const useWs = !carriesSecret && (globalArgs.includes("--ws") || isSaveCmd || (isScreenshotCmd && !globalArgs.includes("--no-ws")))
   const anyTab = globalArgs.includes("--any-tab")
-  const globalTabId = parseTabFlag(globalArgs)
+  // `macro record start --tab front` names the tab someone is looking at, not an id.
+  const [family, operation] = globalArgs.includes("macro") ? buildFilteredArgs(args) : []
+  const frontTab = family === "macro" && operation === "record" && globalArgs[globalArgs.indexOf("--tab") + 1] === "front"
+  const globalTabId = frontTab ? undefined : parseTabFlag(globalArgs)
   const globalContextId = resolveContextId(globalArgs)
   // Explicit or automatic session scope is injected into every outgoing
   // action at the transport choke point, covering simple, compound, and loop paths.
@@ -173,6 +183,8 @@ async function main() {
   // progressive disclosure. Bare invocation and `help` print the
   // concise tier-0 card; `help <cmd>` prints one command's contract; `help
   // --all` prints the exhaustive reference filtered to installed surfaces.
+  // `macos help [sub]` reads like `ios help` and failed as an unknown subcommand.
+  if (filtered[0] === "macos" && filtered[1] === "help") filtered = ["help", "macos", ...filtered.slice(2)]
   if (filtered.length === 0 || filtered[0] === "help") {
     const helpArg = filtered[1]
     if (helpArg && !helpArg.startsWith("-")) {
@@ -219,7 +231,7 @@ async function main() {
   // create a tab whose URL was literally "--text-only"). macos/ios pass
   // through untouched — see cli/normalize.ts. positionalCount marks where the
   // positional span ends so text-sweeping parsers (type) never ingest flags.
-  const normalized = normalizeArgsSplit(filtered)
+  const normalized = ALL_KNOWN_CMDS.has(cmd) ? normalizeArgsSplit(filtered) : { argv: filtered, positionalCount: 0 }
   filtered = normalized.argv
 
   // Per-command --help / -h short-circuit. `interceptor open --help` prints
@@ -263,18 +275,56 @@ async function main() {
   if (selectorError) { console.error(selectorError); process.exit(1) }
 
   if (!ALL_KNOWN_CMDS.has(cmd)) {
-    console.error(`error: unknown command '${cmd}'. Run 'interceptor help' for usage.${flagBundleHint(cmd)}`)
+    const suggestion = new Map([
+      ["snapshot", "read"], ["nav", "open <url>"], ["goto", "open <url>"], ["browse", "open <url>"],
+      ["press", "keys"], ["fill", "type"], ["eval_js", "eval"], ["evaluate", "eval"],
+    ]).get(cmd)
+    const hint = suggestion ? ` Use 'interceptor ${suggestion}'.` : ""
+    console.error(`error: unknown command '${cmd}'.${hint} Run 'interceptor help' for usage.${flagBundleHint(cmd)}`)
     process.exit(1)
+  }
+
+  if (cmd === "net" && filtered[1] === "capture") {
+    const tab = globalArgs[globalArgs.indexOf("--tab") + 1]
+    if (!globalTabId || !Number.isSafeInteger(globalTabId) || !/^\d+$/.test(tab) ||
+        globalArgs.indexOf("--tab") !== globalArgs.lastIndexOf("--tab") ||
+        anyTab || parseFrameFlag(globalArgs) !== undefined) {
+      throw new Error("net capture requires one --tab <managed tab ID> and the top document (no --frame or --any-tab)")
+    }
+    const options = parseCaptureArgs(filtered.slice(2))
+    if (!useWs) await ensureDaemon()
+    const controller = new AbortController()
+    const cancel = () => controller.abort()
+    process.on("SIGINT", cancel)
+    process.on("SIGTERM", cancel)
+    try {
+      const send = useWs ? sendCommandWs : sendCommand
+      const data = await runCapture(options, async request => {
+        const { result } = await send({ type: "net_capture", request }, globalTabId, globalContextId)
+        if (!result.success) throw new Error(result.error || "Capture failed")
+        if (result.tabId !== globalTabId) throw new Error("Capture tab changed")
+        return result.data as CaptureReply
+      }, controller.signal, () => console.error(`Capture ready on tab ${globalTabId}. Trigger the request now.`))
+      printResult({ success: true, data }, jsonMode)
+    } finally {
+      process.off("SIGINT", cancel)
+      process.off("SIGTERM", cancel)
+    }
+    return
+  }
+  if (cmd === "net" && filtered.slice(1 + normalized.positionalCount).some(arg =>
+    ["--domain", "--mime", "--max-bytes", "--timeout"].includes(arg))) {
+    throw new Error("These selectors and limits require net capture. See interceptor help net capture.")
   }
 
   // `websearch` validation happens before daemon auto-spawn so a malformed
   // invocation has no browser or process side effects. The retained `search`
   // alias uses the identical parser and lifecycle.
-  if ((cmd === "websearch" || cmd === "search") && !webSearchQuery(filtered)) {
+  if ((cmd === "websearch" || cmd === "search") && !webSearchQuery(filtered, normalized.positionalCount)) {
     console.error(`error: interceptor ${cmd} requires a non-empty query. Usage: interceptor ${cmd} "<query>"`)
     process.exit(1)
   }
-  if ((cmd === "websearch" || cmd === "search") && webSearchTimeout(filtered) === null) {
+  if ((cmd === "websearch" || cmd === "search") && webSearchTimeout(filtered, normalized.positionalCount) === null) {
     console.error("error: --timeout must be a non-negative integer")
     process.exit(1)
   }
@@ -307,6 +357,7 @@ async function main() {
   if (UPDATE_CMDS.has(cmd) && process.platform !== "darwin") {
     needsDaemon = false
   }
+  if (MACRO_CMDS.has(cmd) && !MACRO_DAEMON_SUBCOMMANDS.has(filtered[1] ?? "")) needsDaemon = false
   if (cmd === "monitor" && filtered[1] && MONITOR_LOCAL_SUBCOMMANDS.has(filtered[1])) {
     needsDaemon = false
   }
@@ -326,6 +377,18 @@ async function main() {
   }
   if (RUN_CMDS.has(cmd)) {
     process.exitCode = await runScript(filtered, args, { jsonMode })
+    return
+  }
+  if (MACRO_CMDS.has(cmd)) {
+    try {
+      // Loaded on demand, like live: no other command needs it.
+      const { runMacroCommand } = await import("./commands/macro")
+      process.exitCode = await runMacroCommand(filtered, args, { jsonMode })
+    } catch (err) {
+      if (jsonMode) console.log(JSON.stringify({ success: false, error: (err as Error).message }))
+      console.error(`error: ${(err as Error).message}`)
+      process.exitCode = 1
+    }
     return
   }
 
@@ -360,7 +423,7 @@ async function main() {
   }
 
   if (IOS_CMDS.has(cmd)) {
-    await runIosCommand(filtered, { jsonMode, contextId: globalContextId })
+    await runIosCommand(filtered, { jsonMode, contextId: globalArgs.includes("--context") ? globalContextId : undefined, defaultContextId: globalContextId })
     return
   }
 
@@ -371,13 +434,19 @@ async function main() {
     return
   }
 
+  if (LIVE_CMDS.has(cmd)) {
+    // Loaded on demand: the harness adapters are only needed by this one command.
+    const { runLiveCommand } = await import("./commands/live")
+    process.exit(await runLiveCommand(filtered, { jsonMode }))
+  }
+
   if (UPGRADE_CMDS.has(cmd)) {
     await runUpgradeCommand(filtered)
     return
   }
 
   if (INIT_CMDS.has(cmd)) {
-    await runInitCommand(filtered)
+    await runInitCommand(filtered, jsonMode)
     return
   }
 
@@ -564,9 +633,14 @@ async function main() {
     // `window new --tab <id>`: give that tab a window instead of opening a new page.
     if (action?.type === "window_create" && globalTabId !== undefined && !action.url) action.moveTabId = globalTabId
   }
-  else if (NET_CMDS.has(cmd))    action = parseNetworkCommand(filtered)
+  else if (NET_CMDS.has(cmd)) {
+    action = parseNetworkCommand(filtered)
+    // A rule for every site broke sign-ins on unrelated sites more than once; say what it reaches.
+    const warning = headerRuleWarning(action)
+    if (warning) console.error(warning)
+  }
   else if (SS_CMDS.has(cmd))     action = parseScreenshotCommand(filtered, normalized.positionalCount)
-  else if (DATA_CMDS.has(cmd))   action = parseDataCommand(filtered)
+  else if (DATA_CMDS.has(cmd))   action = parseDataCommand(filtered, normalized.positionalCount)
   else if (META_CMDS.has(cmd))   action = await parseMetaCommand(filtered, jsonMode, globalContextId)
   else if (EVAL_CMDS.has(cmd))   action = parseEvalCommand(filtered, normalized.positionalCount)
   else if (SAVE_CMDS.has(cmd))   action = parseSaveCommand(filtered)
@@ -623,6 +697,7 @@ async function main() {
       if (action.dropzone) assemble.dropzone = true
       if (action.picker) assemble.picker = true
       const finalResult = unwrapResult(await send(assemble))
+      explainInvalidRef(finalResult, assemble.ref)
       printResult(finalResult, jsonMode)
     } catch (err) {
       console.error(`error: ${(err as Error).message}`)
@@ -638,6 +713,8 @@ async function main() {
     let offset = 0
     let stream: number | undefined
     let waitingNoted = false
+    let warned = false
+    let missed = false
 
     while (Date.now() - startTime < timeout) {
       try {
@@ -647,14 +724,24 @@ async function main() {
           : await sendCommand(chunkAction, globalTabId, globalContextId)
         const result = unwrapResult(resp)
         if (result?.success && result.data) {
-          const d = result.data as { active: boolean; text?: string; offset?: number; stream?: number }
+          const d = result.data as { active: boolean; text?: string; offset?: number; stream?: number; truncated?: boolean; gap?: boolean; evicted?: boolean }
+          // Joining a stream in progress and a page closing its own stream
+          // still yield a useful tail. Only fail for a gap during this run.
+          const following = stream !== undefined || (d.stream !== undefined && d.stream >= startTime)
           if (stream === undefined && typeof d.stream === "number") stream = d.stream
-          if (d.text) {
-            process.stdout.write(d.text)
-            offset = d.offset || offset
+          if (following && (d.evicted || (d.gap ?? d.truncated))) missed = true
+          if (d.truncated && !warned) {
+            console.error(d.evicted ? "warning: SSE capture incomplete (stream evicted)" : "warning: SSE capture incomplete (history lost or stream interrupted)")
+            warned = true
           }
+          const text = d.text
+          if (text) await new Promise<void>(resolve => process.stdout.write(text, () => resolve()))
+          offset = d.offset ?? offset
           // The tailed stream ended; its final chunk was printed above.
-          if (!d.active && stream !== undefined) process.exit(0)
+          if (!d.active && stream !== undefined) {
+            if (missed) process.exitCode = 1
+            return
+          }
           if (stream === undefined && !waitingNoted) {
             waitingNoted = true
             console.error(`waiting for an SSE stream${filter ? ` matching '${filter}'` : ""} (up to ${Math.round(timeout / 1000)}s)…`)
@@ -665,9 +752,9 @@ async function main() {
     }
     if (stream === undefined) {
       console.error(`error: no SSE stream${filter ? ` matching '${filter}'` : ""} started within ${Math.round(timeout / 1000)}s`)
-      process.exit(1)
     }
-    process.exit(0)
+    if (stream === undefined || missed) process.exitCode = 1
+    return
   }
 
   let pendingMonitorTaskId: string | undefined
@@ -847,6 +934,11 @@ async function main() {
     // browser keeps the old service worker until reloaded). Label it.
     if (!result.success && typeof result.error === "string" && result.error.startsWith("unknown action type:")) {
       process.stderr.write(`${await staleExtensionHint(VERSION, globalContextId)}\n`)
+    }
+    const domCapture = (cmd === "screenshot" || cmd === "ocr") && !action.pixel &&
+      action.selector === undefined && !globalContextId?.startsWith("cdp:")
+    if (!result.success && (domCapture || ACTION_CMDS.has(cmd) || ["attr", "style", "text", "html"].includes(cmd))) {
+      explainInvalidRef(result, action.ref)
     }
     printResult(result, jsonMode)
     // Issue #237: a failed action (`back` with no history, a rejected

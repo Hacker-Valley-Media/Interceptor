@@ -129,6 +129,8 @@ final class MonitorRuntime: @unchecked Sendable {
 
     // per-session capture configuration (parsed from monitor start).
     var speechMode: String = "auto"          // auto | live | offline | off
+    var skipTalking = false                  // a macro's recording: what the talk key hears is not a note, and nothing goes to the shared event file
+    var hearsNotes: Bool { !(skipTalking && MacroMic.shared.talking()) }
     var framePixelScale: Int = 2
     var frameBudget: Int = 7200
     var frameDiskCapBytes: Int64 = 100 * 1024 * 1024

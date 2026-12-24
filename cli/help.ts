@@ -66,6 +66,8 @@ const COMMAND_HELP: Record<string, string> = {
 // "  interceptor <cmd> ". User types `interceptor <cmd> --help` (or `-h`) and
 // gets exactly the slice for that command.
 export function helpForCommand(cmd: string, sub?: string): string | null {
+  // The voice loop exists on a Mac only: elsewhere it is not a command, so it has no page.
+  if (cmd === "live" && process.platform !== "darwin") return null
   if ((cmd === "desktop" || cmd === "macos") && sub === "stream") return [
     `interceptor ${cmd} stream start [--app <name> | --window <native-id> | --display <native-id>]`,
     `interceptor ${cmd} stream record start [--sid <sid>] --media [--record-audio none|system]`,
@@ -87,7 +89,7 @@ export function helpForCommand(cmd: string, sub?: string): string | null {
     ].join("\n")
     const native = helpForCommand("macos", sub)
     if (sub && !native) return null
-    const page = ["interceptor desktop status|capabilities|providers", "Available operations depend on the installed native provider and target. Inspect capabilities before acting.", native?.replaceAll("interceptor macos", "interceptor desktop") ?? ""].join("\n")
+    const page = ["interceptor desktop status|capabilities|providers", "Available operations depend on the installed native provider and target. Inspect capabilities before acting.", native?.split("\n").filter(l => !/macos screenshot .*--(out|region)\b/.test(l)).join("\n").replaceAll("interceptor macos", "interceptor desktop") ?? ""].join("\n") // --out is the Mac CLI's; desktop providers save with --save
     // Windows and Linux leave out the commands their provider does not have (shared/desktop-support.json).
     const os = hostDesktopOs()
     return os ? filterDesktopHelp(page, os) : page
@@ -160,25 +162,25 @@ export function helpForCommand(cmd: string, sub?: string): string | null {
 // Tier 2 (`help --all`): the exhaustive per-flag dump, filtered to installed surfaces.
 
 const MAP_HEADER = `interceptor: ${process.platform === "darwin" ? "drive a real browser, macOS, and iPhone" : "drive a real browser and supported desktop apps"}
-  All installed commands are listed below. Read trees and text, then act on element refs.
+  Start with 'interceptor open <url>'. Add --text-only for facts. Stop once answered.
   interceptor help <command>     Usage, flags and results
   interceptor help --all         Full command reference
   interceptor manifest           Machine-readable command list (JSON)
   interceptor skills adopt       Install playbooks for your AI runtime`
 
 const MAP_BROWSER = `BROWSER — a signed-in Chrome/Brave profile, background tabs by default:
-  Compound   open <url> · read [ref] · act <ref> ["text"] · inspect     one-call open / read / act / debug
+  Compound   open <url> for refs → act <ref> ["text"] clicks or types and shows changes · read [ref] · inspect
   Read text  text (visible innerText) · text --markdown (keeps headings/tables) · html <ref> (raw markup)
   Structure  tree (a11y refs) · find "<q>" (current-page text + elements) · state · diff · read --viewport (only what is on screen)
   Web        websearch "<q>" (configured default provider → managed background tab + page read)
-  Extract    table · links · images · forms · query <css> · exists · count · attr · style      structured JSON; query returns at most 20 plus count/returned/truncated
+  Extract    table · links · images · forms · query <css> · exists · count · attr · style  structured JSON; query returns at most 20 plus count/returned/truncated
   Act        act <ref> · click · type · select · focus · hover · drag · dblclick · rightclick · check · keys · scroll
   Navigate   navigate <url> · back · forward · scroll · wait --text|--gone|--url "<t>" · wait --selector <css> · wait <ms> · wait-stable
   Check      verify --text|--url|--selector … (page) · verify --file <path>${process.platform === "darwin" ? ` · verify --app <name> --ax-text "<t>"` : ""}   passed / failed / unverifiable, exit 0/1/2
              run -   many commands in one call, one per line; 'expect <verify flags>' lines check results; stops at the first failure
   Tabs       tabs · tab new|close|switch · window · frames · session · group (per-agent isolation) · contexts
   Network    net (passive log → HAR/pcapng) · headers · override (rewrite requests) · sse
-  Capture    screenshot [--element <ref>] · canvas · ocr · save --out <path> <expr>  (page bytes straight to disk) · eval <js> [--main]
+  Capture    screenshot [--element <ref>] · canvas · ocr · save --out <path> <expr> (page bytes straight to disk) · eval <js> [--main]
   Data       cookies · storage · history · bookmarks · downloads · clipboard · clear
   Record     monitor (record → replay) · scene (canvas / rich editors) · batch (many actions, one call) · brand`
 
@@ -196,7 +198,7 @@ const MAP_MACOS = `MACOS — native apps via the accessibility tree, background-
   Trust      macos trust     permission status + Accessibility/Screen/Microphone prompts`
 
 const MAP_IOS = `iOS — automate a physical iPhone over WiFi (on-device XCUITest runner, no cable once paired):
-  Drive      ios tree · find · inspect       on-screen elements + refs (auto-connects on first verb)
+  Drive      ios read · tree · find · inspect    on-screen text or a JSON tree with refs (auto-connects on first verb)
   Input      ios click · type · keys · scroll · drag · press · gesture   trusted XCUITest input (gesture = multi-touch)
   Apps       ios screenshot · stream · frame · apps · app launch|activate|terminate · devices · name
   Setup      ios install | login | setup     one-time: put the InterceptorRunner on the phone
@@ -235,7 +237,8 @@ export function shortHelp(surfaces: ListingSurfaces): string {
   if (names.includes("ios")) parts.push(MAP_IOS)
   if (names.includes("desktop") && process.platform !== "darwin") parts.push(MAP_DESKTOP)
   if (!names.includes("desktop")) parts.push(process.platform === "darwin" ? MAP_UPGRADE : "Install the Full package for native desktop control.")
-  parts.push(MAP_FOOTER, "Commands: " + names.sort().join(" "))
+  // `macro` is left to `help --all` and the skills: this card is at its size limit and every session reads it.
+  parts.push(MAP_FOOTER, "Commands: " + names.filter(n => n !== "macro").sort().join(" "))
   return parts.join("\n\n")
 }
 
@@ -261,6 +264,7 @@ Compound (agent-optimized):
   interceptor open <url> --activate          Foreground the new tab (explicit opt-in; background-first contract)
   interceptor open <url> --tree-only         Skip text, return only tree
   interceptor open <url> --text-only         Skip tree, return only text
+  interceptor open <url> --title             Add a "Title:" line with the page title (with --json, a title field); left out when the extension is older than this CLI
   interceptor open <url> --full              Full text (200K cap) instead of the 8000-char summary
   interceptor open <url> --tree-format compact   Compact tree; INTERCEPTOR_TREE_MAX_CHARS / INTERCEPTOR_TEXT_MAX_CHARS cap open/read output
   interceptor open <url> --timeout <ms>      Override wait-stable timeout (default 5000)
@@ -276,7 +280,7 @@ Compound (agent-optimized):
   interceptor read --markdown                Render page text as markdown (preserves headings/bold/lists/tables)
   interceptor read --include-style           Inline computed styles per element
   interceptor read --include-frames          Walk all reachable frames (non-top refs are e<frameId>_<n>)
-  interceptor read --tree-format compact     Compact tree (>-depth + [ref|role|name|attr=val]); agent context economy
+  interceptor read --tree-format compact     Compact tree (>-depth + [ref|role|name|attr=val|state], states such as disabled or expanded=false after the attributes)
   interceptor read --tree-format verbose     Indented legacy tree (default; humans prefer this)
   interceptor read --viewport                Only refs on screen now, plus a count of refs above and below (also on open, tree)
   interceptor style inject --css "<rules>"  Inject a stylesheet; returns a handle (all frames by default)
@@ -285,7 +289,9 @@ Compound (agent-optimized):
   interceptor act <ref>                      Click + wait + what changed (text, element states, new refs); same page: no tree, your refs still work
   interceptor act <ref> "value"              Type into field + wait + what changed
   interceptor act <ref> --tree               Also print the whole tree (always printed after a navigation)
+  interceptor act <ref> --tree --tree-format compact   Also print the whole tree, in the compact form
   interceptor act <ref> --until "<text>"     After the action, wait (default 10 s) for that text to appear
+  interceptor act <ref> --dialog accept      Answer the confirm/prompt/alert this action triggers (or: dismiss; --dialog-text "<t>" fills a prompt) and list each one; a background tab otherwise gets Cancel from the browser with no trace
   interceptor act <ref> "value" --submit     Type, then submit the field's form (what Enter would do); 'act <ref> --submit' submits only
   interceptor act '[e5]'                     A ref copied with its brackets works too (quote it: zsh treats [..] as a pattern)
   interceptor act <ref> --trusted            Native OS input; inspect capabilities.data.osInput for click/key/type/move support. ${process.platform === "darwin" ? "Full reaches covered and hidden Chromium tabs without moving focus. Safari requires a showing tab in a non-minimized window. Browser-only keeps permission-qualified foreground input." : process.platform === "win32" ? "Requires Full and an active tab in a visible foreground window. Clicks also check the input point; key and type do not check occlusion. Hidden and minimized targets refuse before delivery." : "Browser OS input is unavailable in 2.1.12 because native browser window identity was not qualified. Use synthetic input; trusted requests refuse before delivery."}
@@ -294,6 +300,7 @@ Compound (agent-optimized):
   interceptor act <ref> --no-read            Skip post-action tree read
   interceptor inspect                        Tree + text + network log + headers
   interceptor inspect --net-only             Skip tree/text, return only network data
+  interceptor inspect --tree-format compact  The tree in the compact form
 
 Research (deep-research mode — local, no daemon, no browser):
   interceptor research                       Print the one-screen deep-research playbook + rubric
@@ -312,6 +319,7 @@ State:
   interceptor tree --filter all              Include landmarks + headings
   interceptor tree --depth N --max-chars N   Limit depth and output size
   interceptor tree --viewport                Only refs on screen now, plus a count of refs above and below
+  interceptor tree --tree-format compact     The compact form ([e5|button|Save], or [e5|button|Save|disabled]), as open and read take it
   interceptor diff                           Changes since last state/tree read
   interceptor find "query"                   Find current-page text + accessible elements
   interceptor find "query" --text-only       Return bounded rendered-text snippets only
@@ -345,7 +353,7 @@ Page meta and data (one call each):
   interceptor regions                        Landmark regions (header, nav, main, aside, footer) with refs
   interceptor frames                         List frames in the active tab (ids for --frame <id>)
   interceptor what-at <x,y>                  Element under viewport coordinates (ref, role, name, rect)
-  interceptor check <ref|role:name> [true|false]  Check a box or switch (false unchecks); "checkbox:Remember me" targets by role and name
+  interceptor check <ref|role:name> [true|false]  Set a native checkbox or radio button (false unchecks); "checkbox:Remember me" targets by role and name; a custom switch or box is refused, so click it with act
   interceptor blur                           Remove focus from the active element
   interceptor wait_for <css> [timeout-ms]    Wait until a selector matches (default 10000 ms)
   interceptor reload                         Reload the extension (an unpacked copy picks up installed files; a store copy asks the store for an update)
@@ -378,17 +386,19 @@ Actions:
   --selector with --trusted/--os refuses before input. Run interceptor query "<css>" for e-refs, then interceptor click <ref> --trusted.
   A click with no DOM change returns a warning. No trusted click follows automatically; --trusted sends one.
   interceptor click <index> --at X,Y        Click at coordinates on element
-  interceptor dblclick <index> --at X,Y     Double-click at coordinates
-  interceptor rightclick <index> --at X,Y   Right-click at coordinates
+  interceptor dblclick <index|role:name>    Double-click an element (--at X,Y for coordinates)
+  interceptor rightclick <index|role:name>  Right-click an element (--at X,Y for coordinates)
   interceptor type <index|ref> <text>        Type into element (clears first)
   interceptor type <index|ref> <text> --append  Type without clearing
-  interceptor type "role:name" <text>        Type using semantic selector (e.g. "button:Submit")
+  interceptor type "role:name" <text>        Use the full accessible name, ignoring case (e.g. "textbox:Notes"). A placeholder works for an unnamed field.
+  interceptor act "button:Save"              If several buttons match, use read and act on the intended ref.
+                                             A name that matches no control exactly sends nothing: use the full name, or the ref.
   interceptor type <index|ref> --secret <name>   Type a vault secret by name (resolved in daemon; tree/forms reads mask it)
   interceptor type <index|ref> --browser-login <host> [--user] [--browser <key>]   Fill a saved login from any installed Chromium browser (password, or username with --user)
   interceptor browser creds list [--host <host>] [--browser <key>]   List saved logins across installed Chromium browsers (host + username + browser; no passwords)
   interceptor browser creds status               List installed Chromium browsers and the profiles that hold a Login Data store
   interceptor click "text:<query>"            Click first element whose textContent matches (e.g. "text:Save")
-  interceptor select <index|ref> <value>     Select native option by exact value or unique label; rejects invalid/disabled choices
+  interceptor select <index|ref|role:name> <value>  Select native option by exact value or unique label; rejects invalid/disabled choices
   interceptor focus <index|ref>              Focus element
   interceptor hover <index|ref>              Hover over element
   interceptor hover <index> --from X,Y      Hover with mouse path
@@ -401,7 +411,8 @@ Navigation:
   interceptor navigate <url>                 Go to URL
   interceptor back                           History back
   interceptor forward                        History forward
-  interceptor scroll <up|down|top|bottom>    Scroll page
+  interceptor scroll <up|down|top|bottom>    Scroll page (--amount <px> for up/down)
+  interceptor scroll <ref>                   Bring that element into view, also inside a scrolling panel (refs for unlisted elements: query "<css>")
   interceptor wait <ms>                      Wait milliseconds
   interceptor wait --text "<t>"              Wait until the page text contains it (case-insensitive; --timeout <ms>, default 10000)
   interceptor wait --gone "<t>"              Wait until that text is gone
@@ -428,6 +439,26 @@ ${process.platform === "darwin" ? `  interceptor verify --app <name> --ax-text "
   interceptor run <file> | run -             Run one command per line (no 'interceptor' prefix); 'expect <verify flags>' lines check results
   interceptor run - --keep-going             Run every step even after a failure (default: stop at the first)
   interceptor run - --full                   Print every step's whole output (default: 1500 chars per step except the last)
+${process.platform === "darwin" ? `  interceptor macro record start [--tab front|<id> | --window front|<id> | --screen]   Show Interceptor a task once; a tab outside its groups needs --any-tab; a window or the screen needs the full install
+  interceptor macro record start [--mic] [--network] [--also clipboard,files,notifications,console] [--keep steps|pictures|video]   What to take besides the steps
+` : `  interceptor macro record start [--tab front|<id>] [--network] [--keep steps|pictures]   Show Interceptor a task once; a tab outside its groups needs --any-tab
+`}  interceptor macro record pause|resume|stop|discard|status   stop prints the steps it wrote and the recording's id
+  interceptor macro save <name> [<recording id>] [--force] [the flags of macro set]   Keep a recording as a macro; without an id, your own last one
+  interceptor macro save <name> <sid> [--force]   Save a stopped monitor session as a named macro
+  interceptor macro list | show <name>       Saved macros: name, start site, steps, saved date, last run; or one macro's plan text
+  interceptor macro set <name> [--input <n> | --no-input <n>] [--ask <n> | --no-ask <n>] [--drop <n>]   Change a step; <n> is its number, waits and the opening page not counted
+  interceptor macro set <name> [--done-when "<text>" | --no-done-when] [--title "<t>"] [--goal "<t>"] [--keep ${process.platform === "darwin" ? "steps|pictures|video" : "steps|pictures"}] [--network | --no-network] [--browser <context> | --no-browser]   --done-when: text that is there when it worked; --browser: the connected browser it runs in, at first the one it was recorded in
+  interceptor macro run <name> [--url <url> | --here] [--keep-going]   Replay a macro; --url changes its start page, --here runs on the current tab
+  interceptor macro run <name> [--set <input>=<value>] [--yes]   Give an input its value; --yes takes the saved value of the rest
+                                             A step that sends, buys, deletes or runs code waits for a person; --yes does not pass it
+  interceptor macro run <name> [--from <n>] [--keep <level>] [--network] [--detach]   Go on at step <n> in the tab an earlier run left; how much its record holds, --network adds each step's requests; answer at once with the run's id
+  interceptor macro pause|resume|stop [<runId>]   Steer a run between steps; a second stop also ends the step in flight; macro status lists runs
+  interceptor macro rename <old> <new> | rm <name>
+  interceptor macro records [<name>]         What runs left behind, newest first, and the space it takes
+  interceptor macro record show <id>         One record: each step, when, where, and what came of it
+  interceptor macro verify <id|folder|zip>   Whether a record is as it was sealed; exit 1 names what changed
+  interceptor macro export <id> [--out <path>]   One zip with the record and a page that opens without a network
+  interceptor macro keep <id>                Exempt a record from cleanup (pictures go after 30 days, records after a year)
 
 Tabs:
   interceptor tabs                           List all tabs ('tab list' does the same)
@@ -498,6 +529,9 @@ Passive Network (always-on, no CDP):
   interceptor net log --filter <pattern>     Filter by URL substring
   interceptor net log --since <30s|5m|ts>    Entries from the last 30s/5m/2h/1d, or after an epoch-ms timestamp
   interceptor net log --limit <n>            Max entries (default 100)
+  interceptor net capture --tab <id> --out <new-absolute-path>   Save one binary fetch or XHR from the top document. Wait for "Capture ready" on stderr before triggering the request.
+  interceptor net capture --filter <substring> --domain <host> --mime <type>   Supply at least one selector. All must match the final URL (case-sensitive substring, exact host) and MIME (audio/* or exact).
+  interceptor net capture --max-bytes <n> --timeout <ms>   Defaults 67108864 bytes and 30000 ms. Maximums 134217728 and 120000. The timeout covers the wait and the transfer. Output contains unredacted bytes.
   interceptor net log --format json|har|pcapng --out <path>   Export the buffer (file is created mode 600)
   interceptor net log --format har --out <path> --redact-auth Same, credential headers replaced with [redacted]
   interceptor net clear                      Flush passive capture buffer
@@ -516,9 +550,10 @@ SSE Stream Capture:
   interceptor sse tail [--filter <pattern>] [--timeout ms] Wait for a stream, print it to its last chunk
 
 Headers:
-  interceptor headers add <name> <value>     Add request header
-  interceptor headers remove <name>          Remove header rule
-  interceptor headers clear                  Clear all rules
+  interceptor headers add <name> <value>     Set that request header on EVERY site, until 'headers clear' (it survives a browser restart)
+  interceptor headers add <name> <value> --domain <host>   The same for one host and its subdomains only
+  interceptor headers remove <name> [--domain <host>]      Strip that request header (a rule of its own; it does not undo 'headers add')
+  interceptor headers clear                  Clear all header rules
 
 Canvas:
   interceptor canvas list                    Discover <canvas> elements
@@ -559,16 +594,17 @@ Scene Graph (Rich Editors):
   interceptor scene click <id> [--trusted]     Click a scene object by its scene id (--trusted posts OS-level input)
   interceptor scene dblclick <id>              Double-click a scene object
   interceptor scene select <id>                Click + verify selection change
-  interceptor scene hit <x> <y>                Identify the scene object at viewport coordinates
+  interceptor scene hit <x>,<y>                Identify the scene object at viewport coordinates
   interceptor scene selected                   Read current selection (host-aware)
   interceptor scene text                       Read text from the active editor surface when supported
   interceptor scene text --with-html           Include inline HTML when supported
   interceptor scene insert "<text>"            Insert text into the focused editor-owned writable surface
-  interceptor scene cursor-to <x> <y>          Move cursor to viewport coordinates
+  interceptor scene cursor <x>,<y>             Move cursor to viewport coordinates (no argument reads it)
   interceptor scene slide list                 List all slides in a Google Slides deck
   interceptor scene slide current              Show the currently-displayed slide
   interceptor scene slide goto <index>         Navigate to slide N (0-indexed)
-  interceptor scene notes [--slide N]          Read speaker notes for a slide
+  interceptor scene slide next|prev            Move one slide from the open one; refused when the page does not say which slide is open
+  interceptor scene notes [--slide N]          Read the open slide's speaker notes; --slide N is refused unless slide N is open ('scene slide goto N' first)
   interceptor scene render <id> [--save]       Render a scene object as PNG
   interceptor scene zoom                       Read current editor zoom factor
   interceptor scene ... --profile <name>       Force a profile (bypasses detection)
@@ -737,10 +773,12 @@ macOS Bridge (full install only):
 
   Capture (works on occluded / minimized / cross-Space windows):
   interceptor macos screenshot [--app <name>] [--display N] [--save] [--format jpeg|png|webp]
-  interceptor macos screenshot --window <windowId>        One window: the numeric windowId from 'macos windows', not its ref
+  interceptor macos screenshot --window <windowId>        Use the numeric windowId from 'interceptor macos windows'. --window=<windowId> and --app=<name> also work.
   interceptor macos screenshot --target-max-long-edge 1568   Resize at capture
+  interceptor macos screenshot --window <windowId> --region 0,0,400,300   One part of the capture: x,y,width,height in points from its top-left
   interceptor macos screenshot --mode display              Full-screen
-  interceptor macos screenshot --save                      Result payload key is "filePath" (not "path")
+  interceptor macos screenshot --out <path>                Write the image to that new file (.png/.jpg/.jpeg/.webp picks the format; the folder must exist; never overwrites)
+  interceptor macos screenshot --save                      One auto-named file in the current folder; takes no path. Result payload key is "filePath" (not "path")
   interceptor macos capture start [--app <name>]
   interceptor macos capture frame [--timeout-ms 3000]      Block briefly for first frame; default 3000ms
   interceptor macos capture stop
@@ -789,6 +827,19 @@ macOS Bridge (full install only):
   interceptor macos nlp entities|language|sentiment|tokens "<text>"
   interceptor macos nlp similar "<word1>" "<word2>"
   interceptor macos ai status|prompt "<prompt>"
+
+  Talk to your own agent (voice):
+  interceptor live                           Hold Control+Option+Space and speak, or press it twice to talk hands-free: your agent does it through Interceptor and answers aloud
+  interceptor live start|stop|toggle|status  Run the loop in the background, stop it, flip it, or see whether it is starting, on, or open with no agent running. start waits about 30 s: exit 0 when the agent is ready or still starting, exit 1 with the reason when it did not start (Live stays open for another pick). With --no-pill Live ends then. For an agent that gets a new process per request (live harnesses says which), ready means only that it is installed; for Pi, and for Claude Code with --no-warm, that its program was started
+  interceptor live harnesses                 Agents installed on this Mac, how each connects, its model and what it may run. Installed does not mean signed in: sign in with the agent's own command, then pick it again in the pill's dropdown, or pick another there. From a terminal: live stop, then live --harness <id> for one run, or live use <id> to keep it
+  interceptor live use <id> [--model <m>] [--args "<flags>"] [--path <binary>]   Choose the agent; save its model, extra flags and program. An empty value clears one: --path "" goes back to the agent on PATH
+  interceptor live use [--key <combo>] [--voice <name>] [--vocab <a,b,c>]     Save the key, the voice, and names to listen for
+  interceptor live use --no-open-key | --open-key   Stop or resume the key opening Interceptor Live while it is off (it opens it by default)
+  interceptor live use --no-speak | --speak  Stop or resume speaking replies; "Respond With Voice" on the pill does the same
+  interceptor live use --stt whisper --stt-model <ggml .bin>   Listen with whisper.cpp already on this Mac (slower, and audio is never sent to Apple); --stt apple goes back
+  interceptor live ask "<request>" | --audio <file> [--speak]   One typed request, or one recording, through the same agent
+  interceptor live say "<text>" [--voice <name>] [--rate <0.1-1>] [--wait]   Speak in the Mac's built-in voice; say stop|status|voices [--all]
+  interceptor live --harness <id> --model <m> --args "<flags>" --key <combo> --stt apple|whisper --no-speak --no-pill --no-warm --cwd <dir> --device <mic id>
 
   Recording & Replay:
   interceptor macos monitor start [--instruction "<intent>"]
@@ -913,9 +964,10 @@ const HELP_IOS = `  iOS — automate your iPhone (Xcode-signed device runner):
   interceptor ios install [<device>]         Reinstall a runner previously signed by setup
   interceptor ios devices                     Phones with the agent (+ names)
   interceptor ios name <device> <alias>       Rename a phone (then use --on <alias>)
-  interceptor ios tree|find|inspect [--on <name>]                   On-screen elements (auto-connects)
+  interceptor ios tree|find|inspect|read [--on <name>]              read shows on-screen text, tree returns JSON (auto-connects)
   interceptor ios scroll [up|down|left|right] [--x N --y N] | ios scroll [<ref>] [--dir up|down|left|right]
   interceptor ios click|type|keys|drag|press [--on <name>]   Trusted XCUITest input
+  interceptor ios type <ref> -- <text> | keys -- <text>       Type text that starts with --; flags such as --on go before the --
   interceptor ios gesture <finger> [<finger>...] [--hold ms]        Multi-touch: x,y[@ms][>x,y@ms...] per finger
   interceptor ios stream start|stop|status [--fps N] [--out <path>] Continuous JPEG frames from the phone
   interceptor ios frame [--out <path>]                              Save the newest streamed frame
@@ -924,11 +976,12 @@ const HELP_IOS = `  iOS — automate your iPhone (Xcode-signed device runner):
   interceptor ios capabilities [--on <name>]                        Native operations and OS availability
   interceptor ios element <ref> tap|double-tap|two-finger-tap|reveal | swipe <direction> | pinch <scale> | rotate <radians> | slider <0..1> | picker <value> [--velocity N]
   interceptor ios key <key> [--modifiers command,shift]             Single key; modifiers on physical iOS 27+
-  interceptor ios device open <url> [--app <bundle>] | appearance light|dark|unspecified | orientation portrait|portrait-upside-down|landscape-left|landscape-right | location <lat> <lon>|clear | siri "text" | present
+  interceptor ios device open <url> [--app <bundle>] (a bare host or host:port gets https://; write an app link as scheme://…) | appearance light|dark|unspecified | orientation portrait|portrait-upside-down|landscape-left|landscape-right | location <lat> <lon>|clear | siri "text" | present
   interceptor ios audit [--app <bundle>]                            Structured accessibility issues (iOS 17+)
   interceptor ios authorization reset <bundle> <resource>           Reset one permission (destructive)
   interceptor ios voiceover status|enable|disable|next|previous|in|out|speech  iOS 27+ only
-  interceptor ios apps [--on <name>]                                Installed apps
+  interceptor ios apps [--on <name>]                                Apps built on this Mac, as JSON
+  interceptor ios apps --all [--json] [--on <name>]                 Find bundle IDs for all installed apps. --json returns full records.
   interceptor ios app launch|activate|terminate <bundle-id> [--on <name>]   App lifecycle
   interceptor ios status                                            Live device contexts and the runner's dial-back address (dialBack, dialBackVia). dialBackReachable checks whether this Mac's own listener answers.
   interceptor ios discover                                          Phones this Mac can see

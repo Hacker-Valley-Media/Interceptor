@@ -17,16 +17,6 @@ function flagValue(args: string[], flag: string): string | undefined {
   return v
 }
 function hasFlag(args: string[], flag: string): boolean { return args.includes(flag) }
-/** Nth non-flag positional at/after index (1-based). */
-function positional(args: string[], startAt: number, n = 1): string | undefined {
-  let seen = 0
-  for (let i = startAt; i < args.length; i++) {
-    const a = args[i]
-    if (a.startsWith("--")) { i++; continue }
-    if (++seen === n) return a
-  }
-  return undefined
-}
 
 async function send(action: Action, contextId?: string): Promise<DaemonResult> {
   try { const resp: DaemonResponse = await sendCommand(action, undefined, contextId); return resp.result }
@@ -67,16 +57,16 @@ const HELP = `interceptor ios — device-service introspection (runner-free, cla
 
 Target a device with --on <alias|udid>.`
 
-export async function runIosSvcCommand(filtered: string[], opts: { jsonMode?: boolean; contextId?: string }): Promise<void> {
+export async function runIosSvcCommand(filtered: string[], opts: { jsonMode?: boolean; contextId?: string; positionals: string[] }): Promise<void> {
   // filtered = ["ios", <sub>, ...args]
   const sub = filtered[1]
   const args = filtered
   const jsonMode = opts.jsonMode === true
-  const contextId = opts.contextId ?? flagValue(filtered, "--on") ?? flagValue(filtered, "--context")
+  const { contextId, positionals } = opts
 
   switch (sub) {
     case "diag": {
-      const kind = positional(args, 2) ?? "all"
+      const kind = positionals[0] ?? "all"
       const key = flagValue(args, "--key")
       emitExit(await send({ type: "ios_diag", kind, keys: key ? [key] : undefined }, contextId), jsonMode,
         (d) => renderKV((d as { diagnostics?: Record<string, unknown> })?.diagnostics))
@@ -95,22 +85,22 @@ export async function runIosSvcCommand(filtered: string[], opts: { jsonMode?: bo
     }
 
     case "fs": {
-      const op = positional(args, 2)
+      const [op, first, second] = positionals
       const app = flagValue(args, "--app")
       if (op === "ls") {
-        const path = positional(args, 3) ?? "."
+        const path = first ?? "."
         emitExit(await send({ type: "ios_fs", op: "ls", path, app }, contextId), jsonMode,
           (d) => ((d as { entries?: string[] })?.entries ?? []).join("\n"))
         return
       }
       if (op === "pull") {
-        const remote = positional(args, 3); const local = positional(args, 3, 2)
+        const remote = first, local = second
         if (!remote) { console.error("usage: interceptor ios fs pull <remote> <local> [--app <bundle>]"); process.exit(1) }
         const r = await send({ type: "ios_fs", op: "pull", path: remote, app }, contextId)
         await writePulled(r, local ?? basenameOf(remote), jsonMode); return
       }
       if (op === "push") {
-        const local = positional(args, 3); const remote = positional(args, 3, 2)
+        const local = first, remote = second
         if (!local || !remote || !app) { console.error("usage: interceptor ios fs push <local> <remote> --app <bundle>"); process.exit(1) }
         const base64 = Buffer.from(await Bun.file(local!).arrayBuffer()).toString("base64")
         emitExit(await send({ type: "ios_fs", op: "push", path: remote, app, base64 }, contextId), jsonMode)
@@ -120,13 +110,12 @@ export async function runIosSvcCommand(filtered: string[], opts: { jsonMode?: bo
     }
 
     case "crash": {
-      const op = positional(args, 2) ?? "list"
+      const [op = "list", name, out] = positionals
       if (op === "list") {
         emitExit(await send({ type: "ios_crash", op: "list" }, contextId), jsonMode,
           (d) => ((d as { entries?: string[] })?.entries ?? []).join("\n"))
         return
       }
-      const name = positional(args, 3); const out = positional(args, 3, 2)
       if (!name) { console.error("usage: interceptor ios crash pull <name> [<out>]"); process.exit(1) }
       const r = await send({ type: "ios_crash", op: "pull", name }, contextId)
       await writePulled(r, out ?? name!, jsonMode); return
@@ -140,14 +129,12 @@ export async function runIosSvcCommand(filtered: string[], opts: { jsonMode?: bo
       return
 
     case "notify": {
-      const op = positional(args, 2)
+      const [op, name] = positionals
       if (op === "post") {
-        const name = positional(args, 3)
         if (!name) { console.error("usage: interceptor ios notify post <name>"); process.exit(1) }
         emitExit(await send({ type: "ios_notify", operation: "post", name }, contextId), jsonMode); return
       }
       if (op === "observe") {
-        const name = positional(args, 3)
         if (!name) { console.error("usage: interceptor ios notify observe <name> [--follow]"); process.exit(1) }
         if (hasFlag(args, "--follow")) { await followStream("ios_notify", { operation: "start", name }, contextId, jsonMode, (e) => (e as { name?: string }).name ?? "", { name }); return }
         await send({ type: "ios_notify", operation: "start", name }, contextId)
@@ -160,7 +147,7 @@ export async function runIosSvcCommand(filtered: string[], opts: { jsonMode?: bo
     }
 
     case "springboard": {
-      const s = positional(args, 2) ?? "icons"
+      const s = positionals[0] ?? "icons"
       if (s === "wallpaper") {
         const r = await send({ type: "ios_springboard", sub: "wallpaper" }, contextId)
         await writePulled(r, flagValue(args, "--out") ?? `ios-wallpaper-${Date.now()}.png`, jsonMode); return
@@ -176,17 +163,23 @@ export async function runIosSvcCommand(filtered: string[], opts: { jsonMode?: bo
 
 // ── streaming (--follow) ──────────────────────────────────────────────────────
 
-async function followStream(
+export async function followStream(
   type: string, startExtra: Record<string, unknown>, contextId: string | undefined, jsonMode: boolean,
   line: (e: unknown) => string, stopExtra: Record<string, unknown> = {},
 ): Promise<void> {
-  await send({ type, operation: startExtra.operation ? String(startExtra.operation) : "start", ...startExtra }, contextId)
+  const started = await send({ type, operation: "start", ...startExtra }, contextId)
+  if (!started.success) return emitExit(started, jsonMode)
   let running = true
-  const stop = async () => { running = false; await send({ type, operation: "stop", ...stopExtra }, contextId); process.exit(0) }
-  process.on("SIGINT", () => { void stop() })
+  const stop = () => { running = false; return send({ type, operation: "stop", ...stopExtra }, contextId) }
+  process.once("SIGINT", () => { void stop().then(() => process.exit(0)) })
   while (running) {
     const r = await send({ type, operation: "read" }, contextId)
-    if (r.success && r.data && typeof r.data === "object") {
+    if (!running) break
+    if (!r.success) {
+      await stop()
+      return emitExit(r, jsonMode)
+    }
+    if (r.data && typeof r.data === "object") {
       const events = (r.data as { events?: unknown[] }).events ?? []
       for (const e of events) console.log(jsonMode ? JSON.stringify(e) : line(e))
       if ((r.data as { closed?: boolean }).closed) { running = false; break }

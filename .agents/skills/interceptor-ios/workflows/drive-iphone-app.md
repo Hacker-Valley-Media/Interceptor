@@ -2,7 +2,7 @@
 author: agent
 generated_by: codex (Maestro)
 created: 2026-09-05
-updated: 2026-09-12
+updated: 2026-12-18
 status: final
 reviewed: false
 source: daemon/ios/manager.ts; resident-runner unlock contract
@@ -18,38 +18,39 @@ paired and the runner is installed (`interceptor ios devices` lists it).
 1. **Confirm the phone.** `interceptor ios devices`. Note the alias (set one with
    `interceptor ios name <udid> phone` if missing). Use `--on phone` from here on.
 
-2. **Open the target app.** `interceptor ios app launch <bundleId> --on phone`.
-   Get the bundle id from `interceptor ios apps --on phone` if you don't know it.
-   Immediately follow with a `tree`. If the runner dropped (app switch or lock),
-   unlock the phone if it locked; the next drive verb relaunches the runner on the
-   Home screen, so re-launch the app and re-read.
+2. **Open the target app.** `interceptor ios app activate <bundleId> --on phone`.
+   Find the bundle ID with `interceptor ios apps --all --on phone`. Plain `ios apps` lists only apps built on this Mac.
+   Activate can restore the previous screen. Use `app launch` for a fresh start.
 
-3. **Read the screen.** `interceptor ios tree --on phone`. This is the ref-tagged
-   element tree. Use `--filter interactive` to trim to actionable elements.
+3. **Read the screen.** `interceptor ios read --on phone` shows on-screen elements
+   as plain text. Use `ios read --json` for that view as JSON. Scripts can use
+   `ios tree` for page JSON. The default `--filter all` stops at 40,000 characters.
+   Use `ios find` to search beyond the limit.
 
 4. **Locate what you need.** `interceptor ios find --label "..." [--role button] --on phone`
    returns refs with frames. Or read the ref directly from the tree.
 
 5. **Act.**
-   - Tap: `interceptor ios click <ref> --on phone` (deterministic coordinate tap).
-   - Enter text: `interceptor ios type <ref> "text" --on phone` — this focuses the
-     field then types, which survives handle staleness. Append with
-     `interceptor ios keys " more" --on phone`.
+   - Tap with `interceptor ios click <ref> --on phone`. A native tap can scroll
+     to a unique row, then checks it again. If the screen moved, read a fresh tree.
+     WDA, explicit points and refs without native element support use coordinates.
+   - Enter text with `interceptor ios type <ref> "text" --on phone`. The helper
+     taps the field, then sends keys in a separate step. Check the result.
    - Scroll: `interceptor ios scroll down --on phone`.
 
-6. **Verify.** Re-read with `interceptor ios tree` (refs change after navigation) or
+6. **Verify.** Re-read with `interceptor ios read` (refs change after navigation) or
    `interceptor ios screenshot --on phone` and inspect the image. Never assume an
    action landed — confirm from a fresh read.
 
 ## Pitfalls
 
-- **Stale refs.** `eN` refs reflect the screen at `tree` time only. Re-read after any
+- **Stale refs.** Each `read`, `tree` or `find` can reuse the same `eN` refs. Re-read after any
   navigation before acting.
-- **Locked phone.** Launches stall on a locked device. If a launch hangs, the phone is
-  probably locked — unlock it, then retry.
-- **`keys` vs `type`.** `keys` types into whatever is currently focused; if focus was
-  lost (idle reconnect), it goes nowhere. Prefer `type <ref>` when a field is known —
-  it focuses atomically.
+- **Timeout.** Check `interceptor ios status` and read the screen before repeating
+  input. A timeout alone says nothing about lock state. If the phone reports a
+  lock, wait for the owner to unlock it.
+- **`keys` vs `type`.** `keys` types into the focused field. Prefer `type <ref>`
+  when the field is known. Focus can still change between the tap and typing.
 - **Resident unlock only.** A connected runner can attempt `ios unlock --secret
   ios-passcode`; success requires an observed unlocked state. `--probe` reports
   state without typing. A disconnected runner cannot launch on a locked phone,

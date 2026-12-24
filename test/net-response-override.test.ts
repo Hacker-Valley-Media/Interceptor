@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url"
 import { expect, test } from "bun:test"
 
 // inject-net patches page globals on import, so it runs in its own Bun process
@@ -27,7 +28,7 @@ async function runInPage(body: string): Promise<void> {
     const until = async (ready) => { for (let i = 0; i < 200 && !ready(); i++) await new Promise((r) => setTimeout(r, 10)) };
     const setRules = (rules) => document.dispatchEvent(new CustomEvent(CH.setOverrides, { detail: rules }));
     ${body}
-  `], { cwd: new URL("..", import.meta.url).pathname, stdout: "pipe", stderr: "pipe" })
+  `], { cwd: fileURLToPath(new URL("..", import.meta.url)), stdout: "pipe", stderr: "pipe" })
   const error = await new Response(child.stderr).text()
   expect(await child.exited, error).toBe(0)
 }
@@ -198,11 +199,16 @@ test("xhr: binary bodies are not decoded, and status and headers are read at loa
     fire("odt", "blob", new Blob([zip]), "application/vnd.oasis.opendocument.text");
     fire("bin", "arraybuffer", zip.buffer, "application/octet-stream");
     fire("named", "blob", new Blob([zip]), 'application/octet-stream; name="export.json"');
+    const flight = 'a:{"items":[1,2]}\\n';
+    fire("flight", "arraybuffer", new TextEncoder().encode(flight).buffer, "application/octet-stream");
+    fire("json-blob", "blob", new Blob(['{"ok":true}']), "application/octet-stream");
     fire("svg", "blob", new Blob(["<svg/>"]), "image/svg+xml");
     fire("late", "blob", new Blob(["later"]), "text/plain; charset=utf-8");
-    await until(() => nets.length >= 6);
+    await until(() => nets.length >= 8);
     const at = (path) => nets.find((n) => n.url === "https://api.test/" + path);
     for (const path of ["xlsx", "odt", "bin", "named"]) assert.equal(at(path).body, "", path + " stays empty");
+    assert.equal(at("flight").body, flight);
+    assert.equal(at("json-blob").body, '{"ok":true}');
     assert.equal(at("svg").body, "<svg/>");
     assert.equal(at("late").body, "later");
     assert.equal(at("late").status, 200, "status as it was when load fired");

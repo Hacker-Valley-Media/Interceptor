@@ -22,6 +22,7 @@ import { acquireTunnel, releaseTunnel } from "./tunnel-pool"
 import { nskeyedUnarchive } from "./nskeyed"
 import { DEFAULT_PLIST_LIMITS } from "./webinspector-plist"
 import { IOS_DEV_SERVICE, INSTRUMENTS_CHANNEL } from "../../shared/ios-dev"
+import { beforeIosDispatch } from "./deadline"
 
 // A screenshot PNG is a genuine multi-MiB nskeyed <data> leaf; allow a leaf up to
 // the frame cap (still bounded by maxBytes). Same class as the wallpaper.
@@ -112,6 +113,7 @@ export class InstrumentsClient {
     const env: Record<string, PlistNode> = {}
     for (const [k, v] of Object.entries(opts.env ?? {})) env[k] = { str: v }
     const args: PlistNode[] = (opts.args ?? []).map((a) => ({ str: a }))
+    beforeIosDispatch()
     const reply = await this.dtx.channelCall(code, "launchSuspendedProcessWithDevicePath:bundleIdentifier:environment:arguments:options:", [
       { str: "" },
       { str: bundleId },
@@ -126,18 +128,21 @@ export class InstrumentsClient {
   /** processcontrol.killPid: */
   async kill(pid: number): Promise<void> {
     const code = await this.channel(INSTRUMENTS_CHANNEL.processcontrol)
+    beforeIosDispatch()
     await this.dtx.channelCall(code, "killPid:", [{ int: pid }], false)
   }
 
   /** LocationSimulation.simulateLocationWithLatitude:longitude: */
   async setLocation(lat: number, lon: number): Promise<void> {
     const code = await this.channel(INSTRUMENTS_CHANNEL.location)
+    beforeIosDispatch()
     await this.dtx.channelCall(code, "simulateLocationWithLatitude:longitude:", [{ real: lat }, { real: lon }], false)
   }
 
   /** LocationSimulation.stopLocationSimulation */
   async clearLocation(): Promise<void> {
     const code = await this.channel(INSTRUMENTS_CHANNEL.location)
+    beforeIosDispatch()
     await this.dtx.channelCall(code, "stopLocationSimulation", [], false)
   }
 
