@@ -40,6 +40,7 @@
     "offscreen",
     "tabCapture",
     "debugger",
+    "webAuthenticationProxy",
     "contextMenus",
     "idle",
     "power"

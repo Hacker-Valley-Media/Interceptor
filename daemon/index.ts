@@ -45,7 +45,7 @@ import { handleMacroOp, CLI_MACRO_OPS } from "./macro-ops"
 import { MacroRuns } from "./macro-runs"
 import { actionLogSummary, inboundLogSummary, outboundLogSummary, isSecretBearing } from "./redact"
 import * as secrets from "./secrets"
-import { enrolledPasskey, passkeyForSignIn, storedPasskey } from "./passkeys"
+import { ARMED_MS, Ceremonies, readPasskey, storedPasskey } from "./passkeys"
 import {desktopSecretActionError,desktopSecretResultError} from "../shared/desktop-secret-validation"
 import * as browserCreds from "./browser-creds"
 import { CdpManager, CDP_ACTION_TYPES } from "./cdp/manager"
@@ -908,57 +908,78 @@ async function deliverResolvedValue(id: string, action: Record<string, unknown>,
   }
 }
 
+const passkeys = new Ceremonies((c) => { void extensionCall({ type: "passkey_detach" }, c.contextId) })
+
 /**
- * Passkeys: enroll arms an empty virtual authenticator on the tab and save
- * moves what the page created into the vault; use loads it back for one
- * sign-in. The private key travels between this process and the extension only,
- * and no reply to a client carries it.
+ * Passkeys: `enroll` and `use` make the browser hand its WebAuthn requests to
+ * this process for one ceremony, and `save` stores what `enroll` created. The
+ * private key stays here: the extension carries requests and answers only.
  */
 async function handlePasskeyAction(id: string, action: Record<string, unknown>, request: CliRequest): Promise<DaemonResult> {
   const { contextId } = applyDefaultContext(request.contextId, request.defaultContextId, [...extensionWsMap.keys()])
-  const onTab = (type: string, fields: Record<string, unknown> = {}) => {
-    const inner: Record<string, unknown> = { type, ...fields }
+  const page = async () => (await targetForAction(action, "input_text", request)) as secrets.SecretTarget & { id: string }
+  const check = (create: boolean) => {
+    const inner: Record<string, unknown> = { type: "passkey_check", create }
     for (const k of ["group", "groupSoft", "groupColor", "anyTab"]) if (action[k] !== undefined) inner[k] = action[k]
     return extensionCall(inner, contextId, request.tabId)
   }
-  const page = () => targetForAction(action, "input_text", request)
+  const arm = async (fields: { name: string; host: string; mode: "enroll" | "use"; passkey?: ReturnType<typeof readPasskey> }) => {
+    const ceremony = passkeys.start({ contextId, ...fields })
+    const attached = await extensionCall({ type: "passkey_attach", token: ceremony.token, ms: ARMED_MS }, contextId)
+    if (!attached.success) passkeys.end(contextId)
+    return attached
+  }
+  const taken = (name: string): DaemonResult => ({ success: false, error: `a secret named '${name}' already exists; choose another name or remove it first` })
   const sub = String(action.sub ?? "")
+  const seconds = ARMED_MS / 1000
   try {
-    if (sub === "done") return await onTab("passkey_disarm")
+    if (sub === "done") {
+      const last = passkeys.end(contextId)
+      const detached = await extensionCall({ type: "passkey_detach" }, contextId)
+      if (!detached.success || !last) return detached.success ? { success: true, data: { outcome: "none" } } : detached
+      return { success: true, data: { name: last.name, outcome: last.outcome, ...(last.refused ? { refused: last.refused } : {}) } }
+    }
     const name = secrets.assertName(action.name)
-    const host = await page()
-    if (sub === "use") {
-      // Before the approval prompt: a person should not approve a sign-in that cannot start.
-      const showing = await onTab("passkey_check")
-      if (!showing.success) return showing
-      const samePage = async () => {
-        if ((await page()).id !== host.id) throw new secrets.SecretError("target_denied", "the page changed while approval was pending; nothing was loaded")
-      }
-      const session = sessionLabel(action)
-      const { value, gated } = await secrets.resolveSecret(await activeVault(), name, host, { gate: gateViaBridge, session, passkey: true, beforeRead: samePage })
-      const armed = await onTab("passkey_arm", { credential: passkeyForSignIn(value), sensitive: true })
-      emitEvent("secret_release", { requestId: id, name, target: secrets.describeTarget(host), action: "passkey", outcome: armed.success ? "released" : "failed", gated })
-      return armed.success ? { success: true, data: { ready: true, name, next: "click the page's passkey sign-in control" } } : armed
-    }
-    if (secrets.loadMeta().secrets[name]) return { success: false, error: `a secret named '${name}' already exists; choose another name or remove it first` }
-    if (sub === "enroll") {
-      const armed = await onTab("passkey_arm")
-      return armed.success ? { success: true, data: { ready: true, name, next: `click the page's create-passkey control, then run 'interceptor passkey save ${name}'` } } : armed
-    }
     if (sub === "save") {
-      const exported = await onTab("passkey_export")
-      if (!exported.success) return exported
-      const credential = enrolledPasskey((exported.data as { credentials?: unknown } | undefined)?.credentials, host.id ?? "")
+      const made = passkeys.get(contextId)
+      if (made?.mode !== "enroll" || made.name !== name) return { success: false, error: `no passkey is being enrolled as '${name}'; run 'interceptor passkey enroll ${name}' first` }
+      if (!made.passkey) return { success: false, error: `the page has not created a passkey${made.outcome === "expired" ? " in time; enroll again" : "; click its create-passkey control, then save again"}${made.refused ? ` (${made.refused})` : ""}` }
+      if (secrets.loadMeta().secrets[name]) return taken(name)
       const vault = await activeVault()
-      const meta = await secrets.storeSecret(vault, name, storedPasskey(credential), { passkey: true, gate: action.gate, targets: [`browser:${credential.rpId}`] })
+      const meta = await secrets.storeSecret(vault, name, storedPasskey(made.passkey), { passkey: true, gate: action.gate, targets: [`browser:${made.passkey.rpId}`] })
+      passkeys.end(contextId)
       emitEvent("secret_stored", { name, gate: meta.gate, targets: meta.targets, via: "passkey", backend: vault.backend })
-      await onTab("passkey_disarm")
       return { success: true, data: { stored: true, name, kind: meta.kind, gate: meta.gate, targets: meta.targets, backend: vault.backend } }
     }
-    return { success: false, error: `unknown passkey verb '${sub}' (enroll|save|use|done)` }
+    if (sub !== "enroll" && sub !== "use") return { success: false, error: `unknown passkey verb '${sub}' (enroll|save|use|done)` }
+    const host = await page()
+    // Before any approval prompt: a person should not approve a ceremony that cannot start.
+    const ready = await check(sub === "enroll")
+    if (!ready.success) return ready
+    if (sub === "enroll") {
+      if (secrets.loadMeta().secrets[name]) return taken(name)
+      const armed = await arm({ name, host: host.id, mode: "enroll" })
+      return armed.success ? { success: true, data: { ready: true, name, seconds, next: `click the page's create-passkey control, wait for the site to confirm it, then run 'interceptor passkey save ${name}'` } } : armed
+    }
+    const samePage = async () => {
+      if ((await page()).id !== host.id) throw new secrets.SecretError("target_denied", "the page changed while approval was pending; nothing was loaded")
+    }
+    const { value, gated } = await secrets.resolveSecret(await activeVault(), name, host, { gate: gateViaBridge, session: sessionLabel(action), passkey: true, beforeRead: samePage })
+    const armed = await arm({ name, host: host.id, mode: "use", passkey: readPasskey(value) })
+    emitEvent("secret_release", { requestId: id, name, target: secrets.describeTarget(host), action: "passkey", outcome: armed.success ? "armed" : "failed", gated })
+    return armed.success ? { success: true, data: { ready: true, name, seconds, next: "click the page's passkey sign-in control" } } : armed
   } catch (err) {
     return { success: false, error: (err as Error).message, code: (err as { code?: string }).code }
   }
+}
+
+/** One WebAuthn request the extension relayed from the browser. */
+function answerPasskeyRequest(msg: Record<string, unknown>): void {
+  const answered = passkeys.answer(msg)
+  if (!answered) return
+  const { ceremony, reply, done } = answered
+  emitEvent("passkey_request", { name: ceremony.name, host: ceremony.host, kind: msg.kind, outcome: done ? "answered" : "refused", ...(done ? {} : { reason: ceremony.refused }) })
+  void extensionCall({ type: "passkey_reply", kind: msg.kind, requestId: msg.requestId, reply, done }, ceremony.contextId)
 }
 
 /**
@@ -1472,6 +1493,7 @@ function handleNativeMessage(msg: { id?: string; type?: string; [key: string]: u
   }
 
   if (msg.type === "event") {
+    if (msg.event === "passkey_request") { answerPasskeyRequest(msg); return }
     const eventName = msg.event as string || "extension_event"
     const eventPayload = { ...msg } as Record<string, unknown>
     if (eventName === "connection_established") {
@@ -2310,7 +2332,7 @@ const socketHandlers: Bun.SocketHandler<undefined> = {
             })
             continue
           }
-          // The extension's own passkey actions carry the private key, so only
+          // The extension's own passkey actions answer for the vault, so only
           // this daemon may send them; clients get the four verbs.
           if (action?.type?.startsWith("passkey_")) {
             socketWriteFramed(socket, JSON.stringify({ id, result: { success: false, code: "permission_denied", error: "use interceptor passkey enroll|save|use|done" } }))

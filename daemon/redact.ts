@@ -7,7 +7,7 @@
  * module so the rule is unit-testable without importing the daemon entry.
  */
 
-const VALUE_FIELDS = ["value", "text", "inputText", "password", "pw", "passcode", "token", "secretLease", "bindingToken", "credential"]
+const VALUE_FIELDS = ["value", "text", "inputText", "password", "pw", "passcode", "token", "secretLease", "bindingToken"]
 
 export function isSecretBearing(action: unknown): boolean {
   if (!action || typeof action !== "object" || Array.isArray(action)) return false
@@ -57,7 +57,6 @@ export function redactMessage(msg: unknown): unknown {
     const result = m.result as { data?: unknown } | undefined
     const data = result?.data as Record<string, unknown> | undefined
     if(data&&typeof data==='object'&&(data.secretLease!==undefined||data.bindingToken!==undefined))return {...m,result:{...result,data:{...data,...(data.secretLease!==undefined?{secretLease:'<redacted>'}:{}),...(data.bindingToken!==undefined?{bindingToken:'<redacted>'}:{})}}}
-    if (data && typeof data === "object" && data.credentials !== undefined) return { ...m, result: { ...result, data: { ...data, credentials: "<redacted>" } } }
     if (data && typeof data === "object" && typeof data.name === "string" && typeof data.value === "string") {
       return { ...m, result: { ...result, data: { ...data, value: "<redacted>" } } }
     }
@@ -71,6 +70,8 @@ export function inboundLogSummary(msg: unknown): string {
   const it = msg as Record<string, unknown> | undefined
   // One event of a monitor session: what it holds is in the session's own file.
   if (it?.type === "event" && typeof it.sid === "string") return JSON.stringify({ type: it.type, event: it.event, sid: it.sid, s: it.s })
+  // The token is what lets the extension ask for a signature.
+  if (it?.type === "event" && it.event === "passkey_request") return JSON.stringify({ type: it.type, event: it.event, kind: it.kind, requestId: it.requestId })
   return JSON.stringify(redactMessage(msg)).slice(0, 200)
 }
 

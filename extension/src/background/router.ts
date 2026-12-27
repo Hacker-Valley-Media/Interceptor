@@ -99,7 +99,7 @@ const PASSIVE_NET_ACTIONS = new Set([
   "page_comm_log", "page_comm_clear", "page_comm_enable", "page_comm_disable", "page_comm_status"
 ])
 const CDP_NETWORK_ACTIONS = new Set(["network_intercept", "network_log", "network_override"])
-const PASSKEY_ACTIONS = new Set(["passkey_check", "passkey_arm", "passkey_export", "passkey_disarm"])
+const PASSKEY_ACTIONS = new Set(["passkey_check", "passkey_attach", "passkey_reply", "passkey_detach"])
 const MONITOR_ACTIONS = new Set(["monitor_start", "monitor_stop", "monitor_status", "monitor_pause", "monitor_resume"])
 const POWER_IDLE_ACTIONS = new Set(["keepawake", "idle_state"])
 const SCENE_ACTIONS = new Set([

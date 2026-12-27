@@ -1,12 +1,13 @@
-/** test/passkeys.test.ts — passkeys held by the vault. All key material here is a made-up string. */
+/** test/passkeys.test.ts — passkeys held by the vault. Every key here is made by the test. */
 
-import { afterAll, beforeEach, expect, test } from "bun:test"
+import { afterAll, expect, spyOn, test } from "bun:test"
+import { createHash, createPublicKey, verify } from "node:crypto"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { parsePasskeyCommand } from "../cli/commands/passkey"
 import { classify } from "../cli/mcp/tiers"
-import { enrolledPasskey, isPasskeyValue, passkeyForSignIn, storedPasskey } from "../daemon/passkeys"
+import { Ceremonies, createPasskey, isPasskeyValue, readPasskey, signInWithPasskey, storedPasskey } from "../daemon/passkeys"
 import { inboundLogSummary, isSecretBearing, outboundLogSummary } from "../daemon/redact"
 import { resolveSecret, storeSecret, type Vault } from "../daemon/secrets"
 
@@ -16,27 +17,91 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }))
 const items = new Map<string, string>()
 const vault: Vault = { backend: "memory", set: async (n, v) => { items.set(n, v) }, get: async (n) => items.get(n) ?? null, delete: async (n) => items.delete(n) }
 const gate = async () => ({ ok: true })
-const exported = { credentialId: "Y3JlZA==", privateKey: "bm90LWEtcmVhbC1rZXk=", rpId: "Example.com", isResidentCredential: true, userHandle: "dXNlcg==", signCount: 1, backupEligibility: false, backupState: false, userName: "someone", userDisplayName: "Some One" }
+const from = (origin: string, sameOriginWithAncestors: unknown = true) => ({ remoteDesktopClientOverride: { origin, sameOriginWithAncestors } })
+const createRequest = { challenge: "Y2hhbGxlbmdl", rp: { id: "example.com" }, user: { id: "dXNlcg", name: "someone", displayName: "Some One" }, pubKeyCredParams: [{ type: "public-key", alg: -7 }], extensions: { ...from("https://login.example.com"), credProps: true } }
+const getRequest = { challenge: "c2lnbi1pbg", rpId: "example.com", allowCredentials: [], extensions: from("https://login.example.com") }
+const HOST = "login.example.com"
+const bytes = (value: string) => Buffer.from(value, "base64url")
+const sha256 = (value: Uint8Array | string) => createHash("sha256").update(value).digest()
 
-test("enrollment takes exactly one passkey that belongs to the page, without the account name", () => {
-  const c = enrolledPasskey([exported], "login.example.com")
-  expect(c).toMatchObject({ rpId: "example.com", backupEligibility: false, backupState: false })
-  expect(storedPasskey(c)).not.toMatch(/someone|Some One/)
-  for (const [list, host] of [[[], "example.com"], [undefined, "example.com"], [[exported, exported], "example.com"], [[exported], "example.org"], [[exported], "badexample.com"], [[{ ...exported, privateKey: "" }], "example.com"]] as const) {
-    expect(() => enrolledPasskey(list, host)).toThrow()
-  }
+test("a site can verify what create and sign-in return", () => {
+  const { passkey, responseJson } = createPasskey(createRequest, HOST)
+  const made = JSON.parse(responseJson), auth = bytes(made.response.authenticatorData)
+  expect(JSON.parse(bytes(made.response.clientDataJSON).toString())).toEqual({ type: "webauthn.create", challenge: "Y2hhbGxlbmdl", origin: "https://login.example.com", crossOrigin: false })
+  expect(auth.subarray(0, 32)).toEqual(sha256("example.com"))
+  expect([auth[32], auth.readUInt32BE(33), auth.readUInt16BE(53)]).toEqual([0x45, 0, 32])
+  expect(auth.subarray(55, 87).toString("base64url")).toBe(made.id)
+  // The attestation object ends with the same authenticator data, and the COSE key holds the same point as the SPKI key.
+  expect(bytes(made.response.attestationObject).subarray(-auth.length)).toEqual(auth)
+  const publicKey = createPublicKey({ key: bytes(made.response.publicKey), format: "der", type: "spki" }), jwk = publicKey.export({ format: "jwk" })
+  expect(auth.subarray(87).toString("hex")).toBe("a5010203262001215820" + bytes(jwk.x!).toString("hex") + "225820" + bytes(jwk.y!).toString("hex"))
+  expect(made.clientExtensionResults).toEqual({ credProps: { rk: true } })
+
+  const signed = JSON.parse(signInWithPasskey(readPasskey(storedPasskey(passkey)), getRequest, HOST).responseJson).response
+  const signedOver = Buffer.concat([bytes(signed.authenticatorData), sha256(bytes(signed.clientDataJSON))])
+  expect(verify("sha256", signedOver, publicKey, bytes(signed.signature))).toBe(true)
+  expect([bytes(signed.authenticatorData)[32], bytes(signed.authenticatorData).readUInt32BE(33), signed.userHandle]).toEqual([0x05, 0, "dXNlcg"])
+  expect(storedPasskey(passkey)).not.toMatch(/someone|Some One/)
 })
 
-test("each sign-in counter is higher than the last with nothing written back", () => {
-  const value = storedPasskey(enrolledPasskey([exported], "example.com"))
-  const first = passkeyForSignIn(value, 1_800_000_000_000), second = passkeyForSignIn(value, 1_800_000_060_000)
-  expect([first.signCount, second.signCount]).toEqual([1_800_000_000, 1_800_000_060])
-  expect(second.signCount).toBeLessThan(2 ** 32)
-  expect(passkeyForSignIn(storedPasskey({ ...first, signCount: 1_900_000_000 }), 1_800_000_000_000).signCount).toBe(1_900_000_001)
+test("only the approved page, in its own top frame, for its own site and key, gets a signature", () => {
+  const { passkey } = createPasskey(createRequest, HOST)
+  const refused = [
+    { extensions: from("https://other.example.com") }, { extensions: from("https://login.example.com", false) }, { extensions: from("https://login.example.com", null) },
+    { extensions: {} }, { extensions: from("not a url") }, { rpId: "login.example.com" }, { rpId: "example.org" }, { rpId: "ample.com" }, { allowCredentials: [{ type: "public-key", id: "AAAA" }] },
+  ]
+  for (const change of refused) expect(() => signInWithPasskey(passkey, { ...getRequest, ...change }, HOST)).toThrow()
+  expect(() => signInWithPasskey(passkey, { ...getRequest, allowCredentials: [{ id: "AAAA" }, { id: passkey.credentialId }] }, HOST)).not.toThrow()
+  expect(() => createPasskey({ ...createRequest, rp: { id: "example.org" } }, HOST)).toThrow()
+  expect(() => createPasskey({ ...createRequest, pubKeyCredParams: [{ type: "public-key", alg: -257 }] }, HOST)).toThrow("ES256")
+  expect(createPasskey({ ...createRequest, rp: {} }, HOST).passkey.rpId).toBe(HOST)
+  for (const bad of ["plain", "interceptor-passkey:{", "interceptor-passkey:{}"]) expect(() => readPasskey(bad)).toThrow()
+})
+
+test("a ceremony answers one matching request for the holder of its token", () => {
+  const released: string[] = [], all = new Ceremonies((c) => released.push(c.name))
+  const { passkey } = createPasskey(createRequest, HOST)
+  const use = all.start({ contextId: "a", name: "key", host: HOST, mode: "use", passkey })
+  const get = { token: use.token, kind: "get", details: JSON.stringify(getRequest) }
+  expect(all.answer({ ...get, token: "guess" })).toBeUndefined()
+  expect(all.answer({ ...get, token: undefined })).toBeUndefined()
+  // A refusal tells the page nothing and leaves the ceremony waiting for the right request.
+  for (const wrong of [{ ...get, kind: "create" }, { ...get, details: "{" }, { ...get, details: JSON.stringify({ ...getRequest, rpId: "example.org" }) }]) {
+    expect(all.answer(wrong)).toMatchObject({ done: false, reply: { error: { name: "NotAllowedError", message: "Interceptor did not answer this request" } } })
+  }
+  expect(use.refused).toContain("example.org")
+  expect(all.answer(get)).toMatchObject({ done: true, reply: { responseJson: expect.any(String) } })
+  expect(use.passkey).toBeUndefined()
+  expect(all.answer(get)).toMatchObject({ done: false })
+  expect(all.end("a")).toMatchObject({ outcome: "answered" })
+
+  const enroll = all.start({ contextId: "a", name: "new", host: HOST, mode: "enroll" })
+  expect(enroll.passkey).toBeUndefined()
+  expect(all.answer({ token: enroll.token, kind: "create", details: JSON.stringify(createRequest) })).toMatchObject({ done: true })
+  expect(all.get("a")?.passkey?.rpId).toBe("example.com")
+  // Starting again in the same profile drops the earlier one; another profile keeps its own.
+  all.start({ contextId: "b", name: "other", host: HOST, mode: "enroll" })
+  all.start({ contextId: "a", name: "again", host: HOST, mode: "enroll" })
+  expect([all.get("a")?.name, all.get("b")?.name, all.answer({ token: enroll.token, kind: "create", details: "{}" })]).toEqual(["again", "other", undefined])
+  all.end("a"); all.end("b")
+  expect(released).toEqual([])
+})
+
+test("the daemon ends a ceremony nobody answers, and forgets a passkey nobody saves", async () => {
+  const released: string[] = [], all = new Ceremonies((c) => released.push(c.name), 5, 5)
+  const { passkey } = createPasskey(createRequest, HOST)
+  const use = all.start({ name: "slow", host: HOST, mode: "use", passkey })
+  await Bun.sleep(30)
+  expect([released, use.outcome, use.passkey]).toEqual([["slow"], "expired", undefined])
+  expect(all.answer({ token: use.token, kind: "get", details: JSON.stringify(getRequest) })).toMatchObject({ done: false })
+  const enroll = all.start({ name: "unsaved", host: HOST, mode: "enroll" })
+  all.answer({ token: enroll.token, kind: "create", details: JSON.stringify(createRequest) })
+  await Bun.sleep(30)
+  expect([all.get(), released]).toEqual([undefined, ["slow"]])
 })
 
 test("a passkey leaves the vault only through the sign-in path", async () => {
-  const value = storedPasskey(enrolledPasskey([exported], "example.com"))
+  const value = storedPasskey(createPasskey(createRequest, HOST).passkey)
   await storeSecret(vault, "key", value, { passkey: true, targets: ["browser:example.com"], metaPath })
   await storeSecret(vault, "password", "plain", { targets: ["browser:example.com"], metaPath })
   const page = { kind: "browser", id: "example.com" } as const
@@ -51,11 +116,11 @@ test("a passkey leaves the vault only through the sign-in path", async () => {
   await expect(storeSecret(vault, "pasted", value, { targets: ["browser:example.com"], metaPath })).rejects.toMatchObject({ code: "vault_error" })
 })
 
-test("key material is masked in logs, and every passkey action needs local vault authentication", () => {
-  const key = exported.privateKey
-  expect(outboundLogSummary({ id: "1", action: { type: "passkey_arm", credential: exported } })).not.toContain(key)
-  expect(inboundLogSummary({ id: "1", result: { success: true, data: { credentials: [exported] } } })).not.toContain(key)
-  for (const type of ["passkey", "passkey_arm", "passkey_export", "passkey_check", "passkey_disarm"]) expect(isSecretBearing({ type })).toBe(true)
+test("the relay token stays out of the logs, and every passkey action needs local vault authentication", () => {
+  const token = "relay-token"
+  expect(outboundLogSummary({ id: "1", action: { type: "passkey_attach", token, ms: 1 } })).not.toContain(token)
+  expect(inboundLogSummary({ type: "event", event: "passkey_request", token, kind: "get", requestId: 1, details: "{}" })).not.toContain(token)
+  for (const type of ["passkey", "passkey_attach", "passkey_reply", "passkey_check", "passkey_detach"]) expect(isSecretBearing({ type })).toBe(true)
 })
 
 test("command shape and model risk tiers", () => {
@@ -70,41 +135,60 @@ test("command shape and model risk tiers", () => {
   expect(["enroll", "save", "use", "done"].map((v) => classify("browser", "passkey", [v, "x"]).tier)).toEqual(["destructive", "destructive", "mutate", "mutate"])
 })
 
-// ── the extension side, against a fake chrome.debugger ───────────────────────
+// ── the extension side, against a fake chrome.webAuthenticationProxy ─────────
 
-const calls: string[] = []
-let onEvent: (source: { tabId?: number }, method: string) => void = () => {}
-const tab = { active: true, windowId: 1 }
-beforeEach(() => { calls.length = 0; tab.active = true })
-
-test("arming needs a showing tab, a sign-in releases the tab, and enrollment does not", async () => {
-  const before = (globalThis as { chrome?: unknown }).chrome
-  ;(globalThis as { chrome?: unknown }).chrome = {
+test("the extension relays only while armed, answers with the daemon's reply, and lets go", async () => {
+  const g = globalThis as { chrome?: unknown }, before = g.chrome
+  const calls: string[] = [], sent: Array<Record<string, unknown>> = [], store: Record<string, unknown> = {}
+  const tab = { active: false, windowId: 1 }
+  let onGet: (r: { requestId: number; requestDetailsJson: string }) => void = () => {}
+  let onAlarm: (a: { name: string }) => void = () => {}
+  let attachError: string | undefined
+  const listener = { addListener: () => {} }
+  g.chrome = {
     tabs: { get: async () => tab }, windows: { get: async () => ({ state: "normal" }) },
-    debugger: {
-      attach: async () => { calls.push("attach") }, detach: async () => { calls.push("detach") },
-      sendCommand: async (_t: unknown, method: string) => { calls.push(method); return method.endsWith("addVirtualAuthenticator") ? { authenticatorId: "a" } : method.endsWith("getCredentials") ? { credentials: [exported] } : {} },
-      onEvent: { addListener: (f: typeof onEvent) => { onEvent = f } }, onDetach: { addListener: () => {} },
+    alarms: { create: async () => {}, clear: async () => true, onAlarm: { addListener: (f: typeof onAlarm) => { onAlarm = f } } },
+    storage: { session: { get: async (k: string) => ({ [k]: store[k] }), set: async (v: object) => { Object.assign(store, v) }, remove: async (k: string) => { delete store[k] } } },
+    webAuthenticationProxy: {
+      attach: async () => { calls.push("attach"); return attachError }, detach: async () => { calls.push("detach") },
+      completeGetRequest: async (d: Record<string, unknown>) => { calls.push("get " + JSON.stringify(d)) }, completeCreateRequest: async () => { calls.push("create") },
+      onGetRequest: { addListener: (f: typeof onGet) => { onGet = f } }, onCreateRequest: listener, onIsUvpaaRequest: listener,
     },
   }
+  const transport = await import("../extension/src/background/transport")
+  const spy = spyOn(transport, "sendToHost").mockImplementation((msg) => { sent.push(msg as Record<string, unknown>); return "sent" })
   try {
     const { handlePasskeyActions, registerPasskeyListeners } = await import("../extension/src/background/capabilities/passkey")
     registerPasskeyListeners()
-    tab.active = false
-    expect(await handlePasskeyActions({ type: "passkey_arm" }, 5)).toMatchObject({ success: false, error: expect.stringContaining("window new --tab 5") })
-    expect(calls).toEqual([])
-    tab.active = true
-
-    await handlePasskeyActions({ type: "passkey_arm", credential: exported }, 5)
-    expect((await handlePasskeyActions({ type: "passkey_export" }, 5)).success).toBe(false)
-    onEvent({ tabId: 5 }, "WebAuthn.credentialAsserted")
     await Bun.sleep(1)
-    expect(calls.slice(-2)).toEqual(["WebAuthn.disable", "detach"])
+    expect(calls.splice(0)).toEqual(["detach"]) // left over from an earlier worker
 
-    await handlePasskeyActions({ type: "passkey_arm" }, 5)
-    onEvent({ tabId: 5 }, "WebAuthn.credentialAsserted")
+    expect(await handlePasskeyActions({ type: "passkey_check", create: true }, 5)).toMatchObject({ success: false, error: expect.stringContaining("window new --tab 5") })
+    expect(await handlePasskeyActions({ type: "passkey_check" }, 5)).toEqual({ success: true })
+
+    onGet({ requestId: 1, requestDetailsJson: "{}" })
     await Bun.sleep(1)
-    expect((await handlePasskeyActions({ type: "passkey_export" }, 5)).success).toBe(true)
-    expect(await handlePasskeyActions({ type: "passkey_disarm" }, 5)).toMatchObject({ data: { disarmed: true } })
-  } finally { (globalThis as { chrome?: unknown }).chrome = before }
+    expect(sent).toEqual([])
+    expect(calls.splice(0)).toEqual([expect.stringContaining("NotAllowedError"), "detach"])
+
+    await handlePasskeyActions({ type: "passkey_attach", token: "t", ms: 60_000 }, 0)
+    onGet({ requestId: 2, requestDetailsJson: "{}" })
+    await Bun.sleep(1)
+    expect(sent).toEqual([{ type: "event", event: "passkey_request", token: "t", kind: "get", requestId: 2, details: "{}" }])
+    calls.length = 0
+    await handlePasskeyActions({ type: "passkey_reply", kind: "get", requestId: 2, reply: { error: { name: "NotAllowedError", message: "" } }, done: false }, 0)
+    expect(calls.splice(0)).toHaveLength(1) // a refusal keeps waiting
+    await handlePasskeyActions({ type: "passkey_reply", kind: "get", requestId: 3, reply: { responseJson: "{}" }, done: true }, 0)
+    expect(calls.splice(0)).toEqual(['get {"requestId":3,"responseJson":"{}"}', "detach"])
+
+    await handlePasskeyActions({ type: "passkey_attach", token: "t", ms: 60_000 }, 0)
+    calls.length = 0
+    onAlarm({ name: "passkeyRelease" })
+    await Bun.sleep(1)
+    expect([calls.splice(0), store]).toEqual([["detach"], {}])
+
+    attachError = "held by another extension"
+    expect(await handlePasskeyActions({ type: "passkey_attach", token: "t", ms: 1 }, 0)).toMatchObject({ success: false, error: expect.stringContaining("held by another extension") })
+    expect(store).toEqual({})
+  } finally { g.chrome = before; spy.mockRestore() }
 })

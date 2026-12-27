@@ -1,89 +1,94 @@
-import { debuggerAttached } from "../cdp"
-import { ensureDebuggerSession, fetchInterceptionEnabled, networkCaptureConfigs } from "../network-capture"
+import { sendToHost } from "../transport"
 
 type ActionResult = { success: boolean; error?: string; data?: unknown; tabId?: number }
-type Armed = { authenticatorId: string; signIn: boolean; attachedHere: boolean; timer: ReturnType<typeof setTimeout> }
+type Kind = "create" | "get"
+type Reply = { responseJson?: string; error?: { name: string; message: string } }
 
-// While a tab is armed, Chrome sends its WebAuthn requests to the virtual
-// authenticator, so the person's own Touch ID passkeys do not answer there.
-// Keep that short: a sign-in disarms itself, and everything ends at the limit.
-const ARMED_LIMIT_MS = 5 * 60_000
-const armed = new Map<number, Armed>()
+// This side is a relay: Chrome's request goes to the daemon as JSON and the
+// daemon's answer goes back. No key ever reaches the extension.
+//
+// The attachment covers the whole profile, and Chrome holds it, not this
+// worker. The daemon ends it as soon as a request is answered and owns the time
+// limit; the alarm is for a daemon that went away in between.
+const ARMED_KEY = "passkeyArmed"
+const RELEASE_ALARM = "passkeyRelease"
 
-const send = (tabId: number, method: string, params?: Record<string, unknown>) =>
-  chrome.debugger.sendCommand({ tabId }, method, params) as Promise<Record<string, unknown> | undefined>
+type Armed = { token: string; until: number }
 
-async function release(tabId: number, attachedHere: boolean): Promise<void> {
-  try { await send(tabId, "WebAuthn.disable") } catch {}
-  if (!attachedHere || networkCaptureConfigs.get(tabId)?.enabled || fetchInterceptionEnabled.has(tabId)) return
-  try { await chrome.debugger.detach({ tabId }) } catch {}
-  debuggerAttached.delete(tabId)
+const proxy = (): typeof chrome.webAuthenticationProxy | undefined => chrome.webAuthenticationProxy
+
+async function armedNow(): Promise<Armed | undefined> {
+  const armed = (await chrome.storage.session.get(ARMED_KEY))[ARMED_KEY] as Armed | undefined
+  return armed && armed.until > Date.now() ? armed : undefined
 }
 
-async function disarm(tabId: number): Promise<boolean> {
-  const entry = armed.get(tabId)
-  if (!entry) return false
-  armed.delete(tabId)
-  clearTimeout(entry.timer)
-  await release(tabId, entry.attachedHere)
-  return true
+async function release(): Promise<void> {
+  await chrome.storage.session.remove(ARMED_KEY)
+  await chrome.alarms.clear(RELEASE_ALARM)
+  // Rejects when nothing is attached, which is what is wanted.
+  await proxy()?.detach().catch(() => undefined)
 }
 
-async function arm(tabId: number, credential?: Record<string, unknown>): Promise<void> {
-  await disarm(tabId)
-  const attachedHere = !debuggerAttached.has(tabId)
-  await ensureDebuggerSession(tabId)
-  try {
-    await send(tabId, "WebAuthn.enable")
-    const created = await send(tabId, "WebAuthn.addVirtualAuthenticator", { options: {
-      protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal",
-      hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true,
-    } })
-    const authenticatorId = String(created?.authenticatorId)
-    if (credential) await send(tabId, "WebAuthn.addCredential", { authenticatorId, credential })
-    armed.set(tabId, { authenticatorId, signIn: !!credential, attachedHere, timer: setTimeout(() => { void disarm(tabId) }, ARMED_LIMIT_MS) })
-  } catch (err) {
-    await release(tabId, attachedHere)
-    throw err
-  }
+async function attach(token: string, ms: number): Promise<string | undefined> {
+  await release()
+  const until = Date.now() + ms
+  await chrome.storage.session.set({ [ARMED_KEY]: { token, until } })
+  await chrome.alarms.create(RELEASE_ALARM, { when: until })
+  const error = await proxy()!.attach()
+  if (error) await release()
+  return error || undefined
 }
 
-/** Chrome refuses WebAuthn in a tab that is not showing. The window itself may stay in the background. */
+async function complete(kind: Kind, requestId: number, reply: Reply): Promise<void> {
+  if (kind === "create") await proxy()!.completeCreateRequest({ requestId, ...reply })
+  else await proxy()!.completeGetRequest({ requestId, ...reply })
+}
+
+async function relay(kind: Kind, request: { requestId: number; requestDetailsJson: string }): Promise<void> {
+  const armed = await armedNow()
+  const sent = armed && sendToHost({ type: "event", event: "passkey_request", token: armed.token, kind, requestId: request.requestId, details: request.requestDetailsJson }, undefined, true)
+  if (sent && sent !== "failed") return
+  await complete(kind, request.requestId, { error: { name: "NotAllowedError", message: "Interceptor is not waiting for a passkey" } }).catch(() => undefined)
+  await release()
+}
+
+/** Chrome refuses to create a passkey in a tab that is not showing. The window itself may stay in the background. */
 async function notShowing(tabId: number): Promise<string | undefined> {
   const tab = await chrome.tabs.get(tabId)
   if (tab.active && (await chrome.windows.get(tab.windowId)).state !== "minimized") return undefined
-  return `Chrome refuses passkeys in a tab that is not showing. Give it its own background window first: interceptor window new --tab ${tabId}`
+  return `Chrome refuses to create a passkey in a tab that is not showing. Give it its own background window first: interceptor window new --tab ${tabId}`
 }
 
 export function registerPasskeyListeners(): void {
-  chrome.debugger.onEvent.addListener((source, method) => {
-    if (method === "WebAuthn.credentialAsserted" && source.tabId && armed.get(source.tabId)?.signIn) void disarm(source.tabId)
-  })
-  chrome.debugger.onDetach.addListener((source) => {
-    const entry = source.tabId ? armed.get(source.tabId) : undefined
-    if (entry) { clearTimeout(entry.timer); armed.delete(source.tabId!) }
-  })
+  const api = proxy()
+  if (!api) return
+  api.onCreateRequest.addListener((request) => { void relay("create", request) })
+  api.onGetRequest.addListener((request) => { void relay("get", request) })
+  api.onIsUvpaaRequest.addListener((request) => { void api.completeIsUvpaaRequest({ requestId: request.requestId, isUvpaa: true }) })
+  chrome.alarms.onAlarm.addListener((alarm) => { if (alarm.name === RELEASE_ALARM) void release() })
+  // A worker that starts because of a request must keep the attachment it is answering for.
+  void armedNow().then((armed) => { if (!armed) return release() })
 }
 
 export async function handlePasskeyActions(action: { type: string; [key: string]: unknown }, tabId: number): Promise<ActionResult> {
-  if (typeof chrome.debugger === "undefined") return { success: false, error: "passkeys need a Chromium browser; Safari has no virtual authenticator for extensions" }
+  if (!proxy()) return { success: false, error: "passkeys need a Chromium browser with the current Interceptor extension; Safari has no way for an extension to answer passkey requests" }
   try {
     switch (action.type) {
-      case "passkey_check":
-      case "passkey_arm": {
-        const error = await notShowing(tabId)
-        if (error) return { success: false, error }
-        if (action.type === "passkey_check") return { success: true }
-        await arm(tabId, action.credential as Record<string, unknown> | undefined)
-        return { success: true, data: { armed: true } }
+      case "passkey_check": {
+        const error = action.create === true ? await notShowing(tabId) : undefined
+        return error ? { success: false, error } : { success: true }
       }
-      case "passkey_export": {
-        const entry = armed.get(tabId)
-        if (!entry || entry.signIn) return { success: false, error: "this tab is not enrolling a passkey; run 'interceptor passkey enroll <name>' first" }
-        return { success: true, data: { credentials: (await send(tabId, "WebAuthn.getCredentials", { authenticatorId: entry.authenticatorId }))?.credentials ?? [] } }
+      case "passkey_attach": {
+        const error = await attach(action.token as string, action.ms as number)
+        return error ? { success: false, error: `the browser would not hand over passkey requests: ${error}` } : { success: true }
       }
-      case "passkey_disarm":
-        return { success: true, data: { disarmed: await disarm(tabId) } }
+      case "passkey_reply":
+        try { await complete(action.kind as Kind, action.requestId as number, action.reply as Reply) }
+        finally { if (action.done === true) await release() }
+        return { success: true }
+      case "passkey_detach":
+        await release()
+        return { success: true }
     }
   } catch (err) {
     return { success: false, error: `passkey: ${(err as Error).message}` }

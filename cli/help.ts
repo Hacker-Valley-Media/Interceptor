@@ -396,11 +396,11 @@ Actions:
   interceptor type <index|ref> --secret <name>   Type a vault secret by name (resolved in daemon; tree/forms reads mask it)
                                              A secret stored with --totp types its current code. One box per digit: name the first box.
   interceptor type <index|ref> --browser-login <host> [--user] [--browser <key>]   Fill a saved login from any installed Chromium browser (password, or username with --user)
-  interceptor passkey enroll <name>          Ready this tab to create a passkey the vault will hold; then click the site's create-passkey control
+  interceptor passkey enroll <name>          Get ready to create a passkey the vault will hold; then click the site's create-passkey control
   interceptor passkey save <name> [--gate none|touchid|biometry]   Move the new passkey into the vault
   interceptor passkey use <name>             Load it for one sign-in on its own site; then click the site's passkey control
-  interceptor passkey done                   Release the tab early (a sign-in and a 5-minute limit also do it)
-                                             The tab must be showing in its window: interceptor window new --tab <id> keeps that in the background.
+  interceptor passkey done                   Give passkeys back to the browser early, and say what happened (an answered request and a 60-second limit also give them back)
+                                             To enroll, the tab must be showing in its window: interceptor window new --tab <id> keeps that in the background.
   interceptor browser creds list [--host <host>] [--browser <key>]   List saved logins across installed Chromium browsers (host + username + browser; no passwords)
   interceptor browser creds status               List installed Chromium browsers and the profiles that hold a Login Data store
   interceptor click "text:<query>"            Click first element whose textContent matches (e.g. "text:Save")

@@ -79,10 +79,10 @@ export type Action =
   | { type: "os_move"; path: Array<{ x: number; y: number }>; duration?: number }
   | { type: "screenshot_background"; format?: "png" | "jpeg"; quality?: number }
   | { type: "cdp_tree"; depth?: number }
-  | { type: "passkey_check" }
-  | { type: "passkey_arm"; credential?: Record<string, unknown> }
-  | { type: "passkey_export" }
-  | { type: "passkey_disarm" }
+  | { type: "passkey_check"; create?: boolean }
+  | { type: "passkey_attach"; token: string; ms: number }
+  | { type: "passkey_reply"; kind: "create" | "get"; requestId: number; reply: Record<string, unknown>; done?: boolean }
+  | { type: "passkey_detach" }
   | { type: "capabilities" }
 
 export interface HeaderRule {
