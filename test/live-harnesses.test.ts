@@ -1,14 +1,14 @@
 // `interceptor live`: the harness table, detection, saved settings, the prompt, and the rule
 // that decides what an agent may run.
 import { describe, expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, relative } from "node:path"
 import {
   HARNESSES, PREFER_LINE, VOICE_CARD, allowRequest, buildPrompt, chooseHarness, findHarness, harnessById, installedHarnesses,
   isInterceptorOnly, modelFor, readLiveConfig, saveLiveConfig, speakable, splitArgs, unwrapShell,
 } from "../cli/live/harnesses"
-import { liveUnavailable, parseLiveArgs, runLiveCommand } from "../cli/commands/live"
+import { liveUnavailable, parseLiveArgs, runLiveCommand, statusReport } from "../cli/commands/live"
 import { helpForCommand } from "../cli/help"
 import { cleanWhisper, resolveStt, whisperArgs } from "../cli/live/stt"
 
@@ -32,6 +32,17 @@ describe("the table", () => {
     }
   })
 })
+
+/** An agent that runs, a symlink to it, and four things that do not: a text file, a folder, a symlink to nothing, nothing. */
+function paths() {
+  const folder = mkdtempSync(join(tmpdir(), "live-path-"))
+  const at = (name: string) => join(folder, name)
+  writeFileSync(at("agent"), "#!/bin/sh\n"); chmodSync(at("agent"), 0o755)
+  symlinkSync(at("agent"), at("link"))
+  symlinkSync(at("gone"), at("broken"))
+  writeFileSync(at("text"), "just text\n", { mode: 0o600 })
+  return { good: at("agent"), link: at("link"), bad: [at("text"), folder, at("broken"), at("gone")] }
+}
 
 describe("detection", () => {
   test("with nothing chosen, the first installed harness in table order", () => {
@@ -64,6 +75,19 @@ describe("detection", () => {
     const real = process.execPath
     expect(findHarness(harnessById("pi")!, { harnesses: { pi: { path: real } } }, which([]))?.path).toBe(real)
     expect(findHarness(harnessById("pi")!, { harnesses: { pi: { path: "/no/such/pi" } } }, which(["pi"]))).toBeNull()
+  })
+
+  test("a saved path that cannot be run is not installed, and the error is about that path, not PATH", () => {
+    for (const path of paths().bad) {
+      const live = { harness: "codex", harnesses: { codex: { path } } }
+      expect(findHarness(harnessById("codex")!, live, which(["codex"])), path).toBeNull()
+      let said = ""
+      try { chooseHarness(undefined, live, which(["codex"])) } catch (error) { said = (error as Error).message }
+      expect(said).toContain(path)
+      expect(said).not.toContain("on PATH")
+      // The pill shows the first 200 characters: the way out has to be in them, however long the path is.
+      expect(said.slice(0, 200)).toContain('interceptor live use codex --path <binary>, or clear it with --path ""')
+    }
   })
 
   test("the model: command line, then saved, then the benchmark default, then none", () => {
@@ -324,26 +348,26 @@ describe("command line", () => {
   })
 })
 
-describe("settings saved with live use", () => {
-  /** Run `interceptor live use …` against a settings file of its own, quietly. */
-  async function use(start: object, ...args: string[]) {
-    const path = join(mkdtempSync(join(tmpdir(), "live-use-")), "config.json")
-    writeFileSync(path, JSON.stringify(start))
-    const before = process.env.INTERCEPTOR_CONFIG, log = console.log, error = console.error
-    const errors: string[] = []
-    process.env.INTERCEPTOR_CONFIG = path
-    console.log = () => {}
-    console.error = (line: string) => { errors.push(String(line)) }
-    try {
-      const code = await runLiveCommand(["live", "use", ...args], { jsonMode: true }, () => null)
-      return { code, errors, saved: JSON.parse(readFileSync(path, "utf-8")) }
-    } finally {
-      console.log = log; console.error = error
-      if (before === undefined) delete process.env.INTERCEPTOR_CONFIG
-      else process.env.INTERCEPTOR_CONFIG = before
-    }
+/** Run `interceptor live use …` against a settings file of its own, quietly. */
+async function use(start: object, ...args: string[]) {
+  const path = join(mkdtempSync(join(tmpdir(), "live-use-")), "config.json")
+  writeFileSync(path, JSON.stringify(start))
+  const before = process.env.INTERCEPTOR_CONFIG, log = console.log, error = console.error
+  const errors: string[] = []
+  process.env.INTERCEPTOR_CONFIG = path
+  console.log = () => {}
+  console.error = (line: string) => { errors.push(String(line)) }
+  try {
+    const code = await runLiveCommand(["live", "use", ...args], { jsonMode: true }, () => null)
+    return { code, errors, saved: JSON.parse(readFileSync(path, "utf-8")) }
+  } finally {
+    console.log = log; console.error = error
+    if (before === undefined) delete process.env.INTERCEPTOR_CONFIG
+    else process.env.INTERCEPTOR_CONFIG = before
   }
+}
 
+describe("settings saved with live use", () => {
   test("--no-speak turns spoken replies off, --speak turns them back on, other settings are kept", async () => {
     const off = await use({ defaultContext: "work", live: { voice: "Samantha" } }, "--no-speak")
     expect(off.code).toBe(0)
@@ -370,6 +394,140 @@ describe("settings saved with live use", () => {
     const set = await use({}, "--voice", "Samantha", "--vocab", "Kubernetes, Qwen")
     expect(set.saved).toEqual({ live: { voice: "Samantha", vocab: ["Kubernetes", "Qwen"] } })
     expect((await use(set.saved, "--voice", "", "--vocab", "")).saved).toEqual({ live: {} })
+  })
+})
+
+describe("live use --path", () => {
+  const codex = (path: string) => ({ live: { harness: "codex", harnesses: { codex: { path } } } })
+
+  test("a path that cannot be run is refused by name, and the working one stays saved", async () => {
+    const { good, bad } = paths()
+    for (const path of bad) {
+      const result = await use(codex(good), "codex", "--path", path)
+      expect(result.code, path).toBe(1)
+      expect(result.errors.join("\n"), path).toContain(path)
+      expect(result.saved, path).toEqual(codex(good))
+    }
+  })
+
+  test("a symlink is saved as the link, and a relative path is saved in full", async () => {
+    const { good, link } = paths()
+    expect((await use({}, "codex", "--path", link)).saved).toEqual(codex(link))
+    expect((await use({}, "codex", "--path", relative(process.cwd(), good))).saved).toEqual(codex(good))
+  })
+
+  test("an empty value goes back to PATH, and help says so", async () => {
+    // process.execPath stands for the agent on PATH: only the saved path is under test.
+    const before = Bun.which
+    try {
+      Bun.which = ((bin: string) => bin === "codex" ? process.execPath : before(bin)) as typeof Bun.which
+      const result = await use(codex(paths().bad[3]), "codex", "--path", "")
+      expect(result.code).toBe(0)
+      expect(result.saved).toEqual({ live: { harness: "codex", harnesses: { codex: {} } } })
+    } finally { Bun.which = before }
+    if (process.platform === "darwin") expect(helpForCommand("live")).toContain('--path ""')
+  })
+
+  test.skipIf(process.platform !== "darwin")("help live itself says what start's answer means and how to recover", () => {
+    // The page shows only lines that begin with the command: a note on a line of its own is not on it.
+    const page = helpForCommand("live")!
+    expect(page).toContain("exit 1 with the reason when it did not start (Live stays open for another pick)")
+    expect(harnessById("cursor")!.kind).toBe("oneshot")
+    expect(page).toContain("new process per request (live harnesses says which), ready means only that it is installed")
+    expect(page).toContain("Installed does not mean signed in")
+    expect(page).toContain("live stop, then live --harness <id> for one run, or live use <id> to keep it")
+  })
+})
+
+describe("clearing a saved path", () => {
+  const gone = { path: "/no/such/agent", model: "m" }
+  /** No agent at all on PATH. */
+  const nowhere = async (start: object, ...args: string[]) => {
+    const before = Bun.which
+    try { Bun.which = (() => null) as typeof Bun.which; return await use(start, ...args) } finally { Bun.which = before }
+  }
+
+  test("works when the agent is not on PATH either: it is saved, and says the agent is not installed", async () => {
+    const result = await nowhere({ live: { harness: "codex", harnesses: { codex: gone } } }, "codex", "--path", "")
+    expect(result.code).toBe(0)
+    expect(result.saved).toEqual({ live: { harness: "codex", harnesses: { codex: { model: "m" } } } })
+    expect(result.errors.join("\n")).toContain("the saved path is cleared. Codex is not installed (looked for codex on PATH)")
+  })
+
+  test("does not choose that agent over the one in use", async () => {
+    const result = await nowhere({ live: { harness: "claude", harnesses: { codex: gone } } }, "codex", "--path", "")
+    expect(result.code).toBe(0)
+    expect(result.saved).toEqual({ live: { harness: "claude", harnesses: { codex: { model: "m" } } } })
+  })
+
+  test("with nothing saved to clear, an agent that is not installed is still refused", async () => {
+    const start = { live: { harness: "claude" } }
+    const result = await nowhere(start, "codex", "--path", "")
+    expect(result.code).toBe(1)
+    expect(result.errors.join("\n")).toContain("Codex is not installed")
+    expect(result.saved).toEqual(start)
+  })
+})
+
+describe("live status", () => {
+  const saved = { harness: "pi", harnesses: { pi: { path: process.execPath } } } // the default agent and, unset, spoken replies
+  const helper = (more: object) => ({ active: true, key: "f6", selected: "codex", openKey: "f6", speak: true, ...more })
+  const loop = (phase: "starting" | "ready" | "failed", why = "") => ({ pid: 42, phase, why })
+
+  test("status: an agent the loop has not started yet is not ready, whatever the one before it was", () => {
+    const loop = { pid: 7, phase: "ready" as const, why: "", agent: "codex" }
+    const helper = (selected: string) => ({ active: true, selected, speak: true, key: "ctrl+alt+space" })
+    expect(statusReport(loop, helper("codex"), {}).json).toMatchObject({ ready: true, state: "ready", agent: "codex" })
+    expect(statusReport(loop, helper("claude"), {}).json).toMatchObject({ ready: false, state: "starting", agent: "claude" })
+    expect(statusReport(loop, helper("claude"), {}).text).toStartWith("live: starting")
+    expect(statusReport({ ...loop, phase: "failed", why: "Codex did not start" }, helper("claude"), {}).json).toMatchObject({ ready: false, state: "starting", agent: "claude", error: null })
+    // The helper app cannot say who is selected: the loop's own word stands.
+    expect(statusReport(loop, null, {}).json).toMatchObject({ ready: true, agent: null })
+  })
+
+  test("on: text and JSON both name what this run uses, not the settings", () => {
+    // A run with --harness codex --no-speak, then the voice switch, then another agent, both from the dropdown.
+    for (const [selected, speak, replies] of [["codex", false, "not spoken"], ["codex", true, "spoken"], ["claude", true, "spoken"]] as const) {
+      const { text, json } = statusReport(loop("ready"), helper({ selected, speak }), saved)
+      expect(text).toBe(`live: on (pid 42), key f6, agent ${selected}, replies ${replies}`)
+      expect(json).toMatchObject({ running: true, ready: true, state: "ready", error: null, active: true, key: "f6", agent: selected, speak })
+    }
+  })
+
+  test("a loop from 2.1.33 that outlived an update: how far its agent is is not known", () => {
+    const { text, json } = statusReport({ pid: 42, phase: "unknown", why: "" }, helper({}), saved)
+    expect(json).toMatchObject({ running: true, ready: false, state: "unknown", error: null })
+    expect(text).toStartWith("live: on (pid 42)")
+  })
+
+  test("on, but the helper app cannot say: unknown, never the settings or the run before", () => {
+    // Down, restarted and not yet joined by the loop again, or still asking the person for the microphone.
+    for (const silent of [null, helper({ active: false })]) {
+      const { text, json } = statusReport(loop("ready"), silent, saved)
+      expect(text).toBe("live: on (pid 42), key unknown, agent unknown, replies unknown (the helper app could not say)")
+      expect(json).toMatchObject({ running: true, active: false, key: null, agent: null, speak: null })
+    }
+    // A helper app from 2.1.33 does not report the voice.
+    const older = statusReport(loop("ready"), helper({ speak: undefined }), saved)
+    expect(older.text).toBe("live: on (pid 42), key f6, agent codex, replies unknown")
+    expect(older.json).toMatchObject({ agent: "codex", speak: null })
+  })
+
+  test("starting, and open with no agent running, say so in both", () => {
+    const starting = statusReport(loop("starting"), helper({}), saved)
+    expect(starting.text).toStartWith("live: starting (pid 42)")
+    expect(starting.json).toMatchObject({ running: true, ready: false, state: "starting", error: null })
+    const failed = statusReport(loop("failed", "Codex did not start: no such model"), helper({}), saved)
+    expect(failed.text).toStartWith("live: open with no agent running (pid 42)")
+    expect(failed.text).toEndWith("Codex did not start: no such model")
+    expect(failed.json).toMatchObject({ running: true, ready: false, state: "failed", error: "Codex did not start: no such model" })
+  })
+
+  test("off: what the next start would use, not what the last run used", () => {
+    const { text, json } = statusReport(null, helper({ active: false, speak: false }), saved)
+    expect(text).toBe("live: off (f6 opens it)")
+    expect(json).toMatchObject({ running: false, ready: false, state: "off", active: false, agent: "pi", speak: true })
+    expect(statusReport(null, null, { ...saved, speak: false }).json).toMatchObject({ agent: "pi", speak: false })
   })
 })
 

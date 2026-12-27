@@ -65,13 +65,39 @@ refresh_interceptor_daemon() {
 # binary; do not touch the separate macOS bridge LaunchAgent.
 refresh_interceptor_daemon
 
+# The new helper's pid, when launchd already runs it: a daemon can start it as soon as the
+# payload is in place, before this script gets here or while it waits. New means that the
+# process runs the file that is installed now; an old helper still has the file it was
+# started from. Times cannot tell: the package sets the new file's change time seconds
+# before it moves the bundle into place, and an old helper can start in between.
+# A job that bootout is still removing reads "SIGTERMed", not "running".
+new_bridge_pid() {
+  local pid="" installed=""
+  pid="$(/bin/launchctl print "gui/$TARGET_UID/com.interceptor.bridge" 2>/dev/null | \
+    awk '/^\tstate = running$/ { running = 1 } running && /^\tpid = / { print $3 }' || true)"
+  installed="$(stat -f %i /Applications/interceptor-bridge.app/Contents/MacOS/interceptor-bridge 2>/dev/null || true)"
+  [[ -n "$pid" && -n "$installed" ]] || return 0
+  # -b: never wait on a mounted volume that does not answer.
+  if grep -x "i$installed" <<<"$(/usr/sbin/lsof -b -w -a -p "$pid" -d txt -Fi 2>/dev/null)" >/dev/null; then
+    printf '%s\n' "$pid"
+  fi
+}
+
+# Every interceptor-bridge of this user except the new one. The process list is read
+# first: a new helper that is in it is known to launchd by the time it is asked.
+leftover_bridge_pids() {
+  local found=""
+  found="$(pgrep -u "$TARGET_UID" -x interceptor-bridge 2>/dev/null || true)"
+  [[ -z "$found" ]] || grep -vx "$(new_bridge_pid)" <<<"$found" || true
+}
+
 refresh_interceptor_bridge() {
   local pid=""
   local command_line=""
 
   if [[ -f "$BRIDGE_PID_PATH" ]]; then
     pid="$(head -n 1 "$BRIDGE_PID_PATH" 2>/dev/null | tr -d '[:space:]')"
-    if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+    if [[ "$pid" =~ ^[0-9]+$ && "$pid" != "$(new_bridge_pid)" ]] && kill -0 "$pid" 2>/dev/null; then
       command_line="$(ps -p "$pid" -o command= 2>/dev/null || true)"
       if [[ "$command_line" == *"interceptor-bridge"* ]]; then
         log_install "stopping existing interceptor-bridge pid=$pid before LaunchAgent bootstrap"
@@ -95,18 +121,40 @@ refresh_interceptor_bridge() {
   # throttled). It never appears in the pid file, so stop every remaining
   # interceptor-bridge for this user before the supervised one is bootstrapped.
   local leftover=""
-  for leftover in $(pgrep -u "$TARGET_UID" -x interceptor-bridge 2>/dev/null || true); do
+  for leftover in $(leftover_bridge_pids); do
     log_install "stopping leftover interceptor-bridge pid=$leftover before LaunchAgent bootstrap"
     kill "$leftover" 2>/dev/null || true
   done
   for _ in 1 2 3 4 5 6 7 8 9 10; do
-    pgrep -u "$TARGET_UID" -x interceptor-bridge >/dev/null 2>&1 || break
+    [[ -n "$(leftover_bridge_pids)" ]] || break
     sleep 0.1
   done
-  pkill -KILL -u "$TARGET_UID" -x interceptor-bridge 2>/dev/null || true
+  for leftover in $(leftover_bridge_pids); do
+    kill -KILL "$leftover" 2>/dev/null || true
+  done
 
+  # Once the new helper runs, these files are its own.
+  [[ -z "$(new_bridge_pid)" ]] || return 0
   rm -f "$BRIDGE_PID_PATH" "$BRIDGE_SOCKET_PATH" \
         "$LEGACY_BRIDGE_PID_PATH" "$LEGACY_BRIDGE_SOCKET_PATH" /tmp/interceptor-bridge.lock 2>/dev/null || true
+}
+
+# bootout returns before the job is gone, and a bootstrap in that window fails with
+# "5: Input/output error" and leaves no job loaded. launchd itself gives the helper
+# 5 s to exit before it kills it, so 7 s covers the wait.
+unload_bridge_launchagent() {
+  local service="$1"
+  local deadline=$((SECONDS + 7))
+  [[ -z "$(new_bridge_pid)" ]] || return 0
+  /bin/launchctl bootout "$service" >>"$INSTALL_LOG_PATH" 2>&1 || true
+  while /bin/launchctl print "$service" >/dev/null 2>&1; do
+    [[ -z "$(new_bridge_pid)" ]] || break
+    if (( SECONDS >= deadline )); then
+      log_install "WARN: launchd still lists $service 7 s after bootout"
+      break
+    fi
+    sleep 0.1
+  done
 }
 
 bootstrap_bridge_launchagent() {
@@ -115,22 +163,22 @@ bootstrap_bridge_launchagent() {
   local service="$domain/com.interceptor.bridge"
 
   log_install "bootstrapping bridge LaunchAgent for $service"
-  /bin/launchctl bootout "$service" >>"$INSTALL_LOG_PATH" 2>&1 || true
-
-  if /bin/launchctl bootstrap "$domain" "$LAUNCH_AGENT_PATH" >>"$INSTALL_LOG_PATH" 2>&1; then
-    /bin/launchctl kickstart -k "$service" >>"$INSTALL_LOG_PATH" 2>&1 || \
-      log_install "WARN: launchctl kickstart failed for $service"
-    return 0
+  if [[ -n "$(new_bridge_pid)" ]]; then
+    log_install "a daemon has already started the new helper for $service"
+  elif ! /bin/launchctl bootstrap "$domain" "$LAUNCH_AGENT_PATH" >>"$INSTALL_LOG_PATH" 2>&1; then
+    log_install "WARN: direct launchctl bootstrap failed for $service; trying asuser fallback"
+    /bin/launchctl asuser "$uid" /bin/launchctl bootstrap "$domain" "$LAUNCH_AGENT_PATH" >>"$INSTALL_LOG_PATH" 2>&1 || \
+      log_install "WARN: launchctl asuser bootstrap failed for $service"
   fi
 
-  log_install "WARN: direct launchctl bootstrap failed for $service; trying asuser fallback"
-  if /bin/launchctl asuser "$uid" /bin/launchctl bootstrap "$domain" "$LAUNCH_AGENT_PATH" >>"$INSTALL_LOG_PATH" 2>&1; then
-    /bin/launchctl asuser "$uid" /bin/launchctl kickstart -k "$service" >>"$INSTALL_LOG_PATH" 2>&1 || \
-      log_install "WARN: launchctl asuser kickstart failed for $service"
-    return 0
-  fi
+  # bootstrap has already started the helper (RunAtLoad). A plain kickstart leaves a
+  # running helper alone and starts one that is down, also when a daemon loaded the job
+  # first and both bootstraps were refused. -k would kill the helper that was just
+  # started, and launchd waits out ThrottleInterval (5 s) before the next one.
+  /bin/launchctl kickstart "$service" >>"$INSTALL_LOG_PATH" 2>&1 && return 0
+  /bin/launchctl asuser "$uid" /bin/launchctl kickstart "$service" >>"$INSTALL_LOG_PATH" 2>&1 && return 0
 
-  log_install "WARN: bridge LaunchAgent bootstrap failed for $service; it will retry at next login"
+  log_install "WARN: bridge LaunchAgent did not start for $service; it will retry at next login"
   return 1
 }
 
@@ -202,8 +250,10 @@ if [[ -n "$TARGET_UID" && -f "$LAUNCH_AGENT_PATH" ]]; then
     BRIDGE_PID_PATH="$BRIDGE_RUNTIME_DIR/interceptor-bridge.pid"
     BRIDGE_SOCKET_PATH="$BRIDGE_RUNTIME_DIR/interceptor-bridge.sock"
   fi
-  # Bootout first for idempotency across re-installs, stop any direct-launched
-  # bridge left by a prior install, then start the LaunchAgent-managed bridge.
+  # Unload the job before stopping anything: while it is loaded, launchd or a daemon
+  # can start the old helper again. Then stop any direct-launched bridge left by a
+  # prior install, and start the LaunchAgent-managed one.
+  unload_bridge_launchagent "gui/$TARGET_UID/com.interceptor.bridge"
   refresh_interceptor_bridge
   bootstrap_bridge_launchagent "$TARGET_UID" || true
 fi
@@ -233,10 +283,16 @@ fi
 # When one is found the CLI detaches and asks the user whether to restart the
 # browser; nothing happens to the browser without that click.
 # A first install already ran this check inside the welcome window.
+# It takes about a second. macOS can also never answer for a browser's folder, so the
+# install waits about 20 seconds at most. It does have to wait: macOS ends everything this
+# script started when the script ends.
 if [[ -n "$TARGET_UID" && -n "$TARGET_HOME" && "$FIRST_INSTALL" == 0 ]]; then
   /bin/launchctl asuser "$TARGET_UID" /usr/bin/sudo -u "$TARGET_USER" \
     /usr/bin/env HOME="$TARGET_HOME" /usr/local/bin/interceptor diagnose extension --prompt \
-    >>"$INSTALL_LOG_PATH" 2>&1 || true
+    >>"$INSTALL_LOG_PATH" 2>&1 </dev/null &
+  EXTENSION_CHECK=$!
+  for _ in {1..40}; do kill -0 "$EXTENSION_CHECK" 2>/dev/null || break; /bin/sleep 0.5; done
+  kill "$EXTENSION_CHECK" 2>/dev/null || true
 fi
 
 # ── skills-refresh marker ────────────────────────────────────────

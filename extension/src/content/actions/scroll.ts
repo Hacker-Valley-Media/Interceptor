@@ -28,7 +28,7 @@ export async function handleScrollTo(action: Action): Promise<ActionResult> {
   if (action.verify !== true) return { success: true }
   return inView(el)
     ? { success: true, data: "scrolled into view" }
-    : { success: false, error: "the element could not be brought into view (it has no size, or a container hides it)" }
+    : { success: false, error: "the element could not be brought into view (it has no size, it is hidden, or a container hides it)" }
 }
 
 // The parent as drawn: a slotted element sits in its slot, and a shadow tree hangs from its host.
@@ -57,8 +57,11 @@ function containsPositioned(style: CSSStyleDeclaration): boolean {
 export function inView(el: Element): boolean {
   const r = el.getBoundingClientRect()
   if (r.width <= 0 || r.height <= 0) return false
+  // A hidden element keeps its box.
+  const own = getComputedStyle(el)
+  if (own.visibility === "hidden" || own.visibility === "collapse") return false
   let top = 0, left = 0, bottom = window.innerHeight, right = window.innerWidth
-  let position = getComputedStyle(el).position
+  let position = own.position
   for (let p = drawnParent(el); p; p = drawnParent(p)) {
     const style = getComputedStyle(p)
     const positioned = !!style.position && style.position !== "static"

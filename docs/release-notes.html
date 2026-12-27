@@ -27,6 +27,82 @@
 </head>
 <body>
 <main>
+  <section data-sparkle-version="2.1.35">
+    <h2>Interceptor 2.1.35</h2>
+    <time datetime="2026-12-23">December 23, 2026</time>
+    <h3>Macros: do it once, run it again</h3>
+    <ul>
+      <li>Show Interceptor a task once and keep it under a name. Press Control+Option+5 on a Mac with the Full install. The Live pill opens into a tray. (A Full install now holds that key. <code>interceptor macro use --no-key</code> gives it back, and <code>--key</code> picks another.) Pick a browser tab, a window or the whole screen, and do the task. When you stop, the steps are there in plain words.</li>
+      <li>The microphone and network requests are extra switches, and both are off until you turn them on. What you say becomes notes on the steps. The sound itself is not kept. Of a request, only the method, the address and the status are kept.</li>
+      <li>Run a macro with one key, one click, a spoken sentence, or <code>interceptor macro run &lt;name&gt;</code>. Values that change each time, such as an amount, can be asked for at the start.</li>
+      <li>Interceptor asks before a step whose button says that it sends, buys or deletes, such as Submit, Pay or Delete. It reads English. For a page in another language, turn the question on for that step yourself. No flag skips that question, and no command can answer it. You answer it in the pill, or in the terminal you started the run in. You can turn the question off for one step.</li>
+      <li>Give a macro a finish text, and a run counts as done only when that text is on the page. Otherwise it says that it finished and could not confirm it.</li>
+      <li>When a page has changed, your own agent (Claude Code or Codex) looks for the control that took the old one's place. You see both and decide: use it once, use it and update the macro, or stop. The agent can do nothing else while it looks.</li>
+      <li>Every run that gets as far as its first step leaves a record. You choose how much it holds: the steps, the steps with pictures, or the steps with pictures and a video. It is sealed, so any later change shows. <code>interceptor macro export &lt;id&gt;</code> saves one zip file, for when someone wants to see that it was done. Unpack it and open index.html in any browser.</li>
+      <li>A record says what it could not see. When something covered the browser window, its video stands still, and the record marks that stretch. The pictures from then are drawn from the page, and say so.</li>
+      <li>Pictures and videos older than 30 days and step lists older than a year are deleted when a new record is made, unless you keep them. Macros, records and saved files stay on your Mac when you uninstall Interceptor.</li>
+      <li>After a recording, your agent gets the list of steps and the page's text, to write clearer names for the steps. When a page has changed, it gets the step and the names of the controls on the page. One switch in the setup, Let Claude Code help with the steps, covers both, and so does <code>interceptor macro use --no-describe</code>. With it off no agent is asked for either, and a run that cannot find a control stops and names the step.</li>
+      <li>Saved macros were designed and built by <strong>Trillium Smith</strong>, who sent them in as a contribution. The recorder, the tray and the records are built on that work. Thank you, Trillium.</li>
+    </ul>
+    <h3>Recording and replay</h3>
+    <ul>
+      <li>Interceptor no longer records the keys you type into a password field. Recordings made before are cleaned when they are read.</li>
+      <li><code>interceptor monitor export --plan</code> writes one line for each field you edited, instead of one for each key, and quotes values with line breaks, quotes or dollar signs so that they come back exactly.</li>
+      <li><code>dblclick</code>, <code>rightclick</code> and <code>select</code> find a control by its role and name on a page nobody has read yet, as <code>click</code> and <code>type</code> do.</li>
+      <li>Agents that use Interceptor as a tool server: <code>run</code> now stays in the session's own tab group, and its output is marked as page content.</li>
+    </ul>
+    <h3>Screenshots</h3>
+    <ul>
+      <li>A page screenshot shows what is typed in a field, which boxes are ticked and what is chosen. It showed the page as it was before anyone filled it in. Password fields show dots.</li>
+      <li>A screenshot saved as JPEG is no longer black on a page that sets no background color.</li>
+    </ul>
+  </section>
+  <section data-sparkle-version="2.1.34">
+    <h2>Interceptor 2.1.34</h2>
+    <time datetime="2026-12-22">December 22, 2026</time>
+    <h3>If you use an iPhone</h3>
+    <ul>
+      <li>Run <code>interceptor ios setup</code> once after this update. One of the fixes below, the one for slow connections, lives in the helper on the phone, and <code>interceptor ios type &lt;ref&gt;</code> now refuses a helper that is too old to check which app is in front, instead of typing into the wrong one.</li>
+    </ul>
+    <h3>Interceptor Live</h3>
+    <ul>
+      <li>A first agent that is signed out, or fails to start, no longer closes Live. The pill shows the reason. Pick another agent, or sign in and pick the same one again. (With <code>--no-pill</code> there is nothing to pick from, so Live ends as before.) Pi, and Claude Code with <code>--no-warm</code>, are asked nothing at startup. Ready means their program was started. Your first request is the first check that they can answer. If it fails, the next request tries again.</li>
+      <li>Live opens while the helper app is restarting, which a Full install or update makes it do. A loop that is already running also starts a missing daemon by itself.</li>
+      <li><code>interceptor live start</code> waits about 30 seconds for the agent, and tells you to talk only when it has started. For an agent that starts anew for every request, such as Cursor, that means it is installed. For Pi, and for Claude Code with <code>--no-warm</code>, it means that the program was started. If the agent failed in that time, it prints the reason and exits 1 while Live stays open for another pick. If the agent is still starting, it says so, and <code>interceptor live status</code> has the outcome later.</li>
+      <li><code>interceptor live status --json</code> reports the agent and the voice setting of the session that is running. It reported the saved defaults before. It also says whether the agent is ready, in the same sense.</li>
+      <li><code>interceptor live use &lt;id&gt; --path &lt;file&gt;</code> refuses a folder or a file that cannot be run and keeps your earlier setting. <code>--path ""</code> goes back to the copy on your PATH. A saved path that has gone is named in the error.</li>
+      <li>The installed <code>interceptor</code> no longer starts a program called <code>daemon/interceptor-daemon</code> from the folder you are in when its own daemon is not running. It starts the one it was installed with.</li>
+      <li>If Live was open during this update, close it and open it again. Until then the earlier version keeps running, without these fixes, and <code>live status</code> cannot say whether its agent is ready.</li>
+    </ul>
+    <h3>Mac helper app</h3>
+    <ul>
+      <li>The daemon keeps one connection to the helper. It could open a second one, and closing the first then failed a request the helper was still handling.</li>
+      <li>When that connection closes in the middle of a request, the message says what was seen: no reply arrived, and the action may or may not have run. It no longer says the helper crashed.</li>
+      <li>A Full install or update no longer starts the new helper, stops it at once, and waits five seconds before the next start. In our update tests the helper was back within about a second.</li>
+      <li>If macOS does not answer when an update checks your browsers' folders, the installer now goes on after about 20 seconds. It used to stand still.</li>
+    </ul>
+    <h3>Browser</h3>
+    <ul>
+      <li>One element with a numeric value, such as a numbered list row you can click, no longer costs you the whole element tree in <code>open</code> and <code>read</code>, and no longer makes <code>act</code>, <code>state</code> and <code>find</code> fail for that page.</li>
+      <li>Compact trees show states such as checked, disabled and expanded, after the name and attributes: <code>[e5|button|Save|disabled]</code>. If a script of yours looks for a line that ends right after the name, let it also accept <code>|</code> there.</li>
+      <li><code>open</code> shows where a redirect ended. <code>act</code> names a 404 or 500 that loaded quickly (Safari does not report it). <code>read</code> of a whole page warns when another page replaced it halfway through.</li>
+      <li><code>act --dialog</code> lists the dialogs it answered (the first 20, and how many more) even when the action failed or the page moved on.</li>
+      <li><code>check</code> sets native checkboxes and radio buttons, and says so when the control is a custom switch. It reported success there without changing anything.</li>
+      <li>Trees include a visible control inside a hidden parent, and <code>scroll &lt;ref&gt;</code> no longer reports success for an element with <code>visibility: hidden</code>.</li>
+      <li><code>scene slide next</code> and <code>prev</code> work, and Interceptor finds the slides of decks it did not recognize before (it uses the thumbnails the page has drawn). <code>scene notes --slide</code> refuses a slide that is not open, where it used to return the open slide's notes.</li>
+    </ul>
+    <h3>iPhone</h3>
+    <ul>
+      <li>A slow connection no longer shortens the time every later command gets.</li>
+      <li><code>interceptor ios type &lt;ref&gt; -- &lt;text&gt;</code> and <code>interceptor ios keys -- &lt;text&gt;</code> type text that starts with <code>--</code>. Put flags such as <code>--on</code> before it.</li>
+      <li>Starting an app, ending an app and setting a location are not sent once the command's own time has run out.</li>
+    </ul>
+    <h3>Libraries</h3>
+    <ul>
+      <li>Updated libraries that had published security flaws: Sparkle, Apple's Containerization and the Swift networking packages on the Mac, PDFium, the Brotli decoder and the engine that runs scripts (QuickJS) on Windows and Linux.</li>
+      <li>Mac updates now need a signed update feed, and the signature is checked before a package is opened.</li>
+    </ul>
+  </section>
   <section data-sparkle-version="2.1.33">
     <h2>Interceptor 2.1.33</h2>
     <time datetime="2026-12-21">December 21, 2026</time>

@@ -128,6 +128,18 @@ function classifyExecuted(surface: Surface, cliArgs: string[]) {
   return classify(surface, executed[verbAt] ?? "", executed.slice(verbAt + 1))
 }
 
+/** The session flags added to a call. macro and run replay in this session's tab group; without it `macro run x --here` could act on another managed tab. */
+export function sessionFlags(surface: Surface, verb: string, flags: { group?: string; context?: string; tab?: number; device?: string; session?: string }) {
+  const replays = surface === "local" && (verb === "macro" || verb === "run")
+  return {
+    group: surface === "browser" || replays ? flags.group : undefined,
+    context: surface === "browser" ? flags.context : undefined,
+    tab: surface === "browser" ? flags.tab : undefined,
+    device: surface === "ios" ? flags.device : undefined,
+    session: surface === "ios" ? flags.session : undefined,
+  }
+}
+
 async function runVerb(
   surface: Surface, verb: string, args: string[],
   session: Session,
@@ -139,13 +151,7 @@ async function runVerb(
   if (!g.allowed) {
     return { content: [{ type: "text", text: g.reason || "refused" }], isError: true }
   }
-  const injected = withGlobalFlags(cliArgs, {
-    group: surface === "browser" ? flags.group : undefined,
-    context: surface === "browser" ? flags.context : undefined,
-    tab: surface === "browser" ? flags.tab : undefined,
-    device: surface === "ios" ? flags.device : undefined,
-    session: surface === "ios" ? flags.session : undefined,
-  })
+  const injected = withGlobalFlags(cliArgs, sessionFlags(surface, verb, flags))
   // The neutral desktop contract carries typed refusal and delivery metadata.
   // Keep classification on the caller's arguments and request JSON only after
   // the operator gate, including calls routed through interceptor_read/raw.
@@ -189,6 +195,14 @@ const stepsSchema = (verbs: [string, ...string[]]) => z.array(z.object({
   args: z.array(z.string()).optional(),
 })).min(1).optional().describe("run these in order in one call; stops at the first error")
 const needsVerb = (tool: string): McpResult => ({ content: [{ type: "text", text: `${tool} needs a verb, or steps: [{verb, args}]` }], isError: true })
+
+/** Which surface and verb an `interceptor_raw` argv reaches, as the CLI would dispatch it after the global flags. */
+export function rawRoute(args: string[]): { surface: Surface; verb: string; rest: string[] } {
+  if (args[0] === "macos" || args[0] === "desktop" || args[0] === "ios") return { surface: args[0], verb: args[1] || "", rest: args.slice(2) }
+  const verb = args[0] || ""
+  const local = LOCAL_VERBS.some(item => item.v === verb) || ["run", "macro", "update", "daemon"].includes(verb)
+  return { surface: local ? "local" : "browser", verb, rest: args.slice(1) }
+}
 
 export function buildServer(platform: string = process.platform): McpServer {
   // Windows and Linux have no macOS or iOS surface: those tools are not offered there, and the
@@ -337,7 +351,7 @@ export function buildServer(platform: string = process.platform): McpServer {
     annotations: { readOnlyHint: false },
   }, async (a: { verb: string; args?: string[]; confirm?: boolean }) => {
     const args = a.args || []
-    return runVerb("local", a.verb, args, session, { confirm: a.confirm }, [a.verb, ...args])
+    return runVerb("local", a.verb, args, session, { group: gid(), confirm: a.confirm }, [a.verb, ...args])
   })
 
   // ── interceptor_raw (escape hatch — off unless operator allows `raw`) ────────
@@ -357,11 +371,7 @@ export function buildServer(platform: string = process.platform): McpServer {
     }
     // Match CLI dispatch after global flags, retaining the original argv below.
     const args = buildFilteredArgs(expandFlagBundles(a.args).args)
-    let surface: Surface = "browser", verb = args[0] || "", rest = args.slice(1)
-    if (args[0] === "macos") { surface = "macos"; verb = args[1] || ""; rest = args.slice(2) }
-    else if (args[0] === "desktop") { surface = "desktop"; verb = args[1] || ""; rest = args.slice(2) }
-    else if (args[0] === "ios") { surface = "ios"; verb = args[1] || ""; rest = args.slice(2) }
-    else if (LOCAL_VERBS.some(item => item.v === verb) || ["run", "update", "daemon"].includes(verb)) surface = "local"
+    const { surface, verb, rest } = rawRoute(args)
     return runVerb(surface, verb, rest, session, { group: gid(), confirm: a.confirm }, a.args)
   })
 

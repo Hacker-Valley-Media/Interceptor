@@ -110,6 +110,31 @@ final class AXSelfTargetMainThreadTests: XCTestCase {
         XCTAssertFalse(win.isVisible, "the action closed the window (legally, on main)")
     }
 
+    // A SwiftUI window read off the main thread can lock the helper up for good. Every read of
+    // ourselves therefore waits while the main thread is busy, which needs no window to show.
+    func testEveryReadOfOurselvesWaitsForTheMainThread() {
+        _ = makeWindow()
+        nonisolated(unsafe) let me = AXUIElementCreateApplication(getpid())
+        let ax = LiveAXTransport(), role = kAXRoleAttribute as String
+        let reads: [(String, @Sendable () -> Void)] = [
+            ("value", { _ = ax.copyAttributeValue(me, role) }),
+            ("many values", { _ = ax.copyMultipleAttributeValues(me, [role], stopOnError: false) }),
+            ("names", { _ = ax.copyAttributeNames(me) }),
+            ("count", { _ = ax.attributeValueCount(me, kAXChildrenAttribute as String) }),
+            ("some values", { _ = ax.copyAttributeValues(me, kAXChildrenAttribute as String, index: 0, maxValues: 1) }),
+            ("settable", { _ = ax.isAttributeSettable(me, role) }),
+            ("actions", { _ = ax.copyActionNames(me) }),
+        ]
+        for (name, read) in reads {
+            let ended = LockedBox(false), began = DispatchSemaphore(value: 0), done = expectation(description: name)
+            DispatchQueue.global(qos: .userInitiated).async { began.signal(); read(); ended.set(true); done.fulfill() }
+            began.wait()
+            Thread.sleep(forTimeInterval: 0.2)
+            XCTAssertFalse(ended.get(), "\(name) was read off the main thread")
+            wait(for: [done], timeout: 5)
+        }
+    }
+
     func testSelfTargetedValueSetRunsOnMain() throws {
         let win = makeWindow()
         let field = RecordingTextField(frame: NSRect(x: 20, y: 50, width: 260, height: 24))

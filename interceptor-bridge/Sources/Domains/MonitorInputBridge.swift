@@ -233,6 +233,41 @@ final class MonitorInputBridge: @unchecked Sendable {
         if let r = AXValueCodec.displayString(role) { data["r"] = r }
         if let t = AXValueCodec.displayString(title) { data["n"] = t }
         else if let d = AXValueCodec.displayString(desc) { data["n"] = d }
+        around(el, into: &data)
+    }
+
+    /// What a replay needs besides the node under the pointer: `mp`, the names of the menus down to a menu item, and
+    /// `pr` with `pn`, the nearest thing around a node that can be pressed and has a name (the button round an icon).
+    private func around(_ element: AXUIElement, into data: inout [String: Any]) {
+        func text(_ e: AXUIElement, _ key: String) -> String {
+            AXValueCodec.displayString(transport.copyAttributeValue(e, key).1) ?? ""
+        }
+        let inMenu = (data["r"] as? String)?.hasPrefix("AXMenu") == true
+        var path: [String] = [], node: AXUIElement? = element
+        for _ in 0..<(inMenu ? 12 : 5) {
+            guard let e = node else { break }
+            let role = text(e, kAXRoleAttribute as String)
+            let title = text(e, kAXTitleAttribute as String), name = title.isEmpty ? text(e, kAXDescriptionAttribute as String) : title
+            if inMenu {
+                if role == "AXMenuItem" || role == "AXMenuBarItem" { path.insert(name, at: 0) }
+                if role == "AXMenuBarItem" || role == "AXApplication" { break }
+            } else if role == "AXWindow" { break } else if !name.isEmpty, transport.copyActionNames(e).1?.contains(kAXPressAction as String) == true {
+                data["pr"] = role
+                data["pn"] = name
+                break
+            }
+            let parent = transport.copyAttributeValue(e, kAXParentAttribute as String).1
+            node = parent.flatMap { CFGetTypeID($0) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil }
+        }
+        if path.count > 1, !path.contains("") { data["mp"] = path }
+        // Where it is and where its window is, in points: left, top, width, height of each.
+        func frame(_ e: AXUIElement) -> [Int]? {
+            guard let at = AXValueCodec.point(from: transport.copyAttributeValue(e, kAXPositionAttribute as String).1),
+                  let size = AXValueCodec.size(from: transport.copyAttributeValue(e, kAXSizeAttribute as String).1) else { return nil }
+            return [at.x, at.y, size.width, size.height].map { Int($0.rounded()) }
+        }
+        if !inMenu, let window = transport.copyAttributeValue(element, kAXWindowAttribute as String).1, CFGetTypeID(window) == AXUIElementGetTypeID(),
+           let box = frame(node ?? element), let around = frame(window as! AXUIElement) { data["box"] = box + around }
     }
 
     static func keyComboString(_ event: NSEvent) -> String {

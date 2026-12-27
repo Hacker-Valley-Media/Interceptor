@@ -131,6 +131,34 @@ describe("extension connection snapshots", () => {
     expect(module.connectionSnapshot()).toEqual({ state: "disconnected", nativeError: "Native host exited." })
   })
 
+  test("a native port that closes before its handshake leaves WebSocket requests in flight; one that had connected fails them", async () => {
+    const { pendingRequests } = await import("../extension/src/background/message-dispatch")
+    for (const connected of [false, true]) {
+      const port = new FakePort()
+      const { chrome } = installChrome({ port })
+      const module = await transport()
+      module.configureTransport({ contextId: "main", webSocketImpl: FakeWebSocket as unknown as typeof WebSocket })
+      module.connectWsChannel()
+      const socket = FakeWebSocket.instances.at(-1)!
+      socket.readyState = FakeWebSocket.OPEN
+      await socket.onopen?.()
+      socket.onmessage?.({ data: JSON.stringify({ type: "context_registered", contextId: "main" }) })
+      module.connectToHost()
+      if (connected) port.receive({ type: "pong" })
+      const timer = setTimeout(() => {}, 60_000)
+      pendingRequests.set("r1", { action: "click", timer } as never)
+      chrome.runtime.lastError = { message: "Specified native messaging host not found." }
+      port.disconnect()
+      expect(pendingRequests.has("r1")).toBe(!connected)
+      expect(socket.sent.some(frame => frame.includes("native port disconnected"))).toBe(connected)
+      // Either way the WebSocket carries on.
+      expect(module.connectionSnapshot()).toEqual({ state: "connected", transport: "websocket" })
+      clearTimeout(timer)
+      pendingRequests.clear()
+      module.resetTransportForTesting()
+    }
+  })
+
   test("retains the native-host-not-found result", async () => {
     const port = new FakePort()
     const { chrome } = installChrome({ port })

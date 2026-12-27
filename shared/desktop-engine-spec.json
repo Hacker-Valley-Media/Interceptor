@@ -19,7 +19,7 @@
     {"variable":"INTERCEPTOR_WHISPER_CLI","kind":"executable","maxBytes":134217728,"version":"1.9.5"},
     {"variable":"INTERCEPTOR_WHISPER_MODEL","kind":"model","maxBytes":1073741824},
     {"variable":"INTERCEPTOR_LLAMA_SERVER","kind":"executable","maxBytes":134217728,"version":"b13004"},
-    {"variable":"INTERCEPTOR_PDFIUM_LIBRARY","kind":"library","maxBytes":67108864,"version":"7881"},
+    {"variable":"INTERCEPTOR_PDFIUM_LIBRARY","kind":"library","maxBytes":67108864,"version":"8218"},
     {"variable":"INTERCEPTOR_PHOTOS_EXIFTOOL","kind":"executable","maxBytes":67108864,"version":"13.00"},
     {"variable":"INTERCEPTOR_PHOTOS_FFMPEG","kind":"executable","maxBytes":67108864,"version":"8.0"},
     {"variable":"INTERCEPTOR_QEMU_SYSTEM","kind":"executable","maxBytes":67108864,"version":"9.2.4"},

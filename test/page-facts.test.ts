@@ -1,4 +1,5 @@
 // A page's HTTP status comes from the document itself, with the read, so it cannot be another page's.
+import { fileURLToPath } from "node:url"
 import { describe, expect, test } from "bun:test"
 import { documentFacts } from "../extension/src/content/data/page-facts"
 import { httpStatusNote, loadFailure, pageOfRead, pageRead as readFacts, redirectedTo, SPLIT_READ_NOTE } from "../cli/commands/compound"
@@ -105,8 +106,9 @@ describe("the browser's own error page", () => {
   })
 })
 
-// runOpen in its own process, so its transport mock stays out of other CLI tests.
-function open(scenario: string, ...args: string[]) {
+// runOpen in its own process, so its transport mock stays out of other CLI tests. "text:<scenario>" prints as text.
+function open(name: string, ...args: string[]) {
+  const text = name.startsWith("text:"), scenario = text ? name.slice(5) : name
   const child = Bun.spawnSync([process.execPath, "-e", `
     import { mock } from "bun:test"
     const scenario = ${JSON.stringify(scenario)}
@@ -151,12 +153,12 @@ function open(scenario: string, ...args: string[]) {
       return { result }
     } }))
     const { runOpen } = await import("./cli/commands/compound.ts")
-    await runOpen(${JSON.stringify(["open", "https://x.test/B", ...args])}, undefined, true)
+    await runOpen(${JSON.stringify(["open", "https://x.test/B", ...args])}, undefined, ${!text})
     console.error(JSON.stringify(sent))
-  `], { cwd: new URL("..", import.meta.url).pathname, env: { ...process.env, INTERCEPTOR_NO_RESEARCH_HINT: "1", INTERCEPTOR_NO_SKILLS_HINT: "1" } })
+  `], { cwd: fileURLToPath(new URL("..", import.meta.url)), env: { ...process.env, INTERCEPTOR_NO_RESEARCH_HINT: "1", INTERCEPTOR_NO_SKILLS_HINT: "1" } })
   const err = child.stderr.toString().trim().split("\n")
   const out = child.stdout.toString()
-  return { code: child.exitCode, out, json: JSON.parse(out), sent: JSON.parse(err.at(-1)!) as string[], err: err.slice(0, -1).join("\n") }
+  return { code: child.exitCode, out, json: text ? undefined : JSON.parse(out), sent: JSON.parse(err.at(-1)!) as string[], err: err.slice(0, -1).join("\n") }
 }
 
 describe("open reports the page it read", () => {
@@ -165,6 +167,18 @@ describe("open reports the page it read", () => {
     expect(result.sent.filter(s => /^(get_a11y_tree|extract_text)/.test(s))).toEqual(["get_a11y_tree+page", "extract_text+page"])
     expect(result.json.data).toMatchObject({ status: 500, finalUrl: "https://x.test/A" })
     expect(result.json.warning).toContain("the page answered HTTP 500")
+  })
+
+  test("open's text output names the landed address after a redirect, and only then; the tab id and the address asked for stay where scripts read them", () => {
+    const first = (scenario: string) => open("text:" + scenario).out.split("\n")[0]
+    expect(first("ok")).toBe("Tab: 7 | https://x.test/B -> https://x.test/A")
+    expect(first("pending")).toBe("Tab: 7 | https://x.test/B (reused)")
+    expect(first("fragment")).toBe("Tab: 7 | https://x.test/B")
+    expect(first("oldext")).toBe("Tab: 7 | https://x.test/B -> https://x.test/landed")
+    // The pattern other tools take the tab id and the address with.
+    for (const line of [first("ok"), first("fragment"), "Tab: 7 | https://x.test/B -> https://x.test/A (reused)"]) {
+      expect(line.match(/^Tab: (\d+)( \| (\S+))?/)?.slice(1)).toEqual(["7", " | https://x.test/B", "https://x.test/B"])
+    }
   })
 
   test("a hidden tab that drew late: the reads made after the wait replace the first ones, and the status is the later page's own", () => {

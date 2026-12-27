@@ -1,5 +1,6 @@
 // Hints fire on their triggers and not otherwise.
 import { expect, test } from "bun:test"
+import { fileURLToPath } from "node:url"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 
 try { GlobalRegistrator.register() } catch { /* shared test DOM already registered */ }
@@ -148,7 +149,7 @@ test("read after a hidden wait stays on its tab and keeps a good first read", as
     const { runRead } = await import("./cli/commands/compound.ts")
     await runRead(["read"])
     console.error("SENT " + tabs.join(" "))
-  `], { cwd: new URL("..", import.meta.url).pathname, stdout: "pipe", stderr: "pipe" })
+  `], { cwd: fileURLToPath(new URL("..", import.meta.url)), stdout: "pipe", stderr: "pipe" })
   const spawned = Date.now()
   const [out, err] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()])
   expect(await child.exited).toBe(0)
@@ -165,6 +166,59 @@ test("read after a hidden wait stays on its tab and keeps a good first read", as
   expect(sent.slice(1).length).toBeGreaterThanOrEqual(5)
   expect(sent.slice(1).every(entry => entry.endsWith(":7"))).toBe(true)
 }, 15_000)
+
+// One compound command in its own process, with `reply` (source of `async (action, count) => result`) as its transport.
+function compound(argv: string[], reply: string, json = false) {
+  const child = Bun.spawnSync([process.execPath, "-e", `
+    import { mock } from "bun:test"
+    const transport = await import("./cli/transport.ts")
+    const reply = ${reply}, sent = [], count = {}
+    mock.module("./cli/transport.ts", () => ({ ...transport, sendCommand: async a => {
+      sent.push(a); count[a.type] = (count[a.type] ?? 0) + 1
+      return { result: { success: true, tabId: 7, ...(await reply(a, count)) } }
+    } }))
+    const { runCompoundCommand } = await import("./cli/commands/compound.ts")
+    await runCompoundCommand(${JSON.stringify(argv[0])}, ${JSON.stringify(argv)}, { jsonMode: ${json} })
+    console.error(JSON.stringify(sent))
+  `], { cwd: fileURLToPath(new URL("..", import.meta.url)), env: { ...process.env, INTERCEPTOR_NO_RESEARCH_HINT: "1" } })
+  const err = child.stderr.toString().trim().split("\n")
+  return { code: child.exitCode, out: child.stdout.toString(), sent: JSON.parse(err.at(-1)!) as Record<string, unknown>[], err: err.slice(0, -1).join("\n") }
+}
+
+test("text found by a poll is printed when the deadline passes before the second read", () => {
+  const result = compound(["open", "https://a.test/", "--timeout", "1200"], `async (a, count) => {
+    if (a.type === "tab_create") return { data: { tabId: 7 } }
+    if (a.type === "nav_status") return { data: { inFlight: false, navigated: false } }
+    if (a.type === "get_a11y_tree") return { data: '[e1] button "Menu"', hidden: true }
+    if (a.type === "extract_text") return { data: count.extract_text === 1 ? "" : "Feed item one", hidden: true }
+    // A page that keeps changing is quiet for as long as it was asked to be.
+    if (a.type === "wait_stable" && count.extract_text) await Bun.sleep(a.timeout)
+  }`)
+  expect(result.code).toBe(0)
+  expect(result.out).toContain("Feed item one")
+  expect(result.err).not.toContain("no text")
+}, 15_000)
+
+test("read warns when the tree and the text name two documents, and only then", () => {
+  // A read names its document only when it is asked to, as the extension does.
+  const reads = (textPage: number) => `async a => { const tree = a.type === "get_a11y_tree"; return { data: tree ? '[e1] link "Old"' : "New words", ...(a.withPage ? { pageUrl: "https://a.test/", pageId: tree ? 1 : ${textPage} } : {}) } }`
+  const split = "the page changed while it was being read: the tree and the text are from two documents. Read it again."
+  const two = compound(["read"], reads(2))
+  expect(two.err).toBe("warning: " + split)
+  // What was read is still printed.
+  expect(two.out).toBe('[e1] link "Old"\n\n---\nNew words\n')
+  expect(JSON.parse(compound(["read"], reads(2), true).out).warning).toBe(split)
+  const one = compound(["read"], reads(1))
+  expect(one.err).toBe("")
+  expect(one.out).toBe(two.out)
+  expect(one.sent.map(a => [a.type, a.withPage])).toEqual([["get_a11y_tree", true], ["extract_text", true]])
+  // An element read and an all-frames read ask what they asked before.
+  for (const args of [["read", "e5"], ["read", "--include-frames"]]) {
+    const other = compound(args, reads(2))
+    expect(other.err).toBe("")
+    expect(other.sent.some(a => "withPage" in a)).toBe(false)
+  }
+}, 30_000)
 
 // A JSON or plain-text reply is not waited for; every HTML page keeps the wait and its hints.
 test("a plain document in a hidden tab is not waited for", async () => {

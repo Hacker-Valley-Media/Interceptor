@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url"
 import { expect, test } from "bun:test"
 
 test.skipIf(process.platform !== "darwin")("trusted text clears inherited modifiers on lowercase, digits, Unicode, and Shift release", async () => {
@@ -33,7 +34,7 @@ test.skipIf(process.platform !== "darwin")("trusted text clears inherited modifi
       [0, true, 0], [0, false, 0]
     ]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
-  `], { cwd: new URL("..", import.meta.url).pathname, stdout: "pipe", stderr: "pipe" })
+  `], { cwd: fileURLToPath(new URL("..", import.meta.url)), stdout: "pipe", stderr: "pipe" })
   const error = await new Response(child.stderr).text()
   expect(await child.exited, error).toBe(0)
 })

@@ -20,7 +20,7 @@ Every additional text write (`scene insert "..."`) adds 1 command. Steps you alr
 
 | Task | The primitive to use | What to avoid |
 |---|---|---|
-| Read Google Slides speaker notes | `interceptor scene notes [--slide N]` | Calling it on any other profile: `generic` answers "does not support notes()". |
+| Read Google Slides speaker notes | `interceptor scene slide goto N`, then `interceptor scene notes --slide N` (only the open slide's notes can be read; another N is refused) | Calling it on any other profile: `generic` answers "does not support notes()". |
 | Read text on a plain page (profile `generic`) | `interceptor text <ref>` with the ref from `open`, or the text `open` printed | `scene notes`, `scene selected` (it returns the element's label, not its body) |
 | Read the text of the editor you are typing in | `interceptor scene text` (the focused writable surface; it takes no ref) | Passing a ref: it is ignored, and with no focused editor the answer is "no data". |
 | Confirm a write landed | `interceptor scene text` or `scene render <scene-ref>` | Reopening the page. The scene already changed; just read it again. |
@@ -45,9 +45,9 @@ This tells you which scene model the page exposes. **Do not guess** how to inter
 
 ### Google Slides
 - Navigation + selection work via scene.
-- `interceptor scene slide list` / `slide current` / `slide goto 3`
+- `interceptor scene slide list` / `slide current` / `slide goto 3` / `slide next` / `slide prev` (next and prev are refused when the page does not say which slide is open; use `goto`)
 - Text insertion and table growth often require `eval --main` with dispatched events.
-- Read notes: `interceptor scene notes`
+- Read the open slide's notes: `interceptor scene notes`
 - Render thumbnail: `interceptor scene render <scene-ref>`
 
 ### Canva

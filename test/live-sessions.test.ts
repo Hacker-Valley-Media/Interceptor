@@ -1,6 +1,7 @@
 // `interceptor live`: each way of holding a conversation with an agent, against a stand-in
 // agent process (test/fixtures/live-fake-agent.ts). No model, no network, no account.
 import { describe, expect, test } from "bun:test"
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { allowRequest, harnessById, type Found, type Harness, type HarnessKind } from "../cli/live/harnesses"
@@ -230,6 +231,18 @@ describe("a harness that dies", () => {
     session.close()
   })
 })
+
+test("an agent that exits at once is named once, with its own words", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "live-exits-")), path = join(folder, "agent")
+  writeFileSync(path, "#!/bin/sh\necho 'cannot read its settings file' >&2\nexit 3\n"); chmodSync(path, 0o755)
+  for (const id of ["claude", "pi"]) {
+    const harness = harnessById(id)!
+    // On a busy Mac the process can outlive the 0.15 s look at the start; then it is opened again.
+    let said: string | null = null
+    while (said === null) said = await openSession({ harness, path, saved: {} }, { cwd: folder }).then(session => { session.close(); return null }, error => (error as Error).message)
+    expect(said).toBe(`${harness.label} did not start: cannot read its settings file`)
+  }
+}, 30_000)
 
 describe("closing a session", () => {
   test("ends a harness that ignores SIGTERM and a closed stdin, so nothing outlives the command", async () => {

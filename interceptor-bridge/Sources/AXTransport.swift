@@ -59,8 +59,9 @@ protocol AXTransport: Sendable {
 // budget, no decoding lives here. Budgets/deadlines/codec are layered above it
 // (a later layer) precisely because this seam exists.
 //
-// One deliberate exception (issue #222): the two mutating calls marshal to the
-// main thread when the element belongs to THIS process. That is a correctness
+// One deliberate exception (issue #222): a call marshals to the main thread when
+// the element belongs to THIS process. Reads too: a SwiftUI window read from another
+// thread holds a lock the main thread waits for, and the helper app stops for good. That is a correctness
 // requirement of the call itself, not verb policy; see `onMainIfSelfTargeted`.
 struct LiveAXTransport: AXTransport {
     func createApplication(pid: pid_t) -> AXUIElement {
@@ -73,38 +74,38 @@ struct LiveAXTransport: AXTransport {
 
     func copyAttributeValue(_ element: AXUIElement, _ attribute: String) -> (AXError, CFTypeRef?) {
         var value: CFTypeRef?
-        let err = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
+        let err = onMainIfSelfTargeted(element) { AXUIElementCopyAttributeValue(element, attribute as CFString, &value) }
         return (err, value)
     }
 
     func copyMultipleAttributeValues(_ element: AXUIElement, _ attributes: [String], stopOnError: Bool) -> (AXError, [CFTypeRef]?) {
         var values: CFArray?
         let options: AXCopyMultipleAttributeOptions = stopOnError ? .stopOnError : AXCopyMultipleAttributeOptions(rawValue: 0)
-        let err = AXUIElementCopyMultipleAttributeValues(element, attributes as CFArray, options, &values)
+        let err = onMainIfSelfTargeted(element) { AXUIElementCopyMultipleAttributeValues(element, attributes as CFArray, options, &values) }
         return (err, values as? [CFTypeRef])
     }
 
     func copyAttributeNames(_ element: AXUIElement) -> (AXError, [String]?) {
         var names: CFArray?
-        let err = AXUIElementCopyAttributeNames(element, &names)
+        let err = onMainIfSelfTargeted(element) { AXUIElementCopyAttributeNames(element, &names) }
         return (err, names as? [String])
     }
 
     func attributeValueCount(_ element: AXUIElement, _ attribute: String) -> (AXError, Int?) {
         var count: CFIndex = 0
-        let err = AXUIElementGetAttributeValueCount(element, attribute as CFString, &count)
+        let err = onMainIfSelfTargeted(element) { AXUIElementGetAttributeValueCount(element, attribute as CFString, &count) }
         return (err, err == .success ? Int(count) : nil)
     }
 
     func copyAttributeValues(_ element: AXUIElement, _ attribute: String, index: Int, maxValues: Int) -> (AXError, [CFTypeRef]?) {
         var values: CFArray?
-        let err = AXUIElementCopyAttributeValues(element, attribute as CFString, CFIndex(index), CFIndex(maxValues), &values)
+        let err = onMainIfSelfTargeted(element) { AXUIElementCopyAttributeValues(element, attribute as CFString, CFIndex(index), CFIndex(maxValues), &values) }
         return (err, values as? [CFTypeRef])
     }
 
     func isAttributeSettable(_ element: AXUIElement, _ attribute: String) -> (AXError, Bool?) {
         var settable: DarwinBoolean = false
-        let err = AXUIElementIsAttributeSettable(element, attribute as CFString, &settable)
+        let err = onMainIfSelfTargeted(element) { AXUIElementIsAttributeSettable(element, attribute as CFString, &settable) }
         return (err, err == .success ? settable.boolValue : nil)
     }
 
@@ -114,25 +115,25 @@ struct LiveAXTransport: AXTransport {
 
     func copyParameterizedAttributeNames(_ element: AXUIElement) -> (AXError, [String]?) {
         var names: CFArray?
-        let err = AXUIElementCopyParameterizedAttributeNames(element, &names)
+        let err = onMainIfSelfTargeted(element) { AXUIElementCopyParameterizedAttributeNames(element, &names) }
         return (err, names as? [String])
     }
 
     func copyParameterizedAttributeValue(_ element: AXUIElement, _ attribute: String, _ parameter: CFTypeRef) -> (AXError, CFTypeRef?) {
         var value: CFTypeRef?
-        let err = AXUIElementCopyParameterizedAttributeValue(element, attribute as CFString, parameter, &value)
+        let err = onMainIfSelfTargeted(element) { AXUIElementCopyParameterizedAttributeValue(element, attribute as CFString, parameter, &value) }
         return (err, value)
     }
 
     func copyActionNames(_ element: AXUIElement) -> (AXError, [String]?) {
         var names: CFArray?
-        let err = AXUIElementCopyActionNames(element, &names)
+        let err = onMainIfSelfTargeted(element) { AXUIElementCopyActionNames(element, &names) }
         return (err, names as? [String])
     }
 
     func copyActionDescription(_ element: AXUIElement, _ action: String) -> (AXError, String?) {
         var desc: CFString?
-        let err = AXUIElementCopyActionDescription(element, action as CFString, &desc)
+        let err = onMainIfSelfTargeted(element) { AXUIElementCopyActionDescription(element, action as CFString, &desc) }
         return (err, desc as String?)
     }
 
@@ -142,7 +143,7 @@ struct LiveAXTransport: AXTransport {
 
     func copyElementAtPosition(_ application: AXUIElement, x: Float, y: Float) -> (AXError, AXUIElement?) {
         var element: AXUIElement?
-        let err = AXUIElementCopyElementAtPosition(application, x, y, &element)
+        let err = onMainIfSelfTargeted(application) { AXUIElementCopyElementAtPosition(application, x, y, &element) }
         return (err, element)
     }
 

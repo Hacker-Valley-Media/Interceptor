@@ -12,6 +12,7 @@ import { resolve } from "node:path"
 import {desktopVmCopySelection} from "../../shared/desktop-vm-validation"
 import { bridgePidPathForDetection, bridgeSocketPathForDetection } from "../../shared/bridge-paths"
 import { jsonFailure, sendCommand, sendCommandWs, type DaemonResponse } from "../transport"
+import { isMacName, refByName } from "../lib/mac-name"
 import {
   attachMonitorTaskSource,
   listMonitorTasks,
@@ -265,6 +266,8 @@ export async function runMacosCommand(
     process.exitCode = 1; return
   }
   if (!action) process.exit(1)
+  // `AXButton:Save` from a recorded macro: looked up in the app now, and refused unless exactly one control is that.
+  if ((action.type === "macos_click" || action.type === "macos_type") && isMacName(action.ref)) action = await refByName(action)
   const screenshotTarget = action.type === "macos_screenshot" && !opts.desktop ? macosScreenshotOut(filtered) : undefined
   if (action.type === "macos_screenshot" && !opts.desktop) {
     for (const line of screenshotNotes(filtered, screenshotTarget)) console.error(line)
@@ -794,7 +797,7 @@ export function parseMacosCommand(filtered: string[], extensionPrefixes?: Set<st
     case "click": {
       const target = filtered[2]
       if (!target) { if (desktop) throw new Error("click requires a ref or coordinates"); console.error("error: interceptor macos click requires a ref or coordinates"); process.exit(1) }
-      const isCoords = target.includes(",")
+      const isCoords = target.includes(",") && !(!desktop && isMacName(target))
       const action: Action = {
         type: "macos_click",
         ...(isCoords ? { coords: target } : { ref: target }),
@@ -858,6 +861,8 @@ export function parseMacosCommand(filtered: string[], extensionPrefixes?: Set<st
       const refOrText = typeValues[0]
       if (!refOrText) { if (desktop) throw new Error("type requires text or ref + text"); console.error("error: interceptor macos type requires text or ref + text"); process.exit(1) }
       const action: Action = /^e\d+$/.test(refOrText) && (desktop ? typeValues[1] !== undefined : !!typeValues[1])
+        ? { type: "macos_type", ref: refOrText, text: typeValues[1] }
+        : !desktop && typeValues[1] !== undefined && isMacName(refOrText)
         ? { type: "macos_type", ref: refOrText, text: typeValues[1] }
         : { type: "macos_type", text: refOrText }
       if (keycodesUS) action.keycodesUS = true

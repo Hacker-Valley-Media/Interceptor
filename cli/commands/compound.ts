@@ -100,6 +100,8 @@ export async function waitForHiddenText(o: {
   deadline: number
   readText: () => Promise<Result>
   send: (action: Action) => Promise<Result>
+  /** The poll that found text, for a caller that runs out of time before it can read again. */
+  found?: (read: Result) => void
 }): Promise<number> {
   const drewNothing = o.tree !== undefined && !/\[e\d/.test(o.tree)
   const empty = (result: Result | undefined): boolean => {
@@ -122,6 +124,7 @@ export async function waitForHiddenText(o: {
     polled = true
     // A poll that failed is not text; only a successful read that is no longer empty ends the wait.
     if (!result?.success || empty(result)) continue
+    o.found?.(result)
     const left = end - Date.now()
     if (left >= 250) await o.send({ type: "wait_stable", ms: 200, timeout: left }).catch(() => undefined)
     break
@@ -172,15 +175,21 @@ async function send(action: Action, tabId?: number, useWs = false, contextId?: s
 
 export type DialogRecord = { kind: "confirm" | "prompt" | "alert"; message: string; answer: boolean | string | null }
 
-/** What `act --dialog` prints: each dialog the action triggered and the answer it got. */
-export function formatDialogs(dialogs: DialogRecord[]): string {
-  if (!dialogs.length) return "--- dialogs ---\nnone appeared"
+/**
+ * What `act --dialog` prints: each dialog the action triggered and the answer it got.
+ * `more`: how many came after the last one kept. `pageReplaced`: the page the answers were set on
+ * was gone by the time they were collected, so the list says nothing about the page after it.
+ */
+export function formatDialogs(dialogs: DialogRecord[], more = 0, pageReplaced = false): string {
+  if (!dialogs.length) return `--- dialogs ---\n${pageReplaced ? "none reported before the page was replaced; any dialog on the new page was not answered" : "none appeared"}`
   const lines = dialogs.map((d) => {
     const asked = `${d.kind} ${JSON.stringify(d.message)}`
     if (d.kind === "alert") return `${asked} closed`
     if (d.kind === "confirm") return `${asked} answered ${d.answer === true ? "OK" : "Cancel"}`
     return `${asked} answered ${typeof d.answer === "string" ? JSON.stringify(d.answer) : "Cancel"}`
   })
+  if (more) lines.push(`… ${more} more, not listed`)
+  if (pageReplaced) lines.push("the page was replaced; any dialog on the new page was not answered")
   return ["--- dialogs ---", ...lines].join("\n")
 }
 
@@ -555,7 +564,7 @@ export async function runOpen(
 
   const waitedMs = await waitForHiddenText({
     textResult, tree: treeResult?.success ? textData(treeResult) : undefined, deadline: waitDeadline,
-    readText, send: action => send(action, tabId, useWs, contextId),
+    readText, send: action => send(action, tabId, useWs, contextId), found: read => { textResult = read },
   })
   // Past the command's own deadline nothing more is asked of the tab: the first read stands, as before.
   if (waitedMs && Date.now() < waitDeadline) {
@@ -618,7 +627,7 @@ export async function runOpen(
   if (openWarnings.length) console.error(`warning: ${openWarnings.join("; ")}`)
 
   // Pretty output
-  parts.push(`Tab: ${tabId} | ${url}${reused ? " (reused)" : ""}`)
+  parts.push(`Tab: ${tabId} | ${url}${finalUrl ? ` -> ${finalUrl}` : ""}${reused ? " (reused)" : ""}`)
   if (wantTitle && title !== undefined) parts.push(`Title: ${title || "(the page has no title)"}`)
   if (treeData) {
     parts.push("")
@@ -862,8 +871,10 @@ export async function runRead(
   let textContent = ""
   let treeResult: Result | undefined
   let textResult: Result | undefined
-  const readTree = (tab = globalTabId) => send(buildReadTreeAction({ target, filterMode, includeStyle, includeFrames, treeFormat, viewport }), tab, useWs, contextId)
-  const readText = (tab = globalTabId) => send({ type: markdown ? "extract_markdown" : "extract_text", ...target, ...textCap(full) }, tab, useWs, contextId)
+  // A whole-page read carries its document's own id, so a page replaced between the tree and the text is noticed.
+  const withPage = refArg || includeFrames ? {} : { withPage: true }
+  const readTree = (tab = globalTabId) => send({ ...buildReadTreeAction({ target, filterMode, includeStyle, includeFrames, treeFormat, viewport }), ...withPage }, tab, useWs, contextId)
+  const readText = (tab = globalTabId) => send({ type: markdown ? "extract_markdown" : "extract_text", ...target, ...textCap(full), ...withPage }, tab, useWs, contextId)
 
   if (!textOnly) {
     if (includeFrames) {
@@ -908,7 +919,7 @@ export async function runRead(
   // Whole-page reads only: one element's own text can rightly be this short.
   const waitedMs = refArg || includeFrames ? 0 : await waitForHiddenText({
     textResult, tree: treeResult?.success ? textData(treeResult) : undefined, deadline: Infinity,
-    readText: () => readText(pinned), send: action => send(action, pinned, useWs, contextId),
+    readText: () => readText(pinned), send: action => send(action, pinned, useWs, contextId), found: read => { textResult = read },
   })
   if (waitedMs) {
     // A read that worked is never traded for one that failed.
@@ -932,6 +943,7 @@ export async function runRead(
     output(jsonMode, { success: false, error: aggregate.error || "could not read page" })
     return
   }
+  if (pageRead(treeResult, textResult).split) (aggregate.warnings ??= []).push(SPLIT_READ_NOTE)
   treeData = aggregate.tree || ""
   textContent = aggregate.text || ""
 
@@ -1039,6 +1051,7 @@ export async function runAct(
     return
   }
 
+  let dialogId: unknown
   if (dialog) {
     const armed = await send({ type: "dialog_arm", policy: dialog, frameId: target.frameId, ...(dialogText !== undefined ? { text: dialogText } : {}) }, globalTabId, useWs, contextId)
     if (!armed.success) {
@@ -1046,6 +1059,7 @@ export async function runAct(
       return
     }
     globalTabId = armed.tabId ?? globalTabId
+    dialogId = (armed.data as { id?: unknown } | undefined)?.id
     if (globalTabId === undefined) {
       output(jsonMode, { success: false, error: "dialog setup did not identify its tab. No action sent. Cleanup unverified." })
       return
@@ -1111,23 +1125,33 @@ export async function runAct(
   // Restore page dialogs before waiting for navigation, even if delivery failed.
   let dialogs: DialogRecord[] | undefined
   let dialogWarning: string | undefined
+  let dialogMore = 0, pageReplaced = false
   if (dialog) {
-    const collected = await send({ type: "dialog_collect", frameId: target.frameId }, globalTabId, useWs, contextId)
-    const list = (collected.data as { dialogs?: unknown } | undefined)?.dialogs
-    if (collected.success && Array.isArray(list)) dialogs = list as DialogRecord[]
-    else dialogWarning = `Dialog results and cleanup unverified: ${collected.error ?? "missing report"}. Check the page before retrying.`
+    const collected = await send({ type: "dialog_collect", frameId: target.frameId, ...(dialogId !== undefined ? { id: dialogId } : {}) }, globalTabId, useWs, contextId)
+    const report = collected.data as { dialogs?: unknown; more?: number; pageReplaced?: boolean; cleanup?: string } | undefined
+    const list = report?.dialogs
+    if (collected.success && Array.isArray(list)) {
+      dialogs = list as DialogRecord[]
+      dialogMore = report?.more ?? 0
+      pageReplaced = report?.pageReplaced === true
+      if (report?.cleanup) dialogWarning = `Dialog cleanup unverified: ${report.cleanup}. Check the page before retrying.`
+    } else dialogWarning = `Dialog results and cleanup unverified: ${collected.error ?? "missing report"}. Check the page before retrying.`
   }
-  const dialogData = dialogs ? { dialogs } : dialogWarning ? { dialogWarning } : {}
+  const dialogData = { ...(dialogs ? { dialogs } : {}), ...(dialogMore ? { dialogsNotListed: dialogMore } : {}), ...(pageReplaced ? { pageReplaced } : {}), ...(dialogWarning ? { dialogWarning } : {}) }
 
   if (!actionResult!.success) {
     explainInvalidRef(actionResult!, target.ref)
     const errMsg = [humanizeError(actionResult!.error) || "action failed", dialogWarning].filter(Boolean).join(". ")
+    // What was answered matters most when the action's own reply is lost: an OK already given must not be given again.
+    const answered = dialogs && (dialogs.length > 0 || pageReplaced)
+    if (answered && !jsonMode) console.error(formatDialogs(dialogs!, dialogMore, pageReplaced))
     const nothingHappened = actionResult!.deliveryAttempted === false || actionResult!.delivered === false
     output(jsonMode, {
       success: false,
       error: nothingHappened ? errMsg : `${errMsg.replace(/[.\s]+$/, "")}. Delivery is unverified; read the target before retrying.`,
       ...(actionResult!.delivered === false ? { delivered: false } : {}),
       data: actionResult!.data,
+      ...(answered ? { data: { ...(actionResult!.data && typeof actionResult!.data === "object" ? actionResult!.data : {}), ...dialogData } } : {}),
     } as Result)
     return
   }
@@ -1148,7 +1172,7 @@ export async function runAct(
   if (noRead) {
     const data = jsonMode
       ? (!untilNote && !dialog ? "ok" : { action: "ok", ...(untilNote ? { until: untilNote } : {}), ...dialogData })
-      : ["ok", ...(untilNote ? [`--- until: ${untilNote} ---`] : []), ...(dialogs ? [formatDialogs(dialogs)] : []), ...(dialogWarning ? [dialogWarning] : [])].join("\n")
+      : ["ok", ...(untilNote ? [`--- until: ${untilNote} ---`] : []), ...(dialogs ? [formatDialogs(dialogs, dialogMore, pageReplaced)] : []), ...(dialogWarning ? [dialogWarning] : [])].join("\n")
     output(jsonMode, { success: true, data })
     return
   }
@@ -1182,7 +1206,10 @@ export async function runAct(
     // The action may have started a navigation whose server has not answered
     // yet (a form submit, a slow link). The old page is quiet meanwhile, and a
     // read of it reported "same page" after a submit that navigated.
+    const asked = Date.now()
     nav = await navStatus(globalTabId, useWs, contextId, navWait)
+    // A check that used its whole wait and got no answer is not asked again: that would only wait it out twice.
+    const waitedOut = nav.unchecked !== undefined && Date.now() - asked >= navWait
     noteUnchecked(nav)
     if (nav.inFlight || nav.timedOut) return pendingNavigation()
     if (nav.navigated) await send({ type: "wait_stable", ms: 200, timeout: quietTimeout }, globalTabId, useWs, contextId)
@@ -1211,7 +1238,7 @@ export async function runAct(
     // above ran before the browser had the request. Look once more, a moment
     // later, before calling it the same page. Only this no-change case pays for it.
     const newRefs = Array.isArray(treeResult.treeAdded) && treeResult.treeAdded.length > 0
-    if (treeResult.success && !newRefs && !nav.navigated && !opensNewPage(diffResult) && formatActChanges(diffResult)[0] === "no visible changes") {
+    if (treeResult.success && !newRefs && !waitedOut && !nav.navigated && !opensNewPage(diffResult) && formatActChanges(diffResult)[0] === "no visible changes") {
       await Bun.sleep(NAV_START_GRACE_MS)
       const late = await navStatus(globalTabId, useWs, contextId, navWait)
       noteUnchecked(late)
@@ -1254,7 +1281,7 @@ export async function runAct(
   // If the tree and the text turn out to be two documents, there is no one status to report.
   const { page, split, named } = pageRead(treeResult, textRead)
   // (An extension from before `withPage` names no document; its navigation record's status is used, as in 2.1.30.)
-  const actStatusNote = split ? SPLIT_READ_NOTE : nav.navigated ? httpStatusNote({ status: named ? page.status : nav.status }) : undefined
+  const actStatusNote = split ? SPLIT_READ_NOTE : nav.navigated || (named && opensNewPage(diffResult)) ? httpStatusNote({ status: named ? page.status : nav.status }) : undefined
   if (actStatusNote) console.error(`warning: ${actStatusNote}`)
 
   if (jsonMode) {
@@ -1271,7 +1298,7 @@ export async function runAct(
     treeAdded: treeResult.treeAdded,
     untilNote,
   }))
-  if (dialogs) console.log(`\n${formatDialogs(dialogs)}`)
+  if (dialogs) console.log(`\n${formatDialogs(dialogs, dialogMore, pageReplaced)}`)
   if (dialogWarning) console.error(`warning: ${dialogWarning}`)
   if (hint) console.error(`hint: ${hint}`)
 }

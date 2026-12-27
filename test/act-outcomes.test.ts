@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { fileURLToPath } from "node:url"
 
 // Isolate transport mocks from other CLI tests in the same Bun process.
 function act(scenario: string, ...args: string[]) {
@@ -12,11 +13,17 @@ function act(scenario: string, ...args: string[]) {
       const tabId = id ?? (sent.length ? 9 : 7)
       sent.push([a.type, tabId, a.frameId, a.wait, a.withPage, a.timeout])
       const result = { success: true, tabId }
+      if (a.type === "dialog_arm" && scenario !== "failed") result.data = { armed: a.policy, id: "arm-1" }
       if (a.type === "dialog_collect") {
         if (scenario === "lost") throw Error("collection failed")
         result.data = { dialogs: [] }
+        sent.at(-1).push(a.id)
+        if (scenario.startsWith("asked")) result.data = { dialogs: [{ kind: "confirm", message: "Delete invoice 1042?", answer: true }] }
+        if (scenario === "asked-many") result.data.more = 5
+        if (scenario === "asked-cleanup") result.data.cleanup = "cannot reach the page"
+        if (scenario.includes("replaced")) result.data.pageReplaced = true
       }
-      if (a.type === "click" && scenario === "failed") throw Error("delivery unknown")
+      if (a.type === "click" && (scenario === "failed" || scenario.endsWith("-failed"))) throw Error("delivery unknown")
       if (a.type === "nav_status") {
         polls++
         if (a.wait !== undefined) waits++
@@ -29,6 +36,8 @@ function act(scenario: string, ...args: string[]) {
         // A malformed envelope: success is the text "false", which is truthy.
         if (scenario === "falsetext") return { result: { success: "false", data: { inFlight: false, navigated: false } } }
         if (scenario === "unanswered") throw Error("timeout: no response for 'nav_status' after 15s.")
+        // The same after the whole wait has gone by (the clock is moved, not waited out).
+        if (scenario === "waited-out") { const now = Date.now; Date.now = () => now() + 15_000; throw Error("timeout: no response for 'nav_status' after 15s.") }
         if (scenario === "disconnected") return { result: { success: false, error: "native port disconnected" } }
         if (scenario === "silent") return { result: { success: false } }
         // The extension's other ways of saying the request was never answered.
@@ -83,27 +92,28 @@ function act(scenario: string, ...args: string[]) {
         // The wait ended at its deadline with the tab still moving; what it shows by now is not this wait's page.
         if (scenario === "timedout") result.data = { inFlight: false, navigated: false, timedOut: true, netError: "net::ERR_CONNECTION_REFUSED", errorPage: true }
       }
-      if (a.type === "diff") result.data = ["waited404", "split", "nostatus", "oldnav404"].includes(scenario) ? undefined : { added: [], changed: [], removed: [] }
+      if (a.type === "diff") result.data = ["waited404", "split", "nostatus", "oldnav404", "fast404", "fast404-oldext"].includes(scenario) ? undefined : { added: [], changed: [], removed: [] }
       if (a.type === "extract_text") {
         result.data = "text of the page the action led to"
-        if (scenario === "waited404") Object.assign(result, { httpStatus: 404, pageUrl: "https://a.test/missing", pageId: 2 })
+        if (["waited404", "fast404"].includes(scenario)) Object.assign(result, { httpStatus: 404, pageUrl: "https://a.test/missing", pageId: 2 })
         if (scenario === "split") Object.assign(result, { httpStatus: 200, pageUrl: "https://a.test/b", pageId: 3 })
         if (scenario === "nostatus") Object.assign(result, { pageUrl: "https://a.test/missing", pageId: 2 })
       }
       if (a.type === "get_a11y_tree") {
         // The first read loses its message channel (the page was replaced under it); the one after the quiet wait works.
         if (scenario === "channel-lost" && trees === 0) { trees++; return { result: { success: false, error: "The message port closed before a response was received." } } }
+        if (scenario === "late-tree-fails" && trees === 1) { trees++; return { result: { success: false, error: "timeout: no response for 'get_a11y_tree' after 15s." } } }
         result.data = "old tree"
-        if (["waited404", "nostatus", "same404"].includes(scenario)) Object.assign(result, { httpStatus: 404, pageUrl: "https://a.test/missing", pageId: 2 })
+        if (["waited404", "nostatus", "same404", "fast404"].includes(scenario)) Object.assign(result, { httpStatus: 404, pageUrl: "https://a.test/missing", pageId: 2 })
         if (scenario === "split") Object.assign(result, { httpStatus: 500, pageUrl: "https://a.test/a", pageId: 2 })
         result.treeAdded = ++trees === 1 && scenario === "aria" ? ['[e2] button "More options"'] : []
       }
       return { result }
     } }))
     const { runAct } = await import("./cli/commands/compound.ts")
-    await runAct(${JSON.stringify(["act", ...args])}, undefined, scenario !== "aria")
-    console.error(JSON.stringify(sent))
-  `], { cwd: new URL("..", import.meta.url).pathname })
+    process.on("exit", () => console.error(JSON.stringify(sent)))
+    await runAct(${JSON.stringify(["act", ...args])}, undefined, scenario !== "aria" && !scenario.startsWith("asked"))
+  `], { cwd: fileURLToPath(new URL("..", import.meta.url)) })
   const err = child.stderr.toString().trim().split("\n")
   return { code: child.exitCode, out: child.stdout.toString(), sent: JSON.parse(err.at(-1)!), err: err.slice(0, -1).join("\n") }
 }
@@ -127,6 +137,42 @@ test("a failed collection cannot become a claim that no dialogs appeared", () =>
   const result = act("lost", "e1", "--dialog", "accept", "--no-read")
   expect(result.out).toContain("collection failed")
   expect(result.out).not.toContain('"dialogs": []')
+})
+
+test("a failed action still reports the dialogs it answered, in text and in --json", () => {
+  const text = act("asked-failed", "e1", "--dialog", "accept")
+  expect(text.code).toBe(1)
+  expect(text.err).toContain('confirm "Delete invoice 1042?" answered OK')
+  expect(text.err).toContain("Delivery is unverified")
+  // The page was replaced under the action: with --json, that and whatever was answered are in the data.
+  const json = JSON.parse(act("replaced-failed", "e1", "--dialog", "accept").out)
+  expect(json).toMatchObject({ success: false, data: { dialogs: [], pageReplaced: true } })
+  // Nothing was asked and nothing replaced: the failure reads as it did.
+  expect(JSON.parse(act("failed", "e1", "--dialog", "accept").out).data).toBeUndefined()
+})
+
+test("the dialog report says what it left out, what it could not clean up, and that the page it was set on is gone", () => {
+  const many = act("asked-many", "e1", "--dialog", "accept", "--no-read")
+  expect(many.out).toContain('confirm "Delete invoice 1042?" answered OK\n… 5 more, not listed')
+  const cleanup = act("asked-cleanup", "e1", "--dialog", "accept")
+  expect(cleanup.out).toContain('confirm "Delete invoice 1042?" answered OK')
+  expect(cleanup.err).toContain("warning: Dialog cleanup unverified: cannot reach the page. Check the page before retrying.")
+  expect(JSON.parse(act("replaced", "e1", "--dialog", "accept").out).data).toMatchObject({ dialogs: [], pageReplaced: true })
+  // An ordinary report carries none of the three.
+  expect(JSON.parse(act("ok", "e1", "--dialog", "accept", "--no-read").out).data).toEqual({ action: "ok", dialogs: [] })
+})
+
+test("a dialog that was answered and a page that was then replaced are both reported, when the action worked and when it did not", () => {
+  const both = 'confirm "Delete invoice 1042?" answered OK\nthe page was replaced; any dialog on the new page was not answered'
+  expect(act("asked-replaced", "e1", "--dialog", "accept", "--no-read").out).toContain(both)
+  expect(act("asked-replaced", "e1", "--dialog", "accept").out).toContain(both)
+  expect(act("asked-replaced-failed", "e1", "--dialog", "accept").err).toContain(both)
+})
+
+test("the report is collected with the id its own arming returned; an extension that returns none is sent none", () => {
+  const collected = (scenario: string) => act(scenario, "e1", "--dialog", "accept", "--no-read").sent.find((s: unknown[]) => s[0] === "dialog_collect")!.at(-1)
+  expect(collected("ok")).toBe("arm-1")
+  expect(collected("failed")).toBeNull()
 })
 
 test("act reports a new aria-only control before another read consumes the change", () => {
@@ -159,6 +205,14 @@ test("the HTTP note is for a page the action was waited onto, and it is the stat
   // The same page, not waited onto: no note, even though it answered 404.
   expect(act("same404", "e1").err).not.toContain("HTTP 404")
   expect(act("ok", "e1").err).not.toContain("warning")
+})
+
+test("a new page that finished before the first check reports its own HTTP status", () => {
+  const fast = act("fast404", "e1")
+  expect(fast.err).toContain("warning: the page answered HTTP 404")
+  expect(fast.sent.filter((step: unknown[]) => step[0] === "nav_status").length).toBe(1)
+  // An extension that names no document in its reads keeps the old rule: no note without a navigation it waited for.
+  expect(act("fast404-oldext", "e1").err).not.toContain("HTTP")
 })
 
 test("a tree and a text from two documents are reported as such, with neither one's status", () => {
@@ -205,6 +259,22 @@ test("a waited navigation check that is not an answer: the page is read as 2.1.3
     expect(result.err.split(NOTE).length).toBe(2)
   }
 }, 120_000)
+
+test("a navigation check that used up its whole wait is not asked a second time", () => {
+  const result = act("waited-out", "e1")
+  expect(result.code).toBe(0)
+  expect(result.out).toContain("old tree")
+  expect(result.sent.filter((step: unknown[]) => step[0] === "nav_status").length).toBe(1)
+  expect(result.sent.filter((step: unknown[]) => step[0] === "get_a11y_tree").length).toBe(1)
+  expect(result.err.split(NOTE).length).toBe(2)
+})
+
+test("a late re-read that fails is reported as delivered and not verified, with no tree", () => {
+  const result = act("late-tree-fails", "e1")
+  expect(result.code).toBe(0)
+  expect(JSON.parse(result.out).data).toMatchObject({ action: "delivered", verified: false })
+  expect(result.out).not.toContain("old tree")
+})
 
 test("a check that answered prints no such note, whatever else its reply carries; an extension too old to know the question is read silently", () => {
   // Fields the CLI uses for its own outcome, or a routing code, beside a valid answer: none of them reaches the outcome.

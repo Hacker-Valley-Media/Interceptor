@@ -278,7 +278,7 @@ export function computeBridgeHint(input: {
     return [
       `  hint: LaunchAgent plist is on disk at ${path} but is NOT bootstrapped into your gui/$(id -u) domain — the pkg postinstall's bootstrap call likely failed (common when the installer ran without an aqua-session ancestor).`,
       `        Fix: launchctl bootstrap gui/$(id -u) ${path}`,
-      "        Then: launchctl kickstart -k gui/$(id -u)/com.interceptor.bridge",
+      "        Then: launchctl kickstart gui/$(id -u)/com.interceptor.bridge",
       "        Or simpler: log out and back in — macOS auto-loads /Library/LaunchAgents/ at login.",
     ]
   }

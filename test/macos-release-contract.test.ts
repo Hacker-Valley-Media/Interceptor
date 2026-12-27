@@ -8,18 +8,45 @@ const read = (path: string) => readFileSync(resolve(root, path), "utf-8")
 
 describe("macOS release contract", () => {
   test("the bridge, publisher and installer build use the audited Sparkle release", () => {
-    expect(read("interceptor-bridge/Package.swift")).toMatch(/sparkle-project\/Sparkle", from: "2\.9\.6"/)
+    expect(read("interceptor-bridge/Package.swift")).toMatch(/sparkle-project\/Sparkle", from: "2\.11\.1"/)
     const lock = JSON.parse(read("interceptor-bridge/Package.resolved"))
-    expect(lock.pins.find((pin: { identity: string }) => pin.identity === "sparkle")?.state.version).toBe("2.9.6")
+    expect(lock.pins.find((pin: { identity: string }) => pin.identity === "sparkle")?.state.version).toBe("2.11.1")
     for (const script of ["scripts/release.sh", "scripts/publish-sparkle.sh"]) {
-      expect(read(script)).toContain('SPARKLE_VERSION="${INTERCEPTOR_SPARKLE_VERSION:-2.9.6}"')
+      expect(read(script)).toContain('SPARKLE_VERSION="${INTERCEPTOR_SPARKLE_VERSION:-2.11.1}"')
     }
     // The Windows/Linux feed signer finds the same cached tools publish-sparkle.sh installs.
-    expect(read("scripts/publish-desktop-updates.ts")).toContain('process.env.INTERCEPTOR_SPARKLE_VERSION ?? "2.9.6"')
+    expect(read("scripts/publish-desktop-updates.ts")).toContain('process.env.INTERCEPTOR_SPARKLE_VERSION ?? "2.11.1"')
   })
 
   test("the source lock uses the audited Hono release", () => {
-    expect(read("bun.lock")).toMatch(/"hono":\s*\["hono@4\.13\.23"/)
+    expect(read("bun.lock")).toMatch(/"hono":\s*\["hono@4\.13\.28"/)
+  })
+
+  // Sparkle refuses to start when only SURequireSignedFeed is on, and without
+  // both an old signed package can be replayed as an update.
+  test.skipIf(process.platform !== "darwin")("the bridge accepts only a signed feed and checks a package before opening it", () => {
+    const template = read("scripts/build-bridge.sh").match(/<<PLIST\n([\s\S]*?)\nPLIST\n/)?.[1] ?? ""
+    const run = Bun.spawnSync(["plutil", "-convert", "json", "-o", "-", "-"], { stdin: Buffer.from(template), timeout: 5000 })
+    expect(run.exitCode, run.stderr.toString()).toBe(0)
+    const plist = JSON.parse(run.stdout.toString())
+    expect(plist.SURequireSignedFeed).toBe(true)
+    expect(plist.SUVerifyUpdateBeforeExtraction).toBe(true)
+    expect(plist.SUPublicEDKey).toBe("$INTERCEPTOR_SPARKLE_PUBLIC_KEY")
+  })
+
+  test("the VM source patch names the Containerization release the bridge is pinned to", () => {
+    const pin = JSON.parse(read("interceptor-bridge/Package.resolved")).pins.find((p: { identity: string }) => p.identity === "containerization")
+    const patch = read("scripts/patch-containerization-vm.ts")
+    expect(patch).toContain(`const revision="${pin.state.revision}"`)
+    expect(patch).toContain(`version!=="${pin.state.version}"`)
+    expect(read("interceptor-bridge/Package.swift")).toContain(`exact: Version(stringLiteral: "${pin.state.version}")`)
+  })
+
+  test("CI tests with the Bun the release is built with", () => {
+    const workflow = Bun.YAML.parse(read(".github/workflows/ci.yml")) as { jobs: Record<string, { steps: { uses?: string; with?: Record<string, string> }[] }> }
+    const setups = Object.values(workflow.jobs).flatMap((job) => job.steps).filter((step) => step.uses?.startsWith("oven-sh/setup-bun@"))
+    expect(setups.length).toBeGreaterThan(0)
+    for (const step of setups) expect(step.with).toEqual({ "bun-version-file": ".bun-version" })
   })
 
   test("a Mac build rejects a compiler that differs from the pin before it starts compiling", () => {

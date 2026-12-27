@@ -85,6 +85,41 @@ describe("IosDevServiceManager", () => {
     } finally { launch.mockRestore(); dispatch.mockRestore(); open.mockRestore() }
   })
 
+  for (const [name, action, selector] of [
+    ["spawn", { type: "ios_spawn", bundle: "com.example.app" }, "launchSuspendedProcess"],
+    ["kill", { type: "ios_kill", pid: 4242 }, "killPid:"],
+    ["location set", { type: "ios_location", op: "set", lat: 1.5, lon: 2.5 }, "simulateLocation"],
+    ["location clear", { type: "ios_location", op: "clear" }, "stopLocationSimulation"],
+  ] as const) test(`${name} is sent only while its caller still waits`, async () => {
+    const sent: string[] = []
+    let slow = "", caller = { readyState: 1 }
+    // The caller can run out of time, or leave, while the service or its channel opens.
+    const opening = async (step: string) => { if (slow === step) { await Bun.sleep(30); caller.readyState = 3 } else if (slow === step + " late") await Bun.sleep(60) }
+    const open = spyOn(InstrumentsClient, "open").mockImplementation(async (udid) => {
+      await opening("service")
+      return Object.assign(Object.create(InstrumentsClient.prototype), { udid, dtx: {
+        async requestChannelIdentifier() { await opening("channel"); return 1 },
+        async channelCall(_code: number, what: string) { sent.push(what); return null },
+        close() {},
+      } })
+    })
+    const mgr = new IosDevServiceManager({ discover: oneDevice })
+    const run = (step: string, bounds: object) => {
+      slow = step
+      caller = { readyState: 1 }
+      return mgr.handle({ ...action, ...bounds }, "ios:u1", caller)
+    }
+    try {
+      for (const step of ["service", "channel"]) {
+        expect(await run(step, {})).toMatchObject({ success: false, error: EXPIRED })
+        expect(await run(step + " late", { deadlineMs: Date.now() + 40 })).toMatchObject({ success: false, error: EXPIRED })
+      }
+      expect(sent).toEqual([])
+      expect((await run("", { deadlineMs: Date.now() + 60_000 })).success).toBe(true)
+      expect(sent).toEqual([expect.stringContaining(selector)])
+    } finally { open.mockRestore() }
+  })
+
   test("no paired device → device_not_found", async () => {
     const mgr = new IosDevServiceManager({ discover: async () => [] })
     const r = await mgr.handle({ type: "ios_proc" })

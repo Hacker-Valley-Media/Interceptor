@@ -38,8 +38,8 @@ export type Action =
   | { type: "get_a11y_tree"; depth?: number; filter?: "interactive" | "all"; maxChars?: number; includeStyle?: boolean; index?: number; ref?: string; frameId?: number }
   | { type: "diff" }
   | { type: "find_element"; query: string; role?: string; limit?: number; mode?: "hybrid" | "text" | "elements" }
-  | { type: "dblclick"; index?: number; ref?: string; x?: number; y?: number }
-  | { type: "rightclick"; index?: number; ref?: string; x?: number; y?: number }
+  | { type: "dblclick"; index?: number; ref?: string; semantic?: { role: string; name: string }; name?: string; role?: string; x?: number; y?: number }
+  | { type: "rightclick"; index?: number; ref?: string; semantic?: { role: string; name: string }; name?: string; role?: string; x?: number; y?: number }
   | { type: "check"; index?: number; ref?: string; checked?: boolean }
   | { type: "scroll_to"; index?: number; ref?: string }
   | { type: "attr_get"; index?: number; ref?: string; selector?: string; name: string }

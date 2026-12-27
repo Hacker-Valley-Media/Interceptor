@@ -23,6 +23,15 @@ final class FrontmostResolverTests: XCTestCase {
         XCTAssertEqual(result?.source, .ax)
     }
 
+    func testTheAppInFrontIsNotThisOneWhileItsTrayHasTheKeyboard() {
+        let fake = FakeAXTransport()
+        fake.attributeResponses[kAXFocusedApplicationAttribute as String] = AXUIElementCreateSystemWide()
+        fake.attributeResponses[kAXFrontmostAttribute as String] = kCFBooleanTrue
+        let result = FrontmostResolver.resolvePID(transport: fake, own: 4242, scanCandidates: { [301] }, windowListPID: { nil }, cachedPID: { nil })
+        XCTAssertEqual(result?.pid, 301)
+        XCTAssertEqual(result?.source, .axScan)
+    }
+
     func testAXFailureFallsToFrontmostScan() {
         let fake = FakeAXTransport() // no focused-app response → .noValue
         // Every candidate app element answers AXFrontmost = true in the fake,

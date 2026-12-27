@@ -38,6 +38,7 @@ enum FrontmostResolver {
     // ladder is unit-testable without a live session.
     static func resolvePID(
         transport: any AXTransport,
+        own: pid_t = getpid(),
         scanCandidates: () -> [pid_t] = liveScanCandidates,
         windowListPID: () -> pid_t? = liveWindowListPID,
         cachedPID: () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
@@ -46,7 +47,9 @@ enum FrontmostResolver {
             transport.createSystemWide(), kAXFocusedApplicationAttribute as String)
         if err == .success, let element = AXValueCodec.asElement(value) {
             let (pidErr, pid) = transport.pid(element)
-            if pidErr == .success, let pid, pid > 0 { return (pid, .ax) }
+            // The macros tray can have the keyboard while another app stays in front: this attribute
+            // follows the keyboard, and the app in front answers for itself in the next stage.
+            if pidErr == .success, let pid, pid > 0, pid != own { return (pid, .ax) }
         }
         if let pid = axFrontmostScan(transport: transport, candidates: scanCandidates()) {
             return (pid, .axScan)
