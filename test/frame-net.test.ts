@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url"
 import { describe, expect, test } from "bun:test"
 import { createFrameNetCapture, headerRecord, isUnhookedFrameRequest, requestBodyText, type FrameNetEntry } from "../extension/src/background/frame-net"
 
@@ -133,7 +134,7 @@ test("the frame's net buffer accepts entries only from the extension background,
     assert.equal(log.data[0].source, "webrequest");
     assert.equal(log.data[0].requestBody, "p=1");
     assert.equal(log.data[0].tabUrl, "https://widget.vendor.example/index.html");
-  `], { cwd: new URL("..", import.meta.url).pathname, stdout: "pipe", stderr: "pipe" })
+  `], { cwd: fileURLToPath(new URL("..", import.meta.url)), stdout: "pipe", stderr: "pipe" })
   const error = await new Response(child.stderr).text()
   expect(await child.exited, error).toBe(0)
 })

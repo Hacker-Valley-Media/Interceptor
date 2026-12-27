@@ -307,7 +307,7 @@ export function waitForTabLoad(
     let finished = false
     let committed = false
 
-    const finish = async (settledOn: "dom" | "complete" | "timeout", minRemaining: number) => {
+    const finish = async (settledOn: "dom" | "complete" | "timeout", minRemaining = 0) => {
       if (finished) return
       finished = true
       clearTimeout(hardTimer)
@@ -316,11 +316,12 @@ export function waitForTabLoad(
       chrome.tabs.onUpdated.removeListener(listener)
       nav.committed?.removeListener(onCommitted)
       nav.domContentLoaded?.removeListener(onDomContentLoaded)
-      const ready = await probeContentReady(tabId, Math.max(timeoutMs - (Date.now() - start), minRemaining))
+      // A wait that ran out answers now: a page that does not reply to the probe would hold it past the caller's own deadline.
+      const ready = settledOn !== "timeout" && await probeContentReady(tabId, Math.max(timeoutMs - (Date.now() - start), minRemaining))
       resolve({ ready, elapsed: Date.now() - start, settledOn })
     }
 
-    const hardTimer = setTimeout(() => { void finish("timeout", 1000) }, timeoutMs)
+    const hardTimer = setTimeout(() => { void finish("timeout") }, timeoutMs)
 
     function listener(updatedTabId: number, changeInfo: chrome.tabs.OnUpdatedInfo) {
       if (updatedTabId === tabId && changeInfo.status === "complete") void finish("complete", 2000)

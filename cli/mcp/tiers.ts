@@ -64,7 +64,7 @@ const EXEC: TierMap = {
   // which gates every step.
   "browser:run": "exec", "local:run": "exec",
   // `live` starts the person's own coding agent, which runs what its model asks.
-  "browser:live": "exec", "local:live": "exec", "macos:live": "exec",
+  "browser:live": "exec", "local:live": "exec", "macos:live": "exec", "macos:macro": "exec",
   "macos:script": "exec", "macos:intent": "exec", "macos:container": "exec",
   // issue #244: sudo runs an arbitrary command as root; reveal prints a secret
   // to a human and is refused for model callers anyway (INTERCEPTOR_MCP).
@@ -163,6 +163,9 @@ function subVerbOf(args: string[]): string {
 
 export type Classification = { tier: Tier; surface: Surface; verb: string; sub: string }
 
+// Subcommands of `interceptor macro`; the tier follows the first one named.
+const MACRO_SUBCOMMANDS = new Set(["save", "list", "show", "set", "run", "pause", "resume", "stop", "status", "rename", "rm", "use", "record", "records", "verify", "export", "keep"])
+
 /**
  * Classify a call. `verb` is the top-level verb (for macos/ios this is args[0]
  * of the surface command, e.g. "vm"); `args` are the remaining tokens.
@@ -230,6 +233,24 @@ export function classify(surface: Surface, verb: string, args: string[]): Classi
   }
 
   if (["macos","local","desktop"].includes(surface) && verb === "share") return mk(sub === "services" ? "read" : "destructive")
+
+  // macro run plays a file of commands in child processes that never pass this
+  // gate (as run does), and macro record start records the person's screen.
+  // macro rm deletes a saved file, macro save --force replaces one, macro set
+  // changes what it does and asks, and macro record discard deletes a recording.
+  // The subcommand is the first argument that names one, so a
+  // macro called "run" or a flag's value cannot change the tier.
+  if ((surface === "browser" || surface === "local") && verb === "macro") {
+    const subcommand = args.find(a => MACRO_SUBCOMMANDS.has(a))
+    if (subcommand === "record") {
+      // One of these words can be a flag's value (`--title status start`), so the strictest of them counts.
+      const ops = args.slice(args.indexOf("record") + 1).filter(a => ["start", "pause", "resume", "stop", "discard", "status", "show"].includes(a))
+      return mk(!ops.length || ops.includes("start") ? "exec" : ops.includes("discard") ? "destructive" : ops.every(a => a === "status" || a === "show") ? "read" : "mutate")
+    }
+    if (subcommand === "run") return mk("exec")
+    if (subcommand === "records" || subcommand === "verify") return mk("read")
+    if (subcommand === "rm" || subcommand === "set" || (subcommand === "save" && args.includes("--force"))) return mk("destructive")
+  }
 
   // 1. exec (highest) — exact sub, then whole verb.
   if (EXEC[key3]) return mk("exec")

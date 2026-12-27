@@ -128,8 +128,9 @@ export function getBridgeRecoveryActions(
     // one holding the socket path (observed after the 0.23.23
     // Sparkle update). launchd throttles respawns (~10 s) so the daemon's
     // reconnect/request path retries instead of escalating. Plain `kickstart`
-    // (no -k) starts the job if it is down and never kills a start in progress;
-    // `-k` stays with the pkg postinstall, which wants a fresh binary.
+    // (no -k) starts the job if it is down and never kills a start in progress.
+    // The pkg postinstall ends with the same plain kickstart: it has already
+    // unloaded the old job, so `-k` would only kill the new helper.
     if (layout.launchAgentDomain) {
       if (opts.launchAgentLoaded === false && layout.launchAgentPath) {
         const guiDomain = layout.launchAgentDomain.slice(0, layout.launchAgentDomain.lastIndexOf("/"))
@@ -194,21 +195,22 @@ export function formatBridgeUnavailableError(
     // fail with "Could not find service ... in domain". Tell the user to
     // bootstrap, not kickstart.
     if (layout.launchAgentInstalled && opts.launchAgentLoaded === false && layout.launchAgentPath) {
-      return `Interceptor bridge is not reachable. The LaunchAgent plist at ${layout.launchAgentPath} is on disk but is NOT bootstrapped into your gui/$(id -u) domain (the pkg postinstall's bootstrap likely failed silently). Fix: \`launchctl bootstrap gui/$(id -u) ${layout.launchAgentPath} && launchctl kickstart -k gui/$(id -u)/com.interceptor.bridge\`, or log out and back in.`
+      return `Interceptor bridge is not reachable. The LaunchAgent plist at ${layout.launchAgentPath} is on disk but is NOT bootstrapped into your gui/$(id -u) domain (the pkg postinstall's bootstrap likely failed silently). Fix: \`launchctl bootstrap gui/$(id -u) ${layout.launchAgentPath} && launchctl kickstart gui/$(id -u)/com.interceptor.bridge\`, or log out and back in.`
     }
     return "Interceptor bridge is not reachable. Run `interceptor status` and restart `com.interceptor.bridge` with `launchctl kickstart -k gui/$(id -u)/com.interceptor.bridge`."
   }
   return "Interceptor bridge is not reachable from this source checkout. Run `bash scripts/build-bridge.sh && bash scripts/install-bridge.sh`."
 }
 
-// Issue #222. When the bridge socket closes (the bridge exited or crashed), the
-// daemon must fail every in-flight bridge request immediately. Otherwise the
-// CLI sits out its own 15 s timeout and prints the TCC-prompt hint, which
-// points away from the real cause.
+// Issue #222. When the bridge socket closes, the daemon must fail every in-flight
+// bridge request immediately. Otherwise the CLI sits out its own 15 s timeout and
+// prints the TCC-prompt hint, which points away from the real cause. The message
+// says only what the daemon saw: a close does not show that the process exited, and
+// the action may have run.
 export function formatBridgeDisconnectedError(actionType: string): string {
-  return `bridge disconnected while handling '${actionType}': the interceptor-bridge process exited or crashed mid-request. ` +
-    `Check 'interceptor status'; if it crashed, the report is in ~/Library/Logs/DiagnosticReports/interceptor-bridge-*.ips. ` +
-    `The daemon reconnects as soon as the bridge is back (the LaunchAgent restarts it on full installs); retry in a few seconds.`
+  return `bridge disconnected while handling '${actionType}': no reply was received, so whether the action ran is unknown. ` +
+    `Check 'interceptor status' and verify the result before retrying. ` +
+    `If you suspect a crash, look for a report in ~/Library/Logs/DiagnosticReports/interceptor-bridge-*.ips.`
 }
 
 export type PendingBridgeRequest = {
@@ -225,7 +227,7 @@ export function failPendingBridgeRequests<T extends PendingBridgeRequest>(pendin
   let failed = 0
   for (const [id, entry] of pending) {
     clearTimeout(entry.timer)
-    entry.resolve(JSON.stringify({ id, result: { success: false, error: formatBridgeDisconnectedError(entry.actionType) } }))
+    entry.resolve(JSON.stringify({ id, result: { success: false, code: "bridge_lost", error: formatBridgeDisconnectedError(entry.actionType) } }))
     failed++
   }
   pending.clear()

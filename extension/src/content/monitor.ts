@@ -2,6 +2,8 @@ import { CH } from "../page-channel"
 import { isSensitive, SECURE_MASK } from "./sensitive"
 import { getOrAssignRef } from "./ref-registry"
 import { getEffectiveRole, getAccessibleName } from "./a11y-tree"
+import { maskUrl } from "../../../shared/mask"
+import { forgetTarget, replayEdit, replayKey, replayTarget, REPLAY_VALUE_MAX } from "./monitor-replay"
 
 type MonEvent = {
   t: number
@@ -45,6 +47,9 @@ const NET_BODY_PREVIEW_CAP_DEFAULT = 64 * 1024
 // cause + MIME-allowlist gates.
 let netBodyCap = NET_BODY_PREVIEW_CAP_DEFAULT
 let persistBodiesAlways = false
+/** Set while a macro is recorded: targets are described so that they can be found again, requests only when asked for. */
+let macro: { network: boolean } | null = null
+const valueMax = (): number => macro ? REPLAY_VALUE_MAX : 120
 
 type CapturedListener = { type: string; fn: EventListener; opts: AddEventListenerOptions }
 const attachedListeners: CapturedListener[] = []
@@ -82,6 +87,7 @@ function findCause(eventT: number): number | undefined {
 }
 
 function describeTarget(target: EventTarget | null): Record<string, unknown> {
+  if (macro) return safe(() => replayTarget(target), {})
   if (!target || !(target instanceof Element)) return {}
   const el = target
   const out: Record<string, unknown> = {}
@@ -194,10 +200,10 @@ function handleInput(e: Event) {
       if (target instanceof HTMLInputElement && isPasswordLike(target)) {
         v = maskedValue(target)
       } else {
-        v = truncate(target.value || "", 120)
+        v = truncate(target.value || "", valueMax())
       }
     } else if ((target as HTMLElement).isContentEditable) {
-      v = truncate(((target as HTMLElement).textContent || ""), 120)
+      v = truncate(((target as HTMLElement).textContent || ""), valueMax())
     }
     const t = Date.now()
     const sSnapshot = seq
@@ -205,6 +211,7 @@ function handleInput(e: Event) {
       k: "input",
       ...info,
       v,
+      ...(macro ? replayEdit(target) : {}),
       tr: (e as Event).isTrusted,
     })
     pushUserAction(sSnapshot, t)
@@ -225,12 +232,12 @@ function handleChange(e: Event) {
       } else if (target.type === "checkbox" || target.type === "radio") {
         v = target.checked ? "true" : "false"
       } else {
-        v = truncate(target.value || "", 120)
+        v = truncate(target.value || "", valueMax())
       }
     } else if (target instanceof HTMLSelectElement) {
-      v = truncate(target.value || "", 120)
+      v = truncate(target.value || "", valueMax())
     } else if (target instanceof HTMLTextAreaElement) {
-      v = truncate(target.value || "", 120)
+      v = truncate(target.value || "", valueMax())
     }
     const t = Date.now()
     const sSnapshot = seq
@@ -238,6 +245,7 @@ function handleChange(e: Event) {
       k: "change",
       ...info,
       v,
+      ...(macro ? replayEdit(target) : {}),
       tr: (e as Event).isTrusted,
     })
     pushUserAction(sSnapshot, t)
@@ -272,10 +280,16 @@ function handleKeydown(e: Event) {
     const info = describeTarget(target)
     const t = Date.now()
     const sSnapshot = seq
+    // A character typed into a field that masks its value (a password, a card number) is not recorded:
+    // the keystrokes would spell the value the input event hides.
+    // Alt (Option on a Mac) and AltGraph (reported as Control+Alt) produce characters such as "å" or "@", so they count as typed.
+    const typedCharacter = [...ke.key].length === 1 && !ke.metaKey && (!ke.ctrlKey || ke.altKey)
+    const hidden = typedCharacter && target instanceof Element && isPasswordLike(target)
     emit({
       k: "key",
       ...info,
-      kc: parts.join("+"),
+      ...(hidden ? {} : { kc: parts.join("+") }),
+      ...(macro ? replayKey(ke.key, target) : {}),
       tr: ke.isTrusted,
     })
     // Only keys like Enter/Tab/Escape/Arrow are interesting as causes; char keys will be followed by input events
@@ -432,6 +446,11 @@ function onInterceptorNet(e: Event) {
     const bodyLen = typeof detail.body === "string" ? detail.body.length : 0
     const now = Date.now()
     const cause = findCause(now)
+    if (macro) {
+      // Method, address and status only. A body or a header value is never written down.
+      if (macro.network) emit({ k: detail.type === "xhr" ? "xhr" : "fetch", u: truncate(maskUrl((detail.url || "").slice(0, 2000)), 512), m: detail.method || "GET", st: detail.status, ...(cause !== undefined ? { cause } : {}) })
+      return
+    }
     const contentType = truncate(detail.contentType || "", 120)
     // When --persist-bodies is on, build a preview for every captured request,
     // not just cause-tracked ones. Otherwise keep the original cause-gate so
@@ -457,7 +476,7 @@ function onInterceptorNet(e: Event) {
 // -----------------------------------------------------------------------------
 
 function onInterceptorSse(e: Event) {
-  if (!armed) return
+  if (!armed || macro) return
   try {
     const detail = (e as CustomEvent).detail as {
       url: string
@@ -486,7 +505,7 @@ function onInterceptorPageComm(e: Event) {
 }
 
 function emitPageCommDetail(rawDetail: unknown): void {
-  if (!armed) return
+  if (!armed || macro) return
   const detail = rawDetail as {
     type?: string
     event?: string
@@ -562,10 +581,12 @@ function attach(type: string, fn: EventListener, opts: AddEventListenerOptions) 
 export function arm(
   newSessionId: string,
   _startedAt: number,
-  opts?: { persistBodies?: boolean; bodyCapBytes?: number },
+  opts?: { persistBodies?: boolean; bodyCapBytes?: number; macro?: { network: boolean } },
 ): void {
   if (armed) return
   armed = true
+  macro = opts?.macro ?? null
+  forgetTarget()
   sessionId = newSessionId
   seq = 0
   recentUserActions.length = 0
@@ -636,6 +657,7 @@ export function disarm(): { evt: number; mut: number; net: number } {
 
   const counts = { evt: seq, mut: 0, net: 0 }
   armed = false
+  macro = null
   sessionId = ""
   seq = 0
   recentUserActions.length = 0
@@ -659,9 +681,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         {
           persistBodies: msg.persistBodies === true,
           bodyCapBytes: typeof msg.bodyCapBytes === "number" ? msg.bodyCapBytes : undefined,
+          macro: msg.macro && typeof msg.macro === "object" ? { network: msg.macro.network === true } : undefined,
         },
       )
-      sendResponse({ success: true, armed: true })
+      // hidesPasswords: a page that still runs an older recorder does not say this, and is not recorded as a macro.
+      sendResponse({ success: true, armed: true, hidesPasswords: true })
     } catch (err) {
       sendResponse({ success: false, error: (err as Error).message })
     }

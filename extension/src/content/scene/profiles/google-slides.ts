@@ -2,24 +2,24 @@ import type { SceneProfile, SceneObject, SceneSelection, SceneSlideInfo, SceneRe
 import { boundingBox, clickAtViewport } from "../ops"
 import { safeText } from "../../sensitive"
 
-const FILMSTRIP_ID = /^filmstrip-slide-(\d+)-(gd[a-z0-9_-]+)$/i
+// filmstrip-slide-<index>-<object id>. A page id is p, p1, g1a37d32afb5_1_7 or
+// whatever the program that made the slide chose.
+const FILMSTRIP_ID = /^filmstrip-slide-(\d+)-(.+)$/
 
 function gatherSlides(): SceneSlideInfo[] {
-  const all = Array.from(document.querySelectorAll<SVGGElement>('g[id^="filmstrip-slide-"]'))
   const byIndex = new Map<number, SceneSlideInfo>()
-  // Build page-id → index map from punch-filmstrip-thumbnail wrappers so we can
-  // tag the `current` slide by the URL hash's pageId.
-  for (const g of all) {
-    if (g.id.endsWith("-bg")) continue
-    const m = g.id.match(FILMSTRIP_ID)
-    if (!m) continue
-    const index = parseInt(m[1], 10)
+  for (const wrapper of Array.from(document.querySelectorAll<SVGGElement>("g.punch-filmstrip-thumbnail"))) {
+    const pageId = wrapper.getAttribute("data-slide-page-id")
+    // Every shape on the slide has an id of this form too. The slide's own
+    // group is the one that ends in its page id. A thumbnail the page has not
+    // drawn yet has none.
+    const g = Array.from(wrapper.querySelectorAll<SVGGElement>('g[id^="filmstrip-slide-"]')).find((el) => FILMSTRIP_ID.exec(el.id)?.[2] === pageId)
+    if (!pageId || !g) continue
+    const index = parseInt(FILMSTRIP_ID.exec(g.id)![1], 10)
     if (byIndex.has(index)) continue
     const rect = boundingBox(g as unknown as Element)
     const img = g.querySelector("image") as SVGImageElement | null
     const blob = img ? (img.getAttribute("xlink:href") || img.getAttribute("href") || undefined) : undefined
-    const wrapper = g.closest("g.punch-filmstrip-thumbnail") as SVGGElement | null
-    const pageId = wrapper?.getAttribute("data-slide-page-id") || undefined
     byIndex.set(index, { index, id: g.id, rect, blobUrl: blob, pageId } as SceneSlideInfo & { pageId?: string })
   }
   const out = Array.from(byIndex.values()).sort((a, b) => a.index - b.index)
@@ -37,11 +37,11 @@ function currentSlideId(): string | null {
   // Primary source: URL fragment `#slide=id.<pageId>`
   try {
     const h = window.location.hash
-    const m = h.match(/slide=id\.([A-Za-z0-9_]+)/)
+    const m = h.match(/slide=id\.([\w:-]+)/)
     if (m) {
       const pageId = m[1]
-      if (pageId === "p") {
-        // Shortcut for slide 0: find the first thumbnail
+      if (pageId === "p" && !document.querySelector('g.punch-filmstrip-thumbnail[data-slide-page-id="p"]')) {
+        // Shortcut for slide 0 in a deck with no page of that id: find the first thumbnail
         const firstThumb = document.querySelector("g.punch-filmstrip-thumbnail") as SVGGElement | null
         return firstThumb?.getAttribute("data-slide-page-id") || null
       }
@@ -103,8 +103,9 @@ export const googleSlidesProfile: SceneProfile = {
 
   slideGoto(index: number): { success: boolean; error?: string } {
     const slides = gatherSlides()
-    if (index < 0 || index >= slides.length) return { success: false, error: `slide index ${index} out of range (0..${slides.length - 1})` }
-    const target = slides[index]
+    // By its own index, not its place in the list: a thumbnail still being drawn leaves a gap.
+    const target = slides.find((s) => s.index === index)
+    if (!target) return { success: false, error: `slide index ${index} out of range: the page has ${slides.length ? `slides ${slides.map((s) => s.index).join(", ")}` : "no slides"} loaded` }
     const filmstripGroup = document.getElementById(target.id)
     if (!filmstripGroup) return { success: false, error: `slide ${target.id} not in DOM` }
     const thumbWrapper = filmstripGroup.closest("g.punch-filmstrip-thumbnail") as SVGGElement | null
@@ -126,7 +127,7 @@ export const googleSlidesProfile: SceneProfile = {
   },
 
   notes(slideIndex?: number): string | null {
-    const paragraphs = Array.from(document.querySelectorAll('[id^="speakernotes-i"][id*="paragraph"]'))
+    const paragraphs = Array.from(document.querySelectorAll('[id^="speakernotes-"][id*="-paragraph-"]'))
     if (paragraphs.length === 0) {
       const notesContainer = document.getElementById("speakernotes") || document.getElementById("speakernotes-workspace")
       if (notesContainer) return safeText(notesContainer).trim() || null

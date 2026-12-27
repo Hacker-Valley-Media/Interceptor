@@ -150,4 +150,19 @@ pub fn capability(session:&str)->Value{json!({"operation":"url","compiled":true,
             let mut action=json!({"type":"desktop_url_fetch","url":"http://localhost/"});action.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());assert!(validate(&action).is_err());
         }
     }
+    /// Brotli's large-window extension lets a tiny reply ask for a 1 GiB window, so the decoder must refuse it.
+    #[test]fn a_large_window_brotli_body_is_refused(){
+        // The same two bytes ("hi") in one stored block: first with a normal window, then with a 30-bit large window.
+        let get=|body:&'static [u8]|{
+            let server=std::net::TcpListener::bind("127.0.0.1:0").unwrap();let url=format!("http://{}/",server.local_addr().unwrap());
+            let reply=std::thread::spawn(move||{
+                let mut stream=server.accept().unwrap().0;let mut head=Vec::new();let mut byte=[0u8;1];
+                while !head.ends_with(b"\r\n\r\n"){stream.read_exact(&mut byte).unwrap();head.push(byte[0]);}
+                write!(stream,"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-encoding: br\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",body.len()).unwrap();stream.write_all(body).unwrap();
+            });
+            let result=dispatch(&json!({"type":"desktop_url_fetch","url":url}));reply.join().unwrap();result
+        };
+        let normal=get(b"\x10\x00\x10hi\x03");assert_eq!(normal["data"]["body"]["text"],"hi","{normal}");
+        let large=get(b"\x11\x1e\x02\x00\x02hi\x03");assert_eq!(large["success"],false,"{large}");
+    }
 }

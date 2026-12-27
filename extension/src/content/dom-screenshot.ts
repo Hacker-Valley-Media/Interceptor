@@ -19,6 +19,7 @@
 
 import { resolveElement } from "./input-simulation"
 import { queryOneDeep } from "./deep-query"
+import { isSensitive } from "./sensitive"
 
 type ActionResult = { success: boolean; error?: string; data?: unknown }
 
@@ -111,7 +112,26 @@ function inlineComputedStyle(srcEl: Element, cloneEl: HTMLElement, collect: Clon
   }
 }
 
-function buildStyledClone(src: Node, collect: CloneCollect): Node | null {
+const DOTS = "\u2022".repeat(8)
+
+/**
+ * What was typed, ticked or chosen is state of the control, not markup, so a
+ * clone does not have it: the picture showed an empty field after a value was
+ * typed. Written onto the clone here. A credential field shows dots, and its
+ * value never reaches the clone, also when the page has it in the markup.
+ */
+function showFieldState(tag: string, el: Element, clone: HTMLElement): void {
+  if (tag === "option") { clone.toggleAttribute("selected", (el as HTMLOptionElement).selected); return }
+  if (tag !== "input" && tag !== "textarea") return
+  const { type, value, checked } = el as HTMLInputElement
+  if (type === "checkbox" || type === "radio") { clone.toggleAttribute("checked", checked); return }
+  if (type === "file") return
+  const shown = isSensitive(el) ? value && DOTS : value
+  if (tag === "textarea") clone.textContent = shown
+  else if (shown || clone.hasAttribute("value")) clone.setAttribute("value", shown)
+}
+
+export function buildStyledClone(src: Node, collect: CloneCollect): Node | null {
   if (src.nodeType === Node.TEXT_NODE) return src.cloneNode(false)
   if (src.nodeType !== Node.ELEMENT_NODE) return null
   const el = src as Element
@@ -154,12 +174,21 @@ function buildStyledClone(src: Node, collect: CloneCollect): Node | null {
     }
   }
 
+  showFieldState(tag, el, c)
+  if (tag === "textarea") return c
   const kids = el.childNodes
   for (let i = 0; i < kids.length; i++) {
     const cc = buildStyledClone(kids[i], collect)
     if (cc) c.appendChild(cc)
   }
   return c
+}
+
+/** What the browser shows behind a page that sets no background. */
+export function pageBackdrop(): string {
+  const scheme = getComputedStyle(document.documentElement).colorScheme || ""
+  const dark = scheme.includes("dark") && (!scheme.includes("light") || matchMedia("(prefers-color-scheme: dark)").matches)
+  return dark ? "#121212" : "#ffffff"
 }
 
 async function nativeRenderToDataUrl(
@@ -222,6 +251,11 @@ async function nativeRenderToDataUrl(
   canvas.height = o.crop ? Math.max(1, Math.round(o.crop.height * o.pixelRatio)) : fullH
   const ctx = canvas.getContext("2d")
   if (!ctx) throw new Error("2d canvas context unavailable")
+  if (o.format === "jpeg") {
+    // JPEG has no transparency: a page that sets no background of its own came out black.
+    ctx.fillStyle = pageBackdrop()
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+  }
   if (o.crop) {
     // Draw the full decoded image scaled to full size but offset so only the
     // crop rect lands on the (crop-sized) canvas.

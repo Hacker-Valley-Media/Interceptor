@@ -25,7 +25,7 @@ import { WdaClient } from "./wda-client"
 import { callerExpired, EXPIRED, withIosCaller, type IosCaller } from "./deadline"
 import { RunnerChannel, type IosDeviceChannel, type RunnerSocket, type RunnerResult, type GestureFinger } from "./channel"
 import {
-  IosRefRegistry, formatWdaTree, findInTree, frameCenter, type WdaSourceNode,
+  IosRefRegistry, formatWdaTree, findInTree, frameCenter, type IosElementRef, type WdaSourceNode,
 } from "./tree"
 import {
   detectToolchain, deviceLockState, listDeviceApps, listPhysicalDevices, listSimulators,
@@ -1298,14 +1298,47 @@ export class IosManager {
     return action.x === undefined && action.y === undefined ? expected : undefined
   }
 
-  // Ref assignments can change while the vault waits for approval.
-  async bindTypeBundle(contextId: string | undefined, action: Record<string, unknown>): Promise<() => Promise<void>> {
+  /** An older helper ignores the app a ref belongs to, so the text could land in another app. */
+  private async requireTargetChecks(ctx: IosDeviceContext, action: Record<string, unknown>): Promise<void> {
+    if (typeof action.ref !== "string" || !(ctx.channel instanceof RunnerChannel)) return
+    const before = ctx.registry.resolve(action.ref)
+    if (!await ctx.channel.checksTargets()) {
+      throw new Error("InterceptorRunner on this phone is too old to check which app receives the text. Nothing was typed. Run: interceptor ios setup")
+    }
+    this.requireSameElement(ctx, action.ref, before)
+  }
+
+  /**
+   * Refs are numbered again on every read, so a ref can come to name something else while a command waits.
+   * A second read of the same screen still names the same element; its value and focus may have changed.
+   */
+  private requireSameElement(ctx: IosDeviceContext, ref: string, before: IosElementRef | undefined): void {
+    const identity = (el?: IosElementRef) => el && [el.type, el.label, el.name, el.placeholder, el.frame, el.target]
+    if (!Bun.deepEquals(identity(ctx.registry.resolve(ref)), identity(before))) {
+      throw new Error(`the ref is stale: ${ref} names a different element now. Nothing was typed. Run ios tree again.`)
+    }
+  }
+
+  // Ref assignments can change while the vault waits for approval. The element found by the first
+  // check stays on the action, and verbType compares it again on the way to the keys.
+  async bindTypeBundle(contextId: string | undefined, action: Record<string, unknown>, caller?: IosCaller): Promise<() => Promise<void>> {
     const id = await this.canonicalContextId(contextId)
-    const check = async () => {
+    delete action.boundElement
+    const check = () => withIosCaller(action.deadlineMs, caller, async () => {
+      // A phone that is dialing back gets the same wait as any other verb.
+      if (id) await this.contexts.get(id)?.grace?.settled
+      if (callerExpired()) throw new Error(EXPIRED)
       const ctx = id && this.contexts.get(id)
       if (!ctx) throw new Error("Cannot verify the iPhone ref. Run ios tree again.")
       this.typeBundle(ctx, action)
-    }
+      if (typeof action.ref === "string") {
+        action.boundElement ??= ctx.registry.resolve(action.ref)
+        this.requireSameElement(ctx, action.ref, action.boundElement as IosElementRef)
+      }
+      await this.requireTargetChecks(ctx, action)
+      // The caller can leave while the phone answers, and the vault is read next.
+      if (callerExpired()) throw new Error(EXPIRED)
+    }, action.monotonicDeadlineMs)
     await check()
     return check
   }
@@ -1314,10 +1347,14 @@ export class IosManager {
     const text = typeof action.text === "string" ? action.text : undefined
     if (text === undefined) return { success: false, error: "ios type requires text" }
     const expectedBundleId = this.typeBundle(ctx, action)
+    const stillBound = () => { if (action.boundElement) this.requireSameElement(ctx, String(action.ref), action.boundElement as IosElementRef) }
+    stillBound()
+    await this.requireTargetChecks(ctx, action)
     if (action.ref !== undefined || (typeof action.x === "number" && typeof action.y === "number")) {
       const pt = this.resolvePoint(ctx, action)
       if ("error" in pt) return { success: false, error: `ios type ${pt.error}` }
       await this.tapTarget(ctx, action, pt)
+      stillBound()
     }
     await ctx.channel.sendKeys(text, typeof action.bundleId === "string" ? action.bundleId : undefined, expectedBundleId)
     return { success: true, data: { typed: text.length } }

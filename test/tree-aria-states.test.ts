@@ -5,6 +5,8 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator"
 try { GlobalRegistrator.register() } catch { /* shared test DOM already registered */ }
 
 import { getRelevantAttrs } from "../extension/src/content/element-tree"
+import { buildA11yTree } from "../extension/src/content/a11y-tree"
+import { makeRoot } from "./helpers/layout"
 
 const attrsOf = (html: string) => {
   document.body.innerHTML = html
@@ -30,4 +32,46 @@ test("the current nav item and a slider's value show", () => {
 
 test("an element with none of them prints what it printed before", () => {
   expect(attrsOf(`<button aria-expanded="true" aria-pressed="false">Menu</button>`)).toBe(`expanded=true pressed=false`)
+})
+
+const compactLine = (html: string) => buildA11yTree(makeRoot(html), 0, 15, "interactive", false, "compact").replace(/^\[e\d+\|/, "[")
+
+test("every state the verbose line shows is in the compact line", () => {
+  for (const [html, states] of [
+    [`<input type="checkbox" aria-label="Native" checked disabled>`, ["checked", "disabled"]],
+    [`<div role="checkbox" tabindex="0" aria-checked="mixed">All</div>`, ["checked=mixed"]],
+    [`<div role="switch" tabindex="0" aria-checked="false">Dark mode</div>`, ["checked=false"]],
+    [`<a href="/home" aria-current="page">Home</a>`, ["current=page"]],
+    [`<div role="slider" tabindex="0" aria-label="Volume" aria-valuenow="40"></div>`, ["valuenow=40"]],
+    [`<button aria-expanded="true" aria-pressed="false">Menu</button>`, ["expanded=true", "pressed=false"]],
+    [`<div role="tab" tabindex="0" aria-selected="true">Tab one</div>`, ["selected"]],
+    [`<input aria-label="Email" required aria-invalid="true">`, ["required", "invalid"]],
+    [`<button aria-hidden="true">Icon</button>`, ["aria-hidden"]],
+  ] as const) {
+    const verbose = attrsOf(html), clauses = compactLine(html).slice(1, -1).split("|")
+    for (const state of states) {
+      expect(verbose.split(" ")).toContain(state)
+      expect(clauses).toContain(state)
+    }
+  }
+  expect(compactLine(`<input type="checkbox" aria-label="Agree" checked>`)).toBe("[checkbox|Agree|type=checkbox|value=on|checked]")
+})
+
+test("a disabled control says so once, in both forms", () => {
+  for (const html of [`<input aria-label="Name" disabled>`, `<input aria-label="Name" disabled aria-disabled="true">`, `<button disabled>Name</button>`]) {
+    expect(attrsOf(html).split(" ").filter(a => a === "disabled").length).toBe(1)
+    expect(compactLine(html).match(/\|disabled/g)!.length).toBe(1)
+  }
+  expect(compactLine(`<input aria-label="Name" disabled>`)).toBe("[textbox|Name|disabled]")
+})
+
+test("words inside a value that holds quotes are not printed as states", () => {
+  expect(compactLine(`<input aria-label="Search" value='"best selected shoes checked today" site:a.test'>`)).toBe("[textbox|Search|value=]")
+  expect(compactLine(`<input aria-label="Hint" placeholder='Try "all required words" here'>`)).toBe("[textbox|Hint|placeholder=Try ]")
+})
+
+test("a compact line with no state is what it was", () => {
+  expect(compactLine(`<a href="/docs" role="button">Docs</a>`)).toBe("[button|Docs|role=button|href=/docs]")
+  expect(compactLine(`<button aria-live="polite">Save</button>`)).toBe("[button|Save|live=polite]")
+  expect(compactLine(`<button>Save</button>`)).toBe("[button|Save]")
 })

@@ -64,12 +64,14 @@ export function textBoxVisible(box: Element): boolean {
   if (rect.width <= 0 || rect.height <= 0) return false
   // A closed shadow root hides assignedSlot. The browser can still see its ancestors.
   if (box.checkVisibility?.({ opacityProperty: true, checkOpacity: true, visibilityProperty: true }) === false) return false
+  // Visibility inherits, so the box's own computed value already says whether an ancestor hides it.
+  const own = getComputedStyle(box).visibility
+  if (own === "hidden" || own === "collapse") return false
   for (let el: Element | null = box; el; el = el.assignedSlot ?? el.parentElement ?? (el.getRootNode() as ShadowRoot).host) {
     // A textarea under closed details can retain its layout box.
     if (el.tagName === "DETAILS" && !el.hasAttribute("open") && !el.querySelector(":scope > summary")?.contains(box)) return false
     const style = getComputedStyle(el)
-    if (el.hasAttribute("hidden") || style.display === "none" || style.visibility === "hidden" ||
-        style.visibility === "collapse" || style.getPropertyValue("content-visibility") === "hidden" || style.opacity === "0") return false
+    if (style.display === "none" || style.getPropertyValue("content-visibility") === "hidden" || style.opacity === "0") return false
   }
   return true
 }
@@ -77,7 +79,8 @@ export function textBoxVisible(box: Element): boolean {
 /** Mask before truncation, including snapshots that may outlive the value. */
 export function safeValue(el: Element): string {
   if (isReadOnlyTextBox(el) && !textBoxVisible(el)) return ""
-  const value = (el as HTMLInputElement).value || ""
+  // <li>, <meter> and <progress> have a numeric value.
+  const value = String((el as HTMLInputElement).value || "")
   const sensitive = isSensitive(el)
   return value && sensitive ? SECURE_MASK : value
 }

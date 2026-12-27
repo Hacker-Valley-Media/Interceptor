@@ -1,3 +1,5 @@
+import { withSessionRules } from "../session-rules"
+
 type ActionResult = { success: boolean; error?: string; data?: unknown; tabId?: number }
 type HeaderRule = { operation: string; header: string; value?: string }
 
@@ -26,10 +28,12 @@ function requestHeaders(r: HeaderRule): chrome.declarativeNetRequest.ModifyHeade
   }]
 }
 
-export async function handleHeaderActions(
-  action: { type: string; [key: string]: unknown },
-  _tabId: number
-): Promise<ActionResult> {
+/** One at a time: a host rule picks a free id from a listing, so two at once would pick the same one. */
+export function handleHeaderActions(action: { type: string; [key: string]: unknown }, _tabId: number): Promise<ActionResult> {
+  return withSessionRules(() => applyHeaderAction(action))
+}
+
+async function applyHeaderAction(action: { type: string; [key: string]: unknown }): Promise<ActionResult> {
   // A scoped rule is its own action type, so an extension from before it
   // answers "unknown action" instead of installing the rule for every site.
   if (action.type === "headers_modify_scoped") return setScopedRules(action.domain, action.rules)

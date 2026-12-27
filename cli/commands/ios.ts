@@ -292,7 +292,7 @@ Drive a phone (add --on <name>, or it uses your only phone):
   element <ref> pinch <scale> | rotate <radians> [--velocity N]
   element <ref> slider <0..1> | picker "<exact value>"
   key <key> [--modifiers command,shift]      single key; modifiers on physical iOS 27+
-  device open <url> [--app <bundle>]         URL or deep link. Bare hosts use HTTPS.
+  device open <url> [--app <bundle>]         A bare host or host:port gets https://; write an app link as scheme://…
   device appearance light|dark|unspecified | orientation portrait|portrait-upside-down|landscape-left|landscape-right
   device location <lat> <lon> | location clear | siri "<text>" | present
                                              check capabilities for Siri availability
@@ -462,6 +462,20 @@ export function iosOperands(input: string[], start: number) {
   return { args, positionals, spawnArgs }
 }
 
+/**
+ * The words given to `ios type` and `ios keys`. After `--` they are literal, wherever the flags sit.
+ * One word too many there is refused: a flag after `--` is text, and `--on phone` left behind would type on another phone.
+ * Without it they come before the first flag, so a mistyped flag cannot turn its value into typed text.
+ */
+function typedWords(args: string[], positionals: string[], count: number): string[] {
+  if (args.includes("--")) {
+    if (positionals.length > count) { console.error("error: everything after -- is the text. Quote it as one word, and put flags such as --on before --. Nothing was typed."); process.exit(1) }
+    return positionals
+  }
+  const flag = args.findIndex((a) => a.startsWith("--"))
+  return args.slice(2, flag < 0 ? undefined : flag)
+}
+
 export async function runIosCommand(
   filtered: string[],
   opts: { jsonMode?: boolean; contextId?: string; defaultContextId?: string },
@@ -482,7 +496,9 @@ export async function runIosCommand(
   // `ios … --help` here expecting help, so answer it BEFORE any lane is
   // delegated or any daemon request is sent. Without this, `ios setup --help`
   // performed a full build/sign/install. `web` keeps its own help page.
-  if (sub !== "web" && filtered.slice(2).some((a) => a === "--help" || a === "-h")) {
+  // `type` and `keys` send what follows `--`; no other verb takes literal text there.
+  const literals = sub === "type" || sub === "keys" ? filtered.indexOf("--") : -1
+  if (sub !== "web" && filtered.slice(2, literals < 0 ? undefined : literals).some((a) => a === "--help" || a === "-h")) {
     console.log(helpForCommand("ios", sub) ?? FULL_HELP)
     return
   }
@@ -668,9 +684,9 @@ export async function runIosCommand(
         emitExit(await send({ type: "ios_type", ref, secret: secretName, bundleId }, contextId), jsonMode)
         return
       }
-      const text = ref && args[3] && !args[3].startsWith("--") ? args[3] : undefined
-      if (text === undefined) { console.error('error: ios type requires text, e.g. ios type e5 "hello"'); process.exit(1) }
-      emitExit(await send({ type: "ios_type", ref, text, bundleId }, contextId), jsonMode)
+      const [target, text] = typedWords(args, positionals, 2)
+      if (!target || !text) { console.error('error: ios type requires text, e.g. ios type e5 "hello"'); process.exit(1) }
+      emitExit(await send({ type: "ios_type", ref: target, text, bundleId }, contextId), jsonMode)
       return
     }
 
@@ -682,8 +698,8 @@ export async function runIosCommand(
         emitExit(await send({ type: "ios_keys", secret: secretName, bundleId }, contextId), jsonMode)
         return
       }
-      const text = args[2]
-      if (!text || text.startsWith("--")) { console.error("error: ios keys requires text"); process.exit(1) }
+      const [text] = typedWords(args, positionals, 1)
+      if (!text) { console.error("error: ios keys requires text"); process.exit(1) }
       emitExit(await send({ type: "ios_keys", text: iosKeysText(text), bundleId }, contextId), jsonMode)
       return
     }

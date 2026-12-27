@@ -700,9 +700,16 @@ export async function openSession(found: Found, options: SessionOptions): Promis
     await session.start()
     return session
   } catch (error) {
+    // Claude's and Pi's start() already name the agent, for the restart in the middle of a request.
+    const lead = `${found.harness.label} did not start: `, said = error instanceof Error ? error.message : String(error)
+    const why = said.startsWith(lead) ? said.slice(lead.length) : said
+    if (found.harness.kind === "oneshot" || !found.harness.oneshot) {
+      // Ending the agent and all it started blocks this process for a moment. The caller hears first that it failed, and
+      // closes it when it has dealt with that. This is for a caller that does not.
+      setTimeout(() => session.close(), 1000).unref()
+      throw new Error(lead + why)
+    }
     session.close()
-    const why = error instanceof Error ? error.message : String(error)
-    if (found.harness.kind === "oneshot" || !found.harness.oneshot) throw new Error(`${found.harness.label} did not start: ${why}`)
     const fallback = track(new OneShotSession(found, opts))
     await fallback.start()
     fallback.note = `${found.harness.label}'s open mode did not start (${why}); using a new process per request, which is slower`

@@ -862,9 +862,15 @@ pub fn capability(session:&str)->Value{json!({"operation":"update","compiled":tr
         assert_eq!(download(&cancelled,&dir,true,&mut |_|false).unwrap_err()["code"],"cancelled");
         assert!(!dir.join(&cancelled.file).exists());
         let good=release(serve(body.clone()),&sha,body.len() as u64);let mut seen=0;
-        assert_eq!(std::fs::read(download(&good,&dir,true,&mut |n|{seen=n;true}).unwrap()).unwrap(),body);assert_eq!(seen,body.len() as u64);
-        // A verified file already present is reused without a request (no server is listening).
-        let reused=release(1,&sha,body.len() as u64);assert!(download(&reused,&dir,true,&mut any).is_ok());
+        let result=download(&good,&dir,true,&mut |n|{seen=n;true});assert_eq!(seen,body.len() as u64);
+        if cfg!(windows){
+            // Windows also requires our Authenticode signature, so these plain bytes are refused and removed.
+            let error=result.unwrap_err();assert!(error["error"].as_str().unwrap().contains("Authenticode"),"{error}");assert!(!dir.join(&good.file).exists());
+        }else{
+            assert_eq!(std::fs::read(result.unwrap()).unwrap(),body);
+            // A verified file already present is reused without a request (no server is listening).
+            let reused=release(1,&sha,body.len() as u64);assert!(download(&reused,&dir,true,&mut any).is_ok());
+        }
         let _=std::fs::remove_dir_all(&dir);
     }
     #[test] fn a_finished_install_replaces_the_pending_record(){

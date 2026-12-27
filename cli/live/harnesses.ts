@@ -6,7 +6,6 @@
  * binary, a model flag and extra arguments. A voice request cannot wait for a new process
  * each time, so every harness that has an open-connection mode is started in it.
  */
-import { existsSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { readUserConfig, writeUserConfig, userConfigPath } from "../../shared/user-config"
@@ -175,12 +174,21 @@ export type Found = { harness: Harness; path: string; saved: SavedHarness }
 
 export function findHarness(harness: Harness, live: LiveConfig, which: (bin: string) => string | null = Bun.which): Found | null {
   const saved = live.harnesses?.[harness.id] ?? {}
-  if (saved.path) return existsSync(saved.path) ? { harness, path: saved.path, saved } : null
+  // Bun.which on a path is null for a folder, a file without execute permission, and nothing at all.
+  if (saved.path) return Bun.which(saved.path) ? { harness, path: saved.path, saved } : null
   for (const bin of harness.bins) {
     const path = which(bin)
     if (path) return { harness, path, saved }
   }
   return null
+}
+
+/** Why findHarness came back empty. The commands come before the path: the pill shows the first 200 characters. */
+export function notFound(harness: Harness, live: LiveConfig): string {
+  const path = live.harnesses?.[harness.id]?.path
+  return path
+    ? `the path saved for ${harness.label} cannot be run; change it with interceptor live use ${harness.id} --path <binary>, or clear it with --path "" (saved: ${path})`
+    : `${harness.label} is not installed (looked for ${harness.bins.join(", ")} on PATH)`
 }
 
 export function installedHarnesses(live: LiveConfig, which: (bin: string) => string | null = Bun.which): Found[] {
@@ -198,7 +206,7 @@ export function chooseHarness(named: string | undefined, live: LiveConfig, which
     const harness = harnessById(id)
     if (!harness) throw new Error(`no harness named ${id}; choose one of: ${HARNESSES.map(h => h.id).join(", ")}`)
     const found = findHarness(harness, live, which)
-    if (!found) throw new Error(`${harness.label} is not installed (looked for ${harness.bins.join(", ")} on PATH); run interceptor live harnesses`)
+    if (!found) throw new Error(notFound(harness, live) + (live.harnesses?.[id]?.path ? "" : "; run interceptor live harnesses"))
     return found
   }
   const installed = installedHarnesses(live, which)
@@ -243,6 +251,7 @@ export const VOICE_CARD = [
   "Before you send a message, buy, delete, or type a password, say what you are about to do and wait for a yes.",
   "Say what you verified, not what you tried. If something failed, say so.",
   "Speech-to-text makes mistakes; if a word makes no sense, ask.",
+  "When the person names a saved macro, find it with interceptor macro list and start it with interceptor macro run <name>.",
 ]
 
 /** Every request carries the prefer line; the first request of a session also carries the card. */

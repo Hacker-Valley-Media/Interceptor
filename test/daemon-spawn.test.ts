@@ -66,6 +66,14 @@ describe("daemon spawn binary resolution", () => {
     expect(found).toBe(MACOS_PKG_DAEMON_PATH)
   })
 
+  test("a built CLI never takes the daemon from the folder it was started in", () => {
+    for (const [platform, execPath] of [["darwin", "/usr/local/bin/interceptor"], ["darwin", "/opt/tools/bundled-interceptor"], ["darwin", "/opt/tools/bun.other"], ["linux", "/home/me/.local/share/interceptor/dist/interceptor"], ["win32", "/Program Files/Interceptor/interceptor.exe"]]) {
+      expect(daemonBinaryCandidates({ platform, execPath, cwd: "/work/some-project" }).filter(path => path.includes("some-project"))).toEqual([])
+    }
+    // From source it does: that is how a checkout finds the daemon it built.
+    expect(daemonBinaryCandidates({ platform: "darwin", execPath: "/opt/homebrew/bin/bun", cwd: "/work/interceptor" })).toContain("/work/interceptor/daemon/interceptor-daemon")
+  })
+
   test("prefers repository daemon before macOS package fallback", () => {
     const repoRoot = "/workspace/interceptor"
     const repoDaemon = `${repoRoot}/daemon/interceptor-daemon`

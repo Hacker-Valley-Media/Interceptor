@@ -171,10 +171,10 @@ Usage:
   interceptor scene slide list                 List all slides (Google Slides)
   interceptor scene slide current              Show current slide
   interceptor scene slide goto <n>             Navigate to slide <n>
-  interceptor scene slide next                 Navigate to next slide
-  interceptor scene slide prev                 Navigate to previous slide
+  interceptor scene slide next                 One slide on from the open one; refused when the page does not say which is open
+  interceptor scene slide prev                 One slide back, on the same condition
   interceptor scene slide <n>                  Shorthand for goto <n>
-  interceptor scene notes [--slide <n>]        Read speaker notes (current slide or specific)
+  interceptor scene notes [--slide <n>]        Read the open slide's speaker notes; --slide <n> is refused unless slide <n> is open ('scene slide goto <n>' first)
 
   interceptor scene render <id> [--save]       Render a scene object as PNG data URL (Docs pages, Slides thumbnails)
 
@@ -182,10 +182,10 @@ Flags:
   --profile <name>                       Force a profile/strategy (google-docs | google-slides | canva | generic)
   --type <t>                             Filter 'list' by type (image | shape | text | page | slide | embed)
   --with-html                            Include full HTML model with data-ri offsets (Docs only)
-  --slide <n>                            Override slide index for notes/render
+  --slide <n>                            Slide whose notes you want; it must be the open one
 
 Stable-id formats:
   canva          LBxxxxxxxxxxxxxx  (16 chars, layer object)
   google-docs    page-<n> | embed-<n>
-  google-slides  filmstrip-slide-<n>-gdxxxxxxxxx_<p>_<i>
+  google-slides  filmstrip-slide-<n>-<page id>
 `

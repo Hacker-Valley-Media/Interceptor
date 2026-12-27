@@ -69,7 +69,7 @@ export class RunnerChannel implements IosDeviceChannel {
   constructor(private ws: RunnerSocket, private timeoutMs = 60_000) {}
 
   /** Send an op and await the runner's `{ id, result }` reply (data on success). */
-  private send<T = unknown>(op: string, args: Record<string, unknown> = {}): Promise<T> {
+  private send<T = unknown>(op: string, args: Record<string, unknown> = {}, expired = false): Promise<T> {
     const id = `r${nextId++}`
     const elapsed = performance.now() - this.registeredAt
     return new Promise<T>((resolve, reject) => {
@@ -83,7 +83,7 @@ export class RunnerChannel implements IosDeviceChannel {
         // and queue time without assuming matching wall clocks on the two devices.
         const budgetMs = remainingIosBudget()
         const expiresAfterRegistrationMs = elapsed + Math.min(budgetMs ?? this.timeoutMs, this.timeoutMs)
-        const frame = JSON.stringify({ ...args, id, op, budgetMs, expiresAfterRegistrationMs })
+        const frame = JSON.stringify({ ...args, id, op, budgetMs: expired ? 0 : budgetMs, expiresAfterRegistrationMs })
         beforeIosDispatch()
         this.ws.send(frame)
       } catch (err) {
@@ -91,6 +91,20 @@ export class RunnerChannel implements IosDeviceChannel {
         this.pending.delete(id)
         reject(err instanceof Error ? err : new Error(String(err)))
       }
+    })
+  }
+
+  private checked?: Promise<boolean>
+  /**
+   * Whether the helper checks a deadline and the app a ref belongs to (both arrived in 2.1.32).
+   * Asked once per connection: a ping that has already expired is answered by an older helper
+   * and refused by a current one.
+   */
+  checksTargets(): Promise<boolean> {
+    return this.checked ??= this.send(IOS_RUNNER_OPS.ping, {}, true).then(() => false, (error: Error) => {
+      if (error.message.startsWith("expired before it ran")) return true
+      this.checked = undefined
+      throw error
     })
   }
 
@@ -116,6 +130,7 @@ export class RunnerChannel implements IosDeviceChannel {
   /** Point future ops at the socket a re-dialing runner registered on (same runner, same token). */
   rebind(ws: RunnerSocket): void {
     this.registeredAt = performance.now()
+    this.checked = undefined
     this.ws = ws
   }
 

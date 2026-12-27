@@ -39,6 +39,19 @@ test("DOMContentLoaded after this navigation's commit settles before complete", 
   expect(committed.size() + dcl.size() + updated.size).toBe(0)
 })
 
+test("a wait that ran out answers at its deadline, also when the page keeps changing or never answers", async () => {
+  const tabs = (globalThis as any).chrome.tabs
+  for (const page of ["changing", "silent"]) {
+    tabs.sendMessage = (_id: number, _msg: unknown, _o: unknown, cb: (r: unknown) => void) => { probes++; if (page === "changing") cb({ success: true, data: { quietMs: 0, mutations: 1 } }) }
+    const started = Date.now()
+    const r = await Promise.race([waitForTabLoad(7, 200, {}), Bun.sleep(3000)])
+    expect(r).toMatchObject({ ready: false, settledOn: "timeout" })
+    expect(Date.now() - started).toBeLessThan(900)
+    expect(probes).toBe(0)
+    expect(updated.size).toBe(0)
+  }
+}, 10_000)
+
 test("DOMContentLoaded without a commit seen here does not end the wait", async () => {
   const committed = event(), dcl = event()
   const p = waitForTabLoad(7, 3000, { committed, domContentLoaded: dcl })

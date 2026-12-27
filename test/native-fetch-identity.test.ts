@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url"
 import { expect, test } from "bun:test"
 
 // inject-net patches the page's globals when it is imported, and other suites
@@ -64,7 +65,7 @@ test("inject-net's fetch looks native and still captures and rewrites", async ()
     }));
     await window.fetch("https://api.test/items?page=1");
     assert.equal(seen.at(-1), "https://api.test/items?page=7", "override rewrites the request");
-  `], { cwd: new URL("..", import.meta.url).pathname, stdout: "pipe", stderr: "pipe" })
+  `], { cwd: fileURLToPath(new URL("..", import.meta.url)), stdout: "pipe", stderr: "pipe" })
   const error = await new Response(child.stderr).text()
   expect(await child.exited, error).toBe(0)
 })

@@ -20,6 +20,13 @@ describe("splitLine", () => {
 })
 
 describe("parseScript", () => {
+  test("a hand-written script keeps its backslashes; a recorded plan is read as the exporter wrote it", () => {
+    const line = 'eval "/\\$[0-9.]+/.test(document.title)"'
+    expect(line).toContain("/\\$[")
+    expect(parseScript(line)[0].argv[1]).toBe("/\\$[0-9.]+/.test(document.title)")
+    expect(parseScript(`# Replay plan for session s1\n${line}`)[0].argv[1]).toBe("/$[0-9.]+/.test(document.title)")
+    expect(parseScript("type e1 $'x'")[0].argv).toEqual(["type", "e1", "$x"])
+  })
   test("comments, blanks, an interceptor prefix and expect", () => {
     const steps = parseScript(`# login\n\ninterceptor open https://example.com\nact e5 "x" --submit\nexpect --text "Results"\n`)
     expect(steps.map(s => s.argv)).toEqual([["open", "https://example.com"], ["act", "e5", "x", "--submit"], ["verify", "--text", "Results"]])

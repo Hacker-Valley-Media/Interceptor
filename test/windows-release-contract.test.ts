@@ -133,6 +133,24 @@ describe("Windows production release contract", () => {
     expect(source).not.toMatch(/filesandordirs; Name: "\{localappdata\}\\Interceptor\\Models"/)
   })
 
+  test("ships one PDFium build, named the same everywhere, with a binding that is not newer", () => {
+    const fetch = read("scripts/fetch-desktop-engines.ts")
+    const cargo = read("interceptor-desktop/Cargo.toml")
+    const pdf = read("interceptor-desktop/src/pdf.rs")
+    const build = /const TAG = "chromium\/(\d+)"/.exec(fetch)?.[1] ?? ""
+    // 8154 is the newest build a published PDFium fix names (Chrome 159.0.8154.107).
+    expect(Number(build)).toBeGreaterThanOrEqual(8154)
+    expect(fetch).toContain(`component: "pdfium", version: "${build}"`)
+    const spec = JSON.parse(read("shared/desktop-engine-spec.json")).assets
+    expect(spec.find((asset: { variable: string }) => asset.variable === "INTERCEPTOR_PDFIUM_LIBRARY").version).toBe(build)
+    expect(pdf).toContain(`bundled PDFium ${build} library`)
+    const [, crate, api] = /pdfium-render = \{ version = "=([\d.]+)"[^\n]*"pdfium_(\d+)"/.exec(cargo) ?? []
+    expect(Number(api)).toBeLessThanOrEqual(Number(build))
+    expect(pdf).toContain(`"bindings":"pdfium-render${crate}","api":"${api}"`)
+    expect(pdf).toContain(`cannot supply the selected ${api} API`)
+    expect(read("interceptor-desktop/Cargo.lock")).toContain(`name = "pdfium-render"\nversion = "${crate}"`)
+  })
+
   test("the Full installer build takes its Windows host from the caller and checks its payloads", () => {
     const env = { ...process.env }
     delete env.INTERCEPTOR_WINDOWS_BUILD_HOST

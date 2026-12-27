@@ -246,9 +246,14 @@ export function findCopies(only?: string, blocked: RepairBrowser[] = [], skipPro
 
 /** macOS 27 protects a browser's data folder (com.apple.macl) once the browser has
  *  run there. Being refused it posts "Data Access Blocked" to the user; listing
- *  the folder's attribute names is allowed and posts nothing (macOS 27.0.1). */
-const isProtected = (dir: string) => PLATFORM === "darwin" && existsSync(dir) &&
-  (spawnSync("/bin/ls", ["-ld@", dir], { encoding: "utf8" }).stdout ?? "").includes("com.apple.macl")
+ *  the folder's attribute names is allowed and posts nothing (macOS 27.0.1).
+ *  A folder that cannot be listed, or a Mac that never answers for it (seen with a stuck
+ *  system service), counts as protected: opening it would wait just as long. */
+const isProtected = (dir: string) => {
+  if (PLATFORM !== "darwin" || !existsSync(dir)) return false
+  const names = spawnSync("/bin/ls", ["-ld@", dir], { encoding: "utf8", timeout: 2_000 })
+  return names.status !== 0 || names.stdout.includes("com.apple.macl")
+}
 
 function eachProfile(only: string | undefined, blocked: RepairBrowser[], skipProtected: boolean, visit: (browser: RepairBrowser, profileDir: string, profileName: string, settings: Record<string, any>, prefs: any) => void): void {
   for (const browser of REPAIR_BROWSERS) {

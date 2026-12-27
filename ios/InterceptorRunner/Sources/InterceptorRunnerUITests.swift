@@ -221,6 +221,7 @@ final class WSAgent: NSObject, URLSessionWebSocketDelegate {
     /// Ops run only once the Mac proved itself. A Mac launch is trusted as before.
     private var _authenticated: Bool
     private var _quit = false
+    private var _registeredAt: UInt64 = 0
     private var steppedAside = false
 
     private func locked<T>(_ body: () -> T) -> T { stateLock.lock(); defer { stateLock.unlock() }; return body() }
@@ -250,14 +251,21 @@ final class WSAgent: NSObject, URLSessionWebSocketDelegate {
 
     private func connect() {
         let url = conn.urls[urlIndex % conn.urls.count]
-        locked { _currentURL = url }
+        // Forget the last socket's proof now: this one can receive before it has registered.
+        locked { _currentURL = url; _authenticated = !conn.deviceStarted }
         // Every string was checked with URL(string:) when it was loaded.
         let t = session.webSocketTask(with: URL(string: url)!)
         task = t
         t.resume()
-        let registeredAt = clock_gettime_nsec_np(CLOCK_MONOTONIC)
+        receive()
+    }
+
+    /// Start the clock after the dial, just before registration goes out, so a slow dial
+    /// does not count against every later op. The Mac's clock starts when this frame arrives.
+    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
+        guard webSocketTask === task else { return }
+        locked { _registeredAt = clock_gettime_nsec_np(CLOCK_MONOTONIC) }
         register()
-        receive(registeredAt: registeredAt)
     }
 
     private func register() {
@@ -287,13 +295,14 @@ final class WSAgent: NSObject, URLSessionWebSocketDelegate {
         task.send(.string(str)) { _ in done?() }
     }
 
-    private func receive(registeredAt: UInt64) {
+    private func receive() {
         guard let socket = task else { return }
         socket.receive { [weak self] result in
             guard let self = self, self.task === socket else { return }
             switch result {
             case .success(let message):
                 let received = clock_gettime_nsec_np(CLOCK_MONOTONIC)
+                let registeredAt = self.locked { self._registeredAt }
                 let text: String?
                 switch message {
                 case .string(let s): text = s
@@ -303,13 +312,13 @@ final class WSAgent: NSObject, URLSessionWebSocketDelegate {
                 guard
                     let data = text?.data(using: .utf8),
                     let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-                else { self.receive(registeredAt: registeredAt); return }
-                if obj["type"] as? String == "ios" { self.handleAck(obj); self.receive(registeredAt: registeredAt); return }
+                else { self.receive(); return }
+                if obj["type"] as? String == "ios" { self.handleAck(obj); self.receive(); return }
                 // A device-started runner drops every op, quit included, until the Mac has proved itself.
-                if !self.locked({ self._authenticated }) { self.receive(registeredAt: registeredAt); return }
+                if !self.locked({ self._authenticated }) { self.receive(); return }
                 if obj["op"] as? String == "quit" {
                     if self.rejectExpired(obj, on: socket, registeredAt: registeredAt, received: received) {
-                        self.receive(registeredAt: registeredAt)
+                        self.receive()
                     } else {
                         self.quit(id: obj["id"] as? String)
                     }
@@ -322,7 +331,7 @@ final class WSAgent: NSObject, URLSessionWebSocketDelegate {
                 // doesn't freeze the main loop. The receive loop stays on this
                 // background delegate queue, so the socket stays responsive.
                 DispatchQueue.main.async { self.handle(obj, on: socket, registeredAt: registeredAt, received: received) }
-                self.receive(registeredAt: registeredAt) // re-arm immediately
+                self.receive() // re-arm immediately
             case .failure(let error):
                 self.task = nil
                 let e = error as NSError

@@ -54,17 +54,17 @@ const APACHE = { url: "https://www.apache.org/licenses/LICENSE-2.0.txt", sha256:
 
 // PDFium (pdf).
 {
-  const TAG = "chromium/7881"
+  const TAG = "chromium/8218"
   const pins: Record<string, string> = { // asset -> SHA256 from the GitHub release digest
-    "pdfium-linux-arm64.tgz": "ee7f7b7d5468958336a818c1cd580bdd20972846b7377b13f9a923d92d1d4674",
-    "pdfium-linux-x64.tgz": "1470e21b8b4a3b4ad7f85684e2da11d94f3b69a86d81dee11b9b6709d927ac1d",
-    "pdfium-win-arm64.tgz": "d3035d4d2cacac6ecd1a2ece197a3d702a1b2a58466276b9f870b8cb278a9d84",
-    "pdfium-win-x64.tgz": "73cc0de638ac2095e7445bf56a38200a5b7c7ca0e9f4ba144598f2457377ac08",
+    "pdfium-linux-arm64.tgz": "5acb4dcb2110d5e9fbaea2c8ce2b604418e3ad3a2ca56802a880ae47856d3f4a",
+    "pdfium-linux-x64.tgz": "56a043d7a70a28d990a6dad6a72c84f7587d41c5ed763c830da58e06e3fcbc3b",
+    "pdfium-win-arm64.tgz": "72514821b33ee659bbd7715ccfdd8764130045255a3220bf3081b2181d9a16de",
+    "pdfium-win-x64.tgz": "b2618ee0062c49b784d42457f8ec9a7fa600f2068f3a3da29abed81966eae6ec",
   }
   const asset = `pdfium-${host === "win32" ? "win" : "linux"}-${arch}.tgz`
   const url = `https://github.com/bblanchon/pdfium-binaries/releases/download/${encodeURIComponent(TAG)}/${asset}`
   const folder = await unpack(url, pins[asset])
-  const meta = { component: "pdfium", version: "7881", source: url, license: "BSD-3-Clause AND Apache-2.0" }
+  const meta = { component: "pdfium", version: "8218", source: url, license: "BSD-3-Clause AND Apache-2.0" }
   const library = host === "win32" ? "pdfium.dll" : "libpdfium.so"
   await add(`pdfium/${library}`, await readFile(join(folder, host === "win32" ? "bin" : "lib", library)), "library", meta, { variable: "INTERCEPTOR_PDFIUM_LIBRARY", licensePaths: ["pdfium/LICENSE.txt"] })
   await add("pdfium/LICENSE.txt", await readFile(join(folder, "LICENSE")), "license", meta)

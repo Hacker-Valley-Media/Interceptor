@@ -70,6 +70,14 @@ describe("in view", () => {
     expect(inView(box("a", "position:absolute", [120, 120, 20, 20], plain))).toBe(true)
     expect(inView(box("z", "position:absolute", [320, 320, 20, 20], plain))).toBe(false)
   })
+  test("a hidden element keeps its box and is still not in view; its own visibility decides", () => {
+    for (const visibility of ["hidden", "collapse"]) {
+      expect(inView(box(`h-${visibility}`, `visibility:${visibility}`, [10, 10, 50, 50]))).toBe(false)
+      const parent = box(`p-${visibility}`, `visibility:${visibility}`, [0, 0, 300, 300])
+      expect(inView(box(`c-${visibility}`, "", [10, 10, 50, 50], parent))).toBe(false)
+      expect(inView(box(`v-${visibility}`, "visibility:visible", [10, 10, 50, 50], parent))).toBe(true)
+    }
+  })
   test("a transformed box is the containing block of a fixed or absolute element inside it, and clips it", () => {
     const moved = box("m", "transform:translateX(0);overflow-x:hidden;overflow-y:hidden", [0, 0, 100, 100])
     expect(inView(box("f", "position:fixed", [300, 300, 50, 50], moved))).toBe(false)
@@ -121,6 +129,14 @@ describe("scroll_to in the page", () => {
     expect(wasScrolled()).toBe(true)
     expect(inView(target)).toBe(true)
     expect(document.activeElement).toBe(document.body)
+  })
+
+  test("verify: an element hidden since the read is a failure that says so", async () => {
+    const { ref, target } = setup()
+    target.style.visibility = "hidden"
+    const r = await handleScrollTo({ type: "scroll_to", ref, verify: true })
+    expect(r.success).toBe(false)
+    expect(r.error).toContain("it is hidden")
   })
 
   test("verify: an element that stays outside its panel is a failure, not ok", async () => {
