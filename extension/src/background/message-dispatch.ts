@@ -1,7 +1,7 @@
 import { sendToHost, activeTransport, connectToHost, connectWsChannel } from "./transport"
 import {
   SENSITIVE_ACTIONS, verifyTabUrl, hasTabGroupApi, hydrateNamedGroups, readoptNamedGroups, labelForGroupId,
-  GROUP_LABEL_RE, ensureNamedGroup, isTabInNamedGroup, isTabInAnyManagedGroup, anyManagedGroupKnown, transferringTabOwner
+  GROUP_LABEL_RE, ensureNamedGroup, isTabInNamedGroup, isTabInAnyManagedGroup, anyManagedGroupKnown, transferringTabOwner, popupOwner
 } from "./tab-group"
 import { routeAction } from "./router"
 import { holdsDialogAction } from "./dialog-policy"
@@ -379,7 +379,7 @@ export async function handleDaemonMessage(msg: {
         const tab = await chrome.tabs.get(closeId!)
         // A restart empties the session registry; titles still name the group.
         await readoptNamedGroups()
-        refusal = foreignSessionCloseError("tab", transferringTabOwner(closeId!) ?? labelForGroupId(tab.groupId), groupLabel!, closeId!)
+        refusal = foreignSessionCloseError("tab", transferringTabOwner(closeId!) ?? labelForGroupId(tab.groupId) ?? await popupOwner(closeId!) ?? null, groupLabel!, closeId!)
       } catch {}
     }
     if (refusal) {
