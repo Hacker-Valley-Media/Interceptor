@@ -401,6 +401,7 @@ Actions:
   interceptor passkey use <name>             Load it for one sign-in on its own site; then click the site's passkey control
   interceptor passkey done                   Give passkeys back to the browser early, and say what happened (an answered request and a 60-second limit also give them back)
                                              To enroll, the tab must be showing in its window: interceptor window new --tab <id> keeps that in the background.
+                                             A part of that window has to be visible on the screen, not covered by other windows.
   interceptor browser creds list [--host <host>] [--browser <key>]   List saved logins across installed Chromium browsers (host + username + browser; no passwords)
   interceptor browser creds status               List installed Chromium browsers and the profiles that hold a Login Data store
   interceptor click "text:<query>"            Click first element whose textContent matches (e.g. "text:Save")

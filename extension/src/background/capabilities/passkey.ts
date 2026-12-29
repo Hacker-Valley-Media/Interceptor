@@ -1,4 +1,5 @@
 import { sendToHost } from "../transport"
+import { tabVisibilityState } from "./screenshot"
 
 type ActionResult = { success: boolean; error?: string; data?: unknown; tabId?: number }
 type Kind = "create" | "get"
@@ -52,10 +53,13 @@ async function relay(kind: Kind, request: { requestId: number; requestDetailsJso
   await release()
 }
 
-/** Chrome refuses to create a passkey in a tab that is not showing. The window itself may stay in the background. */
+/** Chrome refuses to create a passkey in a tab that is not showing. The window itself may stay in the background, but not wholly covered. */
 async function notShowing(tabId: number): Promise<string | undefined> {
   const tab = await chrome.tabs.get(tabId)
-  if (tab.active && (await chrome.windows.get(tab.windowId)).state !== "minimized") return undefined
+  if (tab.active && (await chrome.windows.get(tab.windowId)).state !== "minimized") {
+    if (await tabVisibilityState(tabId) !== "hidden") return undefined
+    return "Chrome refuses to create a passkey in a window that other windows cover completely. A part of it has to be visible on the screen"
+  }
   return `Chrome refuses to create a passkey in a tab that is not showing. Give it its own background window first: interceptor window new --tab ${tabId}`
 }
 

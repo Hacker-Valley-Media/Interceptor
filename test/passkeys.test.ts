@@ -170,11 +170,13 @@ test("the extension relays only while armed, answers with the daemon's reply, an
   const g = globalThis as { chrome?: unknown }, before = g.chrome
   const calls: string[] = [], sent: Array<Record<string, unknown>> = [], store: Record<string, unknown> = {}
   const tab = { active: false, windowId: 1 }
+  let visible: () => Promise<string> = async () => "visible"
   let onGet: (r: { requestId: number; requestDetailsJson: string }) => void = () => {}
   let onAlarm: (a: { name: string }) => void = () => {}
   let attachError: string | undefined
   const listener = { addListener: () => {} }
   g.chrome = {
+    scripting: { executeScript: async () => [{ result: await visible() }] },
     tabs: { get: async () => tab }, windows: { get: async () => ({ state: "normal" }) },
     alarms: { create: async () => {}, clear: async () => true, onAlarm: { addListener: (f: typeof onAlarm) => { onAlarm = f } } },
     storage: { session: { get: async (k: string) => ({ [k]: store[k] }), set: async (v: object) => { Object.assign(store, v) }, remove: async (k: string) => { delete store[k] } } },
@@ -194,6 +196,15 @@ test("the extension relays only while armed, answers with the daemon's reply, an
 
     expect(await handlePasskeyActions({ type: "passkey_check", create: true }, 5)).toMatchObject({ success: false, error: expect.stringContaining("window new --tab 5") })
     expect(await handlePasskeyActions({ type: "passkey_check" }, 5)).toEqual({ success: true })
+    // It shows in its window: the page itself knows whether other windows cover that one. A page that cannot be asked stops nothing.
+    tab.active = true
+    for (const [state, create] of [["visible", { success: true }], ["hidden", { success: false, error: expect.stringContaining("cover completely") }]] as const) {
+      visible = async () => state
+      expect(await handlePasskeyActions({ type: "passkey_check", create: true }, 5), state).toMatchObject(create)
+      expect(await handlePasskeyActions({ type: "passkey_check" }, 5), state).toEqual({ success: true })
+    }
+    visible = async () => { throw new Error("Cannot access contents of the page") }
+    expect(await handlePasskeyActions({ type: "passkey_check", create: true }, 5)).toEqual({ success: true })
 
     onGet({ requestId: 1, requestDetailsJson: "{}" })
     await Bun.sleep(1)

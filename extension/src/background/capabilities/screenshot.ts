@@ -92,8 +92,8 @@ async function captureVisibleTabPaced(tabId: number, windowId: number, options: 
   }
 }
 
-/** The tab's document.visibilityState for error reports; undefined when it cannot be read within a second. */
-async function tabVisibilityState(tabId: number): Promise<string | undefined> {
+/** The tab's document.visibilityState; undefined when it cannot be read within a second. */
+export async function tabVisibilityState(tabId: number): Promise<string | undefined> {
   try {
     const read = chrome.scripting.executeScript({ target: { tabId }, func: () => document.visibilityState })
       .then(results => results?.[0]?.result as string | undefined, () => undefined)
