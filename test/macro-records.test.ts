@@ -173,6 +173,8 @@ describe("masking", () => {
       ["https://a.example/x?9f8e7d6c5b4a39281706f5e4d3c2b1a0", "https://a.example/x?[masked]"],
       ["https://a.example/go?to=https%3A%2F%2Fb.example%2F%3Ftoken%3Dabc", "https://a.example/go?to=[masked]"],
       ["https://a.example/reset/9f8e7d6c5b4a39281706f5e4d3c2b1a0", "https://a.example/reset/[masked]"],
+      ["https://a.example/reset/3f2504e0-4f89-41d3-9a0c-0305e82c3301", "https://a.example/reset/[masked]"],
+      ["https://a.example/share/3F2504E0-4F89-41D3-9A0C-0305E82C3301", "https://a.example/share/[masked]"],
       ["https://hooks.slack.com/services/T01/B02/a1B2c3D4e5F6a1B2c3D4e5F6", "https://hooks.slack.com/services/T01/B02/[masked]"],
       [`https://a.example/s/${jwt}`, "https://a.example/s/[masked]"],
       ["data:text/plain,hunter22", "data:[masked]"],
