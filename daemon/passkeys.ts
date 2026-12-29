@@ -188,6 +188,12 @@ export class Ceremonies {
     return this.byContext.get(contextId ?? "")
   }
 
+  /** The enrollment under this name, whichever browser it runs in. A name that two browsers enroll needs the browser named. */
+  enrolling(name: string): Ceremony | undefined {
+    const found = [...this.byContext.values()].filter((c) => c.mode === "enroll" && c.name === name)
+    return found.length === 1 ? found[0] : undefined
+  }
+
   end(contextId?: string): Ceremony | undefined {
     const c = this.get(contextId)
     if (c) { clearTimeout(c.timer); this.byContext.delete(contextId ?? "") }

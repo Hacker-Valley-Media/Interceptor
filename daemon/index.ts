@@ -919,7 +919,9 @@ const passkeys = new Ceremonies((c) => { void extensionCall({ type: "passkey_det
  * private key stays here: the extension carries requests and answers only.
  */
 async function handlePasskeyAction(id: string, action: Record<string, unknown>, request: CliRequest): Promise<DaemonResult> {
-  const { contextId } = applyDefaultContext(request.contextId, request.defaultContextId, [...extensionWsMap.keys()])
+  const connected = [...extensionWsMap.keys()]
+  // The only browser is the chosen one, so a ceremony is under its name whether or not a command gives it.
+  const contextId = applyDefaultContext(request.contextId, request.defaultContextId, connected).contextId ?? (connected.length === 1 ? connected[0] : undefined)
   const page = async () => (await targetForAction(action, "input_text", request)) as secrets.SecretTarget & { id: string }
   const check = (create: boolean) => {
     const inner: Record<string, unknown> = { type: "passkey_check", create }
@@ -944,13 +946,13 @@ async function handlePasskeyAction(id: string, action: Record<string, unknown>, 
     }
     const name = secrets.assertName(action.name)
     if (sub === "save") {
-      const made = passkeys.get(contextId)
+      const made = request.contextId ? passkeys.get(request.contextId) : passkeys.enrolling(name)
       if (made?.mode !== "enroll" || made.name !== name) return { success: false, error: `no passkey is being enrolled as '${name}'; run 'interceptor passkey enroll ${name}' first` }
       if (!made.passkey) return { success: false, error: `the page has not created a passkey${made.outcome === "expired" ? " in time; enroll again" : "; click its create-passkey control, then save again"}${made.refused ? ` (${made.refused})` : ""}` }
       if (secrets.loadMeta().secrets[name]) return taken(name)
       const vault = await activeVault()
       const meta = await secrets.storeSecret(vault, name, storedPasskey(made.passkey), { passkey: true, gate: action.gate, targets: [`browser:${made.passkey.rpId}`] })
-      passkeys.end(contextId)
+      passkeys.end(made.contextId)
       emitEvent("secret_stored", { name, gate: meta.gate, targets: meta.targets, via: "passkey", backend: vault.backend })
       return { success: true, data: { stored: true, name, kind: meta.kind, gate: meta.gate, targets: meta.targets, backend: vault.backend } }
     }
