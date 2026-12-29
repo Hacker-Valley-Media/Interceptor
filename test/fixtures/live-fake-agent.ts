@@ -60,6 +60,8 @@ if (kind === "silent") {
     if (message.jsonrpc !== undefined) throw new Error("the Codex app server does not take a jsonrpc tag")
     if (message.id !== undefined && message.method === undefined) { approval?.(message.result?.decision); continue }
     if (message.method === "initialize") send({ id: message.id, result: { userAgent: "fake" } })
+    // A version that does not know this, as the real one answers.
+    else if (message.method === "account/read") send({ id: message.id, error: { code: -32600, message: "Invalid request: unknown variant" } })
     else if (message.method === "thread/start") send({ id: message.id, result: { thread: { id: "thread-1" }, model: message.params.model, sandbox: message.params.sandbox, approvalPolicy: message.params.approvalPolicy } })
     else if (message.method === "turn/interrupt") {
       send({ id: message.id, result: {} })

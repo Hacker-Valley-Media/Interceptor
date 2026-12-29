@@ -110,6 +110,18 @@ describe("reload_extension follows the copy", () => {
     expect(fake.reloaded).toBe(1)
   })
 
+  test("Safari build: refused, says what helps, and never reloads", async () => {
+    const fake = installFakeChrome({})
+    const { handleMetaActions } = await meta()
+    const { configureTransport } = await import("../extension/src/background/transport")
+    configureTransport({ contextId: "safari", safariNativeRelay: true })
+    const result = await handleMetaActions({ type: "reload_extension" }, 0)
+    expect(result.success).toBe(false)
+    expect(result.error).toContain("Interceptor Safari package")
+    await wait(150)
+    expect(fake.reloaded).toBe(0)
+  })
+
   test("context_set stores the name and rejects an empty one", async () => {
     const fake = installFakeChrome({ installType: "development" })
     const { handleMetaActions } = await meta()

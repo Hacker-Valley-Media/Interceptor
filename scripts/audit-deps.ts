@@ -11,8 +11,8 @@
 // Exit 2: a source did not answer, or its answer lacks what a check needs, so the run proves nothing.
 //
 // It sends package names, versions and upstream commit ids, nothing else. It needs `gh auth login` or GITHUB_TOKEN.
-// A first run makes several hundred GitHub calls; the answers are kept for an hour in the temp folder.
-import { tmpdir } from "node:os"
+// A first run makes several hundred GitHub calls; the answers are kept for an hour in ~/.cache.
+import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 
 export type Pin = { where: string; ecosystem: string; name: string; version: string; commit?: string; repo?: string }
@@ -137,7 +137,8 @@ async function json(url: string, body?: unknown): Promise<any> {
 /** GitHub's REST API with an hour of cache. All pages of a list. An empty list is an answer; "not found" is not, so it stops
  *  the run instead of reading as "no advisories". */
 function github(token: string) {
-  const cache = join(tmpdir(), "interceptor-audit-github")
+  // Not the temp folder: where people share it, somebody else can put an answer there.
+  const cache = join(homedir(), ".cache", "interceptor-audit-github")
   return async (path: string): Promise<any> => {
     const kept = Bun.file(join(cache, new Bun.CryptoHasher("sha256").update(path).digest("hex") + ".json"))
     const nothing = () => new Error(`GitHub has nothing at ${path}`)

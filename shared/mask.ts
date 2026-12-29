@@ -17,7 +17,10 @@ const ADDRESS = /(?:\b[a-z][\w+.-]{0,20}:\/\/|(?<![\w:/.])\/)[^\s"'<>\\]+/gi
 const QUOTED = String.raw`\\["'](?:\\{4}|\\{3}["']|(?!\\["']).)*(?:\\["'])?|"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?`
 const field = (names: string, bare: string): RegExp => new RegExp(String.raw`((?:${names})(?:\\?["'])?\s*[:=]\s*)(?!\s*\[masked\])(${QUOTED}|${bare})`, "gi")
 const HEADER = field("authorization|cookie", String.raw`[^\r\n"']+`) // the rest of the line
-const FIELD = field(`(?:${NAME})[\\w-]*`, String.raw`[^\s"'\\,;&<>)}\]]+`)
+const BARE = String.raw`[^\s"'\\,;&<>)}\]]+`
+const FIELD = field(`(?:${NAME})[\\w-]*`, BARE)
+/** JSON in JSON in JSON: every level doubles the backslashes before a quote, and the value ends at the same number of them. */
+const DEEP_FIELD = new RegExp(String.raw`((?:(?:${NAME})[\w-]*|authorization|cookie)\\{2,}["']\s*[:=]\s*)(?!\[masked\])(?:(\\{2,}["'])[\s\S]*?(?:(?<!\\)\2|$)|${BARE})`, "gi")
 
 function decoded(s: string): string {
   try { return decodeURIComponent(s) } catch { return s }
@@ -49,4 +52,5 @@ export function maskSecrets(text: string): string {
   }
   return text.replace(KNOWN_KEY, MASK).replace(ADDRESS, a => maskUrl(a)).replace(HEADER, hide).replace(FIELD, hide)
     .replace(/\b(bearer|basic)\s+(?=\S*\d)[\w.~+/=-]{8,}/gi, `$1 ${MASK}`)
+    .replace(DEEP_FIELD, `$1$2${MASK}$2`)
 }

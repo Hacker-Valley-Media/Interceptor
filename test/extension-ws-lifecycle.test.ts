@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, spyOn, test } from "bun:test"
 
 class FakeWebSocket {
   static CONNECTING = 0
@@ -123,9 +123,54 @@ describe("extension websocket lifecycle", () => {
       type: "extension",
       contextId: "main",
       version: "0.25.0",
+      builtVersion: "0.25.0",
       extensionId: "gomcpnagjjlhehnkoobkjgnkbleiooed",
       installType: "normal",
     })
+  })
+
+  test("the worker's console names a message, never what is in it", async () => {
+    installFakeChrome()
+    const { configureTransport, connectWsChannel, sendToHost } = await import("../extension/src/background/transport")
+    configureTransport({ contextId: "main", forceWebSocket: true, webSocketImpl: FakeWebSocket as unknown as typeof WebSocket })
+    connectWsChannel()
+    const value = "made-up-vault-value"
+    const spies = (["log", "warn", "error"] as const).map((level) => spyOn(console, level).mockImplementation(() => {}))
+    try {
+      // An action type without a handler: the message is shown on arrival, nothing is typed anywhere.
+      FakeWebSocket.instances[0].onmessage?.({ data: JSON.stringify({ id: "delivery-1", action: { type: "made_up_action", ref: "e1", sensitive: true, text: value }, tabId: 7 }) })
+      // Nothing is connected: the queue fills and drops its oldest.
+      for (let i = 0; i < 51; i++) sendToHost({ id: `answer-${i}`, result: { success: false, error: value } }, true, true)
+      await new Promise((r) => setTimeout(r, 0))
+      const printed = spies.flatMap((spy) => spy.mock.calls).map((call) => call.join(" "))
+      expect(printed).toContain('ws onmessage: {"id":"delivery-1","action":"made_up_action"}')
+      expect(printed.filter((line) => line.includes("final delivery failure")).length).toBeGreaterThan(0)
+      expect(printed.join("\n")).not.toContain(value)
+    } finally {
+      for (const spy of spies) spy.mockRestore()
+    }
+  })
+
+  test("the built version comes from the worker's own file name, and from the manifest where the name has none", async () => {
+    installFakeChrome()
+    const c = (globalThis as { chrome: Record<string, any> }).chrome
+    c.runtime.getManifest = () => ({ version: "2.1.37" })
+    const { extensionIdentity } = await import("../extension/src/background/transport")
+    const before = Object.getOwnPropertyDescriptor(globalThis, "location")
+    try {
+      for (const [pathname, built] of [
+        ["/background-2.1.36.js", "2.1.36"],
+        ["/background.js", "2.1.37"],
+        ["/background-safari.js", "2.1.37"],
+        ["/_generated_background_page.html", "2.1.37"],
+      ]) {
+        Object.defineProperty(globalThis, "location", { value: { pathname }, configurable: true })
+        expect(await extensionIdentity()).toMatchObject({ version: "2.1.37", builtVersion: built })
+      }
+    } finally {
+      if (before) Object.defineProperty(globalThis, "location", before)
+      else delete (globalThis as { location?: unknown }).location
+    }
   })
 
   test("a registration overtaken during the identity lookup does not send its stale context", async () => {

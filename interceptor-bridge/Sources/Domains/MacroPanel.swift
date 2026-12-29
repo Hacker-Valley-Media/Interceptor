@@ -26,7 +26,10 @@ enum MacroHeads {
                             line: it.line.isEmpty ? "Do the task. I'm following along." : it.line, warning: it.warning ?? "", tone: paused ? .ask : .rec, pulse: !paused, steady: true)
         switch it.phase {
         case "starting": head.eyebrow = "Starting"; head.time = ""; head.line = "Getting ready to record"; tools = []
-        case "finishing": head.eyebrow = "Finishing"; head.line = "Writing down the steps"; head.warning = ""; tools = []
+        case "finishing": head.eyebrow = "Finishing"; head.line = "Writing down the steps"; head.warning = ""
+            // A recorder that hangs says nothing more, and this ends it.
+            head.tools = [.text("Stop", icon: "stop", action: "stop", style: .plain)]
+            return head
         case "paused": head.line = "Paused. Nothing is being recorded."
         default: break
         }
@@ -106,8 +109,56 @@ enum MacroHeads {
                         tone: record.confirmed == true || record.result == "recorded" ? .good : .ask, tools: [back, close])
     }
 
+    /// The agent beside it has no tools or skills from Interceptor. The dropdown names it, so the line is short enough for the row.
+    static func offer(_ app: SetupApp) -> PillHead {
+        // In Claude only the Code tab loads them.
+        let skills = "skills" + (app.skills?.onlyIn.map { " (\($0))" } ?? "")
+        let lacks = [(app.mcp, "tools"), (app.skills, skills)].filter { $0.0?.state == "missing" }.map(\.1).joined(separator: " and ")
+        return PillHead(eyebrow: app.label, line: "Interceptor's \(lacks) are missing", tone: .ask,
+                        tools: [.agents, add, .icon("x", label: "Not now", action: "close")])
+    }
+    static let add = PillHead.Tool.text("Add", action: "add", style: .main)
+
+    /// `now`: the app as it was found after the install. What is there counts, not what an answer said.
+    static func added(_ app: SetupApp, now: SetupApp?, live: Bool) -> PillHead {
+        func says(_ line: String, _ tone: PillHead.Tone, again: Bool = false) -> PillHead {
+            PillHead(eyebrow: app.label, line: line, tone: tone, tools: again ? [.agents, add, close] : [.agents, close])
+        }
+        guard let now else { return says("It is not known whether that worked", .ask, again: true) }
+        let tools = app.mcp?.state == "missing", skills = app.skills?.state == "missing"
+        let noTools = tools && now.mcp?.isThere != true, noSkills = skills && now.skills?.isThere != true
+        // Claude is not started by Live, so it is Claude that has to be opened again.
+        let live = live && app.id != "claude-desktop"
+        if !noTools, !noSkills {
+            return says(live ? "Added. Close Live and open it again to use it." : "Added. Quit \(app.label) and open \(app.ids.count > 1 ? "them" : "it") again.", .good)
+        }
+        // A part of it is there: that is said too, for it takes opening the app again to use it.
+        let some = (now.skills?.there ?? 0) > (app.skills?.there ?? 0)
+        if let done = tools && !noTools ? "Tools" : skills && !noSkills ? "Skills" : some ? "Some skills" : nil {
+            let part = noTools ? now.mcp : now.skills, name = noTools ? "tools" : "skills"
+            let left = part?.state == "yours" ? "\(name) are yours" : noTools || (now.skills?.there ?? 0) == 0 ? "\(name) not" : "not all skills"
+            let what = "\(done) added, \(left)."
+            // Claude loads them only after it was quit, and that has to be said in the room there is.
+            if app.id == "claude-desktop" { return says("\(done == "Some skills" ? "Only some skills added." : what) Quit and reopen Claude.", .ask, again: now.missing) }
+            return says("\(what) Open \(live ? "Live" : app.ids.count > 1 ? "them" : "it") again.", .ask, again: now.missing)
+        }
+        if now.missing { return says("That did not work. Try once more.", .rec, again: true) }
+        return now.mcp?.state == "unreadable" ? says("Its settings file could not be read", .rec) : says("What is there is your own, and it stays", .ask)
+    }
+
     static func waiting(_ eyebrow: String, _ line: String) -> PillHead { PillHead(eyebrow: eyebrow, line: line, tone: .info, pulse: true, steady: true) }
     static func note(_ eyebrow: String, _ line: String, _ tone: PillHead.Tone) -> PillHead { PillHead(eyebrow: eyebrow, line: line, tone: tone, tools: [close]) }
+}
+
+/// One AI app of `interceptor setup`.
+struct SetupApp: Decodable, Equatable, Sendable {
+    struct Part: Decodable, Equatable, Sendable {
+        var state: String, there: Int?, onlyIn: String?
+        /// One skill of the person's own does not make the others theirs.
+        var isThere: Bool { state == "there" || state == "yours" && (there ?? 0) > 0 }
+    }
+    var id: String, ids: [String], label: String, missing: Bool
+    var skills: Part?, mcp: Part?
 }
 
 /// Keeps the pill, the tray and what is going on in step. Main thread only.
@@ -125,6 +176,8 @@ final class MacroPanel {
     private var opened = MacroFace.closed
     /// Asked of the CLI and not heard of yet.
     private var waiting: PillHead?
+    /// How often Record was pressed: two starts say the same words.
+    private var records = 0
     private var note: PillHead?
     private var sure = false
     /// A save or an export is on its way: a second press does not start another.
@@ -137,6 +190,12 @@ final class MacroPanel {
     private var stopped: Set<String> = [], expected: Set<String> = []
     private var answered: Set<String> = []
     private var agents: [(id: String, label: String)] = [], agent = ""
+    /// What the agent shown is missing, and the words for it: the offer, "Adding…", or what came of it. It is about that app and
+    /// goes when another agent is picked. An offer waits until the person answers it or talks to the agent.
+    private var offer: (app: SetupApp, head: PillHead)?
+    /// Each agent is looked at once while this app runs, and never again after "Not now".
+    private var lookedAt: Set<String> = []
+    static var store = UserDefaults.standard
     private var saved = MacroSettings()
     private var timer: Timer?
     private var ticks = 0
@@ -161,7 +220,8 @@ final class MacroPanel {
         if opened == .macros, model.rows.isEmpty { return .setup }
         if opened != .closed { return opened }
         if note != nil { return .note }
-        return board.front == nil ? .closed : .ended
+        if board.front != nil { return .ended }
+        return shownOffer == nil ? .closed : .note
     }
 
     private var head: PillHead? {
@@ -171,13 +231,30 @@ final class MacroPanel {
         case .running, .ask: return board.front.map(MacroHeads.run)
         case .ended: return board.front.map(MacroHeads.ended)
         case .starting: return waiting
-        case .note: return note
-        case .macros: return MacroHeads.macros()
-        case .setup: return MacroHeads.setup()
-        case .review: return model.review.map(MacroHeads.review)
+        case .note: return note ?? shownOffer
+        case .macros: return withOffer(MacroHeads.macros())
+        case .setup: return withOffer(MacroHeads.setup())
+        case .review: return model.review.map(MacroHeads.review).map(withOffer)
         case .steps: return model.detail.map(MacroHeads.steps)
         case .proof: return model.record.map { MacroHeads.proof($0, savedTo: model.savedTo) }
         }
+    }
+
+    /// It never covers words of Live's own, such as who was signed out: it comes when Live's line is empty. And with a Codex whose
+    /// settings folder setup does not see from here, nothing is offered or called added.
+    private var shownOffer: PillHead? {
+        guard let offer else { return nil }
+        guard let up = LivePill.current, up.live else { return offer.head }
+        return up.quiet && !(up.ownCodexHome && offer.app.ids.contains("codex")) ? offer.head : nil
+    }
+
+    /// Beside the tray's dropdown the offer takes the row's words, and its button goes next to the dropdown.
+    private func withOffer(_ head: PillHead) -> PillHead {
+        guard let offer = shownOffer else { return head }
+        var head = head
+        (head.eyebrow, head.line, head.tone) = (offer.eyebrow, offer.line, offer.tone)
+        if offer.tools.contains(MacroHeads.add) { head.tools.insert(MacroHeads.add, at: 1) }
+        return head
     }
 
     // MARK: drawing
@@ -186,9 +263,13 @@ final class MacroPanel {
         pill.set(macrosKey: key)
         pill.onTool = { [weak self] in self?.tool($0) }
         pill.onAgent = { [weak self] in self?.choose(agent: $0) }
+        // Afterwards: the dropdown can change in the middle of drawing.
+        pill.onShown = { [weak self] agent in DispatchQueue.main.async { self?.shows(agent) } }
+        pill.onLine = { [weak self] in self?.liveSaid() }
         // Talking to the agent puts the last result away: from here on the pill is Live's.
         pill.onListening = { [weak self] in
             guard let self, self.face == .ended || self.face == .note else { return }
+            if self.note == nil, self.face == .note { self.offer = nil }
             self.putAway()
         }
         pill.listen(click: { [weak self] in self?.clicked() }, key: { [weak self] in self?.typed($0) ?? false }, keyboard: { [weak self] in self?.model.keyboard = $0 })
@@ -524,6 +605,11 @@ final class MacroPanel {
 
     func close() {
         if face == .setup { remember() }
+        // On the offer itself the X means "Not now". In the tray it closes the tray, and an offer waits on.
+        if face == .note, note == nil, let offer {
+            if offer.head == MacroHeads.offer(offer.app) { Self.store.set((Self.store.stringArray(forKey: Self.declined) ?? []) + offer.app.ids, forKey: Self.declined) }
+            self.offer = nil
+        } else if let offer, !offer.head.tools.contains(MacroHeads.add), head?.line == offer.head.line { self.offer = nil }
         // Steps still being written come by themselves, and then without taking the keyboard.
         if waiting != nil { waiting = nil; stoppedAt = .distantPast }
         opened = .closed
@@ -572,6 +658,7 @@ final class MacroPanel {
             stopped.insert(it.id)
             expected.remove(it.id)
             order(["do": "discard"], it)
+        case "add": add()
         case "proof": if let id = board.front?.record { showProof(id, byPerson: true) }
         case "reveal": act(.reveal)
         default:
@@ -601,6 +688,7 @@ final class MacroPanel {
                 if case .failure(let failure) = $0 { self?.model.detail = before; self?.model.problem = failure.text; self?.refresh() }
             }
         case .save(let andRun):
+            pill?.readFields()
             guard let review = model.review, !busy else { return }
             struct Saved: Decodable, Sendable { var name: String }
             busy = true
@@ -623,7 +711,7 @@ final class MacroPanel {
         case .answer(let answer, let question):
             guard let it = board.front, let ask = it.ask, ask.id == question else { return }
             var line: [String: Any] = ["do": "answer", "ask": ask.id, "answer": answer]
-            if ask.kind == "inputs" { line["values"] = model.values }
+            if ask.kind == "inputs" { pill?.readFields(); line["values"] = model.values }
             guard order(line, it) else { return }
             // Answered: the next message can still carry the question.
             answered.insert(ask.id)
@@ -664,16 +752,18 @@ final class MacroPanel {
         struct Started: Decodable, Sendable { var id: String }
         let head = MacroHeads.waiting("Starting", "Getting ready to record"), arguments = model.setup.recordArguments(window: model.window)
         waiting = head
+        records += 1
+        let mine = records
         refresh()
         remember(failed: { [weak self] in
-            guard self?.waiting == head else { return }
+            guard self?.waiting == head, self?.records == mine else { return }
             self?.waiting = nil
             self?.opened = .setup
             self?.model.problem = "Your choices could not be saved, so nothing was recorded: \($0)"
             self?.refresh()
         }) { [weak self] in
-            // Closed meanwhile, or something else was started: then this is not wanted any more.
-            guard self?.waiting == head else { return }
+            // Closed meanwhile, or something else was started, also another recording: then this is not wanted any more.
+            guard self?.waiting == head, self?.records == mine else { return }
             self?.start(arguments, head, back: .setup, as: Started.self) { [weak self] in self?.expected.insert($0.id) }
         }
     }
@@ -769,6 +859,54 @@ final class MacroPanel {
         agent = id
         command(["live", "use", id, "--json"], as: Nothing.self) { [weak self] in
             if case .failure(let failure) = $0 { self?.agent = before; self?.model.problem = failure.text; self?.refresh() }
+        }
+    }
+
+    // MARK: what the agent shown is missing
+
+    private static let declined = "setupDeclined"
+    private struct SetupApps: Decodable, Sendable { var apps: [SetupApp] }
+    private struct Installed: Decodable, Sendable { var app: SetupApp }
+
+    /// The dropdown shows this agent now.
+    private func shows(_ agent: String) {
+        if let offer, !offer.app.ids.contains(agent) { self.offer = nil; refresh() }
+        if LivePill.current?.live == false { look(at: agent) }
+    }
+
+    /// Live's line has changed: an offer goes when there are words in it, and comes when there are none.
+    private func liveSaid() {
+        guard let up = LivePill.current, up.live else { return }
+        if head != pill?.head { refresh() }
+        if up.quiet { look(at: up.selected) }
+    }
+
+    private func look(at agent: String) {
+        guard !agent.isEmpty, agent != "?", Self.store.stringArray(forKey: Self.declined)?.contains(agent) != true, lookedAt.insert(agent).inserted else { return }
+        command(["setup", "status", "--json"], as: SetupApps.self) { [weak self] in
+            guard let self, case .success(let all) = $0, let app = all.apps.first(where: { $0.ids.contains(agent) }), app.missing else { return }
+            guard let shown = LivePill.current, shown.selected == agent, shown.live || self.pill != nil else { self.lookedAt.remove(agent); return }
+            self.lookedAt.formUnion(app.ids)
+            self.offer = (app, MacroHeads.offer(app))
+            self.refresh()
+        }
+    }
+
+    private func add() {
+        guard let app = offer?.app, shownOffer?.tools.contains(MacroHeads.add) == true else { return }
+        offer = (app, PillHead(eyebrow: app.label, line: "Adding…", tone: .info, pulse: true, tools: [.agents]))
+        refresh()
+        // Sent once. What is there afterwards says how it went, also when no answer came. When that cannot be read, an install
+        // that went well has said itself what it found after it.
+        command(["setup", "install", app.id, "--json"], limit: 30, as: Installed.self) { [weak self] installed in
+            self?.command(["setup", "status", "--json"], as: SetupApps.self) { [weak self] result in
+                guard let self else { return }
+                // Another agent was picked meanwhile, and this is not about it. The one before is looked at again when it is back.
+                guard let up = LivePill.current, app.ids.contains(up.selected) else { self.lookedAt.subtract(app.ids); return }
+                let now = (try? result.get())?.apps.first { $0.id == app.id } ?? (try? installed.get())?.app
+                self.offer = (app, MacroHeads.added(app, now: now, live: up.live))
+                self.refresh()
+            }
         }
     }
 

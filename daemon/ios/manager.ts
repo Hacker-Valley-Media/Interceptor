@@ -19,7 +19,7 @@
 import {
   classifyIosWayIn, describeIosDevice, describeIosWayIn, iosContextId, iosUdidSlug, udidFromContextId,
   type IosDeviceDescriptor, type IosDeviceState, type IosTunnelState, type IosDeviceKind, type IosLaunchedBy,
-  IOS_RUNNER_OPS,
+  IOS_REGISTER_TYPE, IOS_RUNNER_OPS,
 } from "../../shared/ios-device"
 import { WdaClient } from "./wda-client"
 import { callerExpired, EXPIRED, withIosCaller, type IosCaller } from "./deadline"
@@ -163,13 +163,14 @@ type IosDeviceContext = {
 }
 
 /** The daemon's reply to a registration. `serverProof` lets a device-started runner check it reached this Mac. */
-export type RunnerAck = { ok: boolean; error?: string; contextId?: string; serverProof?: string }
+export type RunnerAck = { ok: boolean; error?: string; contextId?: string; serverProof?: string; clockReady?: true }
 
 /** What a runner sends when it registers (`{type:"ios", …}`). */
 export type RunnerRegistration = {
   udid?: string
   token?: string
   contextId?: string
+  clockReady?: boolean
   /**
    * A device-started runner proves it holds the device secret without
    * sending it: proof = HMAC-SHA256(secret, "runner|UDID|ts|nonce").
@@ -219,6 +220,7 @@ type PendingRunner = {
   resolve: (ch: RunnerChannel) => void
   reject: (e: Error) => void
   timer: ReturnType<typeof setTimeout>
+  deadline: number
 }
 
 const DEFAULT_WDA_PORT = 8100
@@ -290,6 +292,12 @@ export class IosManager {
    * socket to a RunnerChannel. Returns an ack the daemon sends back.
    */
   registerRunner(ws: RunnerSocket, msg: RunnerRegistration): RunnerAck {
+    const ack = this.acceptRunner(ws, msg)
+    if (ack.ok && ack.clockReady) this.runnerByWs.get(ws)?.channel.keepAck(JSON.stringify({ type: IOS_REGISTER_TYPE, ...ack }))
+    return ack
+  }
+
+  private acceptRunner(ws: RunnerSocket, msg: RunnerRegistration): RunnerAck {
     const udid = msg.udid || (msg.contextId ? udidFromContextId(msg.contextId) : undefined)
     if (!udid) return { ok: false, error: "ios runner registration missing udid" }
     // Key by slug (case-insensitive): the runner may report the raw devicectl udid
@@ -297,6 +305,7 @@ export class IosManager {
     // resolve to the same pending entry that awaitRunner registered.
     const key = iosUdidSlug(udid)
     const pending = this.pendingRunners.get(key)
+    const clock = msg.clockReady === true ? { clockReady: true as const } : {}
     if (!pending) {
       // A live session whose socket just closed: the runner re-dials with the
       // same token inside the grace window. Rebind its channel instead of
@@ -308,11 +317,11 @@ export class IosManager {
         // launch's session; it registers fresh below, replacing it.
         const byToken = typeof msg.token === "string" && msg.token !== "" && msg.token === ctx.grace.token
         if (byToken || (ctx.launchedBy === "device" && verifyRunnerProof(udid, msg))) {
-          ctx.channel.rebind(ws)
+          ctx.channel.rebind(ws, clock.clockReady ? performance.now() + this.registerTimeoutMs : undefined)
           this.runnerByWs.set(ws, { udid, channel: ctx.channel })
           this.settleGrace(ctx, true)
           const proof = byToken ? undefined : serverProof(udid, String(msg.nonce))
-          return proof ? { ok: true, contextId: ctx.descriptor.contextId, serverProof: proof } : { ok: true, contextId: ctx.descriptor.contextId }
+          return { ok: true, contextId: ctx.descriptor.contextId, ...clock, ...(proof ? { serverProof: proof } : {}) }
         }
         if (ctx.launchedBy === "device" || msg.launchedBy !== "device") {
           return { ok: false, error: msg.launchedBy === "device" ? PROOF_REJECTED : "ios runner token mismatch" }
@@ -324,14 +333,14 @@ export class IosManager {
     // A pending runner always carries a per-session token; reject any mismatch
     // outright (a runner dials in over a routable LAN IP, so this is the gate).
     if (msg.token !== pending.token) return { ok: false, error: "ios runner token mismatch" }
-    const channel = new RunnerChannel(ws)
+    const channel = new RunnerChannel(ws, undefined, clock.clockReady ? pending.deadline : undefined)
     this.runnerByWs.set(ws, { udid, channel })
     clearTimeout(pending.timer)
     this.pendingRunners.delete(key)
     // Only runners that save the connection report launchedBy; older ones ignore the secret.
     if (pending.savesConnection && msg.launchedBy === "mac") markDeviceStartReady(udid)
     pending.resolve(channel)
-    return { ok: true, contextId: iosContextId(udid) }
+    return { ok: true, contextId: iosContextId(udid), ...clock }
   }
 
   /**
@@ -345,10 +354,12 @@ export class IosManager {
     }
     if (!verifyRunnerProof(udid, msg)) return { ok: false, error: PROOF_REJECTED }
     const contextId = iosContextId(udid)
-    const ack: RunnerAck = { ok: true, contextId, serverProof: serverProof(udid, String(msg.nonce)) }
+    const clockDeadline = msg.clockReady === true ? performance.now() + this.registerTimeoutMs : undefined
+    const ack: RunnerAck = { ok: true, contextId, serverProof: serverProof(udid, String(msg.nonce)),
+      ...(clockDeadline !== undefined ? { clockReady: true } : {}) }
     if (this.quitRequested.delete(iosUdidSlug(udid))) {
       // `ios disable` ran while this runner was between sockets: accept it only to tell it to stop.
-      const channel = new RunnerChannel(ws)
+      const channel = new RunnerChannel(ws, undefined, clockDeadline)
       this.runnerByWs.set(ws, { udid, channel })
       // A microtask, so the quit follows the ack the daemon sends on return.
       queueMicrotask(() => {
@@ -367,7 +378,7 @@ export class IosManager {
     }
     const kind: IosDeviceKind = msg.kind === "simulator" ? "simulator" : "device"
     const descriptor = describeIosDevice({ udid, name: aliasForUdid(udid) ?? udid, kind, paired: true, developerMode: true })
-    const channel = new RunnerChannel(ws)
+    const channel = new RunnerChannel(ws, undefined, clockDeadline)
     const ctx: IosDeviceContext = {
       descriptor, channel, registry: new IosRefRegistry(), wdaPort: 0, tunnel: "none", procs: [],
       registeredAt: Date.now(), token: crypto.randomUUID(), launchedBy: "device",
@@ -394,11 +405,12 @@ export class IosManager {
     return true
   }
 
-  /** Route a runner's `{ id, result }` reply to its channel. Returns true if handled. */
-  handleRunnerMessage(ws: RunnerSocket, msg: { id?: string; result?: RunnerResult }): boolean {
+  /** Route runner messages on their registered socket. */
+  handleRunnerMessage(ws: RunnerSocket, msg: { type?: string; id?: string; result?: RunnerResult; elapsedMs?: unknown }): boolean {
     const rec = this.runnerByWs.get(ws)
     if (!rec) return false
-    if (msg.id && msg.result !== undefined) rec.channel.handleResponse(msg.id, msg.result)
+    if (msg.type === "ios-clock-ready") rec.channel.confirmClock(msg.elapsedMs)
+    else if (msg.id && msg.result !== undefined) rec.channel.handleResponse(msg.id, msg.result)
     return true
   }
 
@@ -485,11 +497,12 @@ export class IosManager {
     const prior = this.pendingRunners.get(key)
     if (prior) { clearTimeout(prior.timer); prior.reject(new Error("superseded by a newer enable")) }
     return new Promise<RunnerChannel>((resolve, reject) => {
+      const deadline = performance.now() + timeoutMs
       const timer = setTimeout(() => {
         this.pendingRunners.delete(key)
         reject(new Error(`InterceptorRunner did not register within ${Math.round(timeoutMs / 1000)}s`))
       }, timeoutMs)
-      this.pendingRunners.set(key, { token, savesConnection, resolve, reject, timer })
+      this.pendingRunners.set(key, { token, savesConnection, resolve, reject, timer, deadline })
     })
   }
 

@@ -168,17 +168,25 @@ function mergeMonEvents(primary: MonEvent[], secondary: MonEvent[]): MonEvent[] 
 
 /**
  * Takes the typed characters out of key events aimed at a field whose input events were recorded masked.
- * Recordings made before the recorder stopped writing those keystrokes spell the hidden value otherwise.
+ * Recordings made before the recorder stopped writing those keystrokes spell the hidden value otherwise. A field without a
+ * name looks like any other there, so a page's own shortcut can go with them: `leftOut` marks each one. The recorder of
+ * today says that a key is `safe`, and such a one stays. A hidden field in one recording says nothing about another.
  */
 export function withoutMaskedKeystrokes(events: MonEvent[]): MonEvent[] {
-  const target = (ev: MonEvent): string => `${ev.r || ev.tg || ""}:${ev.n || ""}`
+  const target = (ev: MonEvent): string => `${ev.sid ?? ""} ${ev.r || ev.tg || ""}:${ev.n || ""}`
   const masked = new Set(events.filter(ev => (ev.event === "input" || ev.event === "change") && typeof ev.v === "string" && ev.v.startsWith("***") && ev.v.endsWith("***")).map(target))
   if (!masked.size) return events
   return events.map(ev => {
-    if (ev.event !== "key" || !isTypedCharacter(ev.kc) || !masked.has(target(ev))) return ev
+    if (ev.event !== "key" || ev.safe === true || !isTypedCharacter(ev.kc) || !masked.has(target(ev))) return ev
     const { kc: _hidden, ...rest } = ev
-    return rest
+    return { ...rest, leftOut: true }
   })
+}
+
+/** What an export says about the keys it does not have. */
+export function leftOutNote(events: MonEvent[]): string | undefined {
+  const n = events.filter(ev => ev.leftOut === true).length
+  return n ? `${n} typed key${n === 1 ? "" : "s"} left out: this recording does not tell whether ${n === 1 ? "it was" : "they were"} part of a hidden value. A page's own one-key shortcut can be among them` : undefined
 }
 
 export function readMonEvents(filterSid?: string): MonEvent[] {
@@ -514,6 +522,8 @@ export function renderSession(sid: string, includeBodies = false): string {
   if (start?.ins) lines.push(`  instruction: ${start.ins}`)
   if (stop) lines.push(`  ended after ${((stop.dur || 0) / 1000).toFixed(3)}s  ${stop.evt}evt ${stop.mut}mut ${stop.net}net`)
   else lines.push(`  status: active`)
+  const note = leftOutNote(events)
+  if (note) lines.push(`  ${note}`)
   lines.push("")
   for (const ev of events) {
     if (ev.event === "mon_start" || ev.event === "mon_stop") continue
@@ -545,6 +555,8 @@ export function buildPlan(sid: string, includeSynthetic = false, includeBodies =
   lines.push(`# Replay plan for session ${sid}`)
   if (start?.ins) lines.push(`# Instruction: ${start.ins}`)
   lines.push(`# Generated at ${new Date().toISOString()}`)
+  const note = leftOutNote(events)
+  if (note) lines.push(`# ${note}`)
   lines.push("")
 
   if (start?.url) {
@@ -648,6 +660,16 @@ export function buildPlan(sid: string, includeSynthetic = false, includeBodies =
           break
         }
         const value = (ev.v as string) || ""
+        // A radio button or tick box is set, not typed into: text would overwrite the value its form sends.
+        if (role === "radio" || role === "checkbox" || role === "switch") {
+          const target = quoteArg(name ? `${role}:${name}` : ev.ref || "")
+          const last = lines.findLast(l => l.startsWith("interceptor ") && l !== "interceptor wait-stable")
+          if (k === "change" && last !== `interceptor click ${target}` && (name || ev.ref)) {
+            if (!name) lines.push(`# ref ${ev.ref} (no accessible name)`)
+            lines.push(`interceptor check ${target} ${value === "true"}`)
+          }
+          break
+        }
         // `--` ends the flags, so a value that starts with a dash is typed as text.
         const pushType = (target: string): void => {
           const head = `interceptor type ${quoteArg(target)}`
@@ -756,6 +778,18 @@ function withBodies(planText: string, sid: string): string {
   return planText.replace(/^# interceptor net log /gm, "interceptor net log ")
 }
 
+/** The word after stop, pause and resume names the recording. */
+function bySession(type: string, id: string | undefined): Action {
+  return { type, ...(id === undefined || id.startsWith("--") ? {} : { sessionId: id }) }
+}
+
+/** An extension from before recordings went by id takes whatever recording it finds, so the answer is compared. */
+export function otherSessionMessage(action: Action, result: { success: boolean; data?: unknown }): string | null {
+  const got = (result.data as { sessionId?: unknown } | undefined)?.sessionId
+  if (!result.success || !/^monitor_(stop|pause|resume)$/.test(action.type) || action.sessionId === undefined || got === action.sessionId) return null
+  return `this browser's extension is older than this command and does not go by the id: the ${action.type.slice("monitor_".length)} reached recording ${got}, not ${action.sessionId}. Update the extension (after an update: interceptor reload)`
+}
+
 export async function parseMonitorCommand(filtered: string[], jsonMode = false, useWs = false): Promise<Action | null> {
   const sub = filtered[1]
   if (!sub || sub === "help") {
@@ -818,11 +852,11 @@ export async function parseMonitorCommand(filtered: string[], jsonMode = false, 
           process.exit(1)
         }
       }
-      return { type: "monitor_stop" }
+      return bySession("monitor_stop", filtered[2])
     case "pause":
-      return { type: "monitor_pause" }
+      return bySession("monitor_pause", filtered[2])
     case "resume":
-      return { type: "monitor_resume" }
+      return bySession("monitor_resume", filtered[2])
     case "status":
       if (flagPresent(filtered, "--task")) {
         try {
@@ -1175,6 +1209,8 @@ export async function parseMonitorCommand(filtered: string[], jsonMode = false, 
       if (json) {
         const events = readMonEvents(sid)
         for (const ev of events) console.log(JSON.stringify(ev))
+        const note = leftOutNote(events)
+        if (note) console.error(`note: ${note}`)
         return null
       }
       console.log(renderSession(sid, wb))
@@ -1191,10 +1227,10 @@ const MONITOR_HELP = `interceptor monitor — record user sessions for agent rep
 
 Usage:
   interceptor monitor start [--instruction "<text>"] [--task "<task|taskId>"] [--mode human-observe|human-teach|agent-record|mixed] [--capture page-comm] [--reload] [--persist-bodies [<KB>]]
-  interceptor monitor stop [--task <taskId>] [--stop-sources]
+  interceptor monitor stop [<sessionId>] [--task <taskId>] [--stop-sources]
   interceptor monitor status [--task <taskId>]
-  interceptor monitor pause
-  interceptor monitor resume
+  interceptor monitor pause [<sessionId>]
+  interceptor monitor resume [<sessionId>]
   interceptor monitor repair --task <taskId> [--snapshot-sources] [--no-regenerate]
   interceptor monitor task attach <taskId> <sessionId>
   interceptor monitor task snapshot <taskId>
@@ -1213,7 +1249,8 @@ Usage:
 
 start    Begin recording on the active interceptor-group tab. --capture page-comm includes WebSocket/Beacon/BroadcastChannel events; --reload captures from page start.
          --task creates or attaches a durable task envelope before source capture starts.
-stop     End the active session and emit a summary.
+stop     End a session and emit a summary. stop, pause and resume take the sessionId that start printed, or --tab <id> for the
+         one on that tab. With neither they take the only session your group has, and refuse when there is not exactly one.
          --task stops the task envelope without deleting source session artifacts.
 status   Show active sessions and counts, or a task envelope when --task is present.
 pause    Pause emission temporarily (does not unhook listeners).

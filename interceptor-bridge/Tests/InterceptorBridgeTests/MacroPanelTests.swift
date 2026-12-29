@@ -18,7 +18,7 @@ final class MacroPanelTests: XCTestCase {
         func count(_ start: String) -> Int { lock.withLock { said.filter { $0.joined(separator: " ").hasPrefix(start) }.count } }
     }
 
-    private var folder = ""
+    private var folder = "", store = ""
     private var commands = Commands()
     private var live = LiveDomain(speak: SpeakDomain())
     private var panel: MacroPanel!
@@ -34,6 +34,8 @@ final class MacroPanelTests: XCTestCase {
         commands.answers = ["macro list": #"[{"name":"expenses","title":"File weekly expenses","steps":5}]"#, "macro records": #"{"bytes":0,"records":[]}"#, "macro use": "{}",
                             "live harnesses": "[]", "macro run": #"{"runId":"u1"}"#, "macro record start": #"{"id":"r1"}"#, "macro set": "{}", "macro record discard": "{}",
                             "macro record stop": #"{"id":"r1","title":"File an expense","name":"file-an-expense","by":"rules","steps":[{"n":1,"label":"Choose Meals"}]}"#]
+        store = "macro-\(UUID().uuidString)"
+        MacroPanel.store = UserDefaults(suiteName: store)!
         live = LiveDomain(speak: SpeakDomain())
         let run = commands
         panel = MacroPanel(live: live) { arguments, _, done in done(run.take(arguments)) }
@@ -45,6 +47,8 @@ final class MacroPanelTests: XCTestCase {
         LivePill.onScreen = true
         LivePill.pointer = { NSEvent.mouseLocation }
         MacroPanel.resultStays = 60
+        MacroPanel.store.removePersistentDomain(forName: store)
+        MacroPanel.store = .standard
         unsetenv("INTERCEPTOR_DATA_DIR")
         try? FileManager.default.removeItem(atPath: folder)
     }
@@ -444,6 +448,49 @@ final class MacroPanelTests: XCTestCase {
         XCTAssertEqual(panel.face, .note)
     }
 
+    func testAFinishingRecordingHasAStopThatEndsItOnlyWhenItHasGoneQuiet() throws {
+        let hangs = try child("trap '' TERM; while :; do sleep 1; done")
+        defer { kill(hangs.processIdentifier, SIGKILL) }
+        // So long that a busy machine does not reach it between two lines.
+        MacroPanel.deaf = 600
+        defer { MacroPanel.deaf = 10 }
+        try says("recording", "recording", id: "r1", pid: hangs.processIdentifier)
+        commands.answers["macro record stop"] = "!no answer"
+        panel.stop()
+        let finishing = try MacroActivity.read(["id": "r1", "kind": "recording", "pid": 2, "control": "", "phase": "finishing", "line": ""]).get()
+        XCTAssertEqual(MacroHeads.recording(finishing, now: 0, sure: false).tools, [.text("Stop", icon: "stop", action: "stop", style: .plain)])
+        settle(1.1)
+        panel.stop()
+        settle(0.3)
+        XCTAssertTrue(hangs.isRunning, "it spoke a moment ago")
+        MacroPanel.deaf = 0.5
+        settle(0.8)
+        panel.stop()
+        settle(1.4)
+        XCTAssertFalse(hangs.isRunning)
+    }
+
+    func testAPillThatIsMovedWhileItGrowsEndsAtItsFullSizeWhereItWasPut() throws {
+        try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, "nothing grows then")
+        let pill = LivePill(onPick: { _ in }, onClose: {}, onVoice: { _ in }), window = try XCTUnwrap(pill.content?.window)
+        // It has to be up to grow. Nobody sees it, and it takes no clicks.
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        pill.carry(MacroHeads.macros(), tray: NSView(), width: 580, height: 200)
+        settle(0.08)
+        let between = window.frame
+        XCTAssertLessThan(between.height, 250)
+        window.setFrameOrigin(NSPoint(x: between.minX + 30, y: between.minY - 40))
+        for wait in [0.0, 0.5] {
+            settle(wait)
+            XCTAssertEqual(window.frame.size, NSSize(width: 580, height: 250))
+            XCTAssertEqual(window.frame.maxY, between.maxY - 40, accuracy: 1)
+            XCTAssertEqual(window.frame.midX, between.midX + 30, accuracy: 1)
+        }
+    }
+
     func testAnotherAgentsDraftDoesNotOpenAReview() {
         panel.took(MacroDraft(id: "zz", title: "T", name: "t", steps: [MacroStep(n: 1, label: "x")]), id: "zz")
         XCTAssertEqual(panel.face, .closed)
@@ -461,6 +508,49 @@ final class MacroPanelTests: XCTestCase {
         XCTAssertEqual(commands.count("macro record start"), 1)
         XCTAssertEqual(panel.face, .setup)
         XCTAssertEqual(panel.model.problem, "the front window is Notes, which is not a connected browser")
+    }
+
+    func testRecordClosedAndPressedAgainWhileTheChoicesAreBeingSavedStartsOnce() {
+        _ = panel.open("record", record: nil)
+        settle()
+        panel.model.setup.describe.toggle()
+        panel.act(.record)
+        panel.close()
+        _ = panel.open("record", record: nil)
+        panel.act(.record)
+        XCTAssertEqual(panel.face, .starting)
+        settle()
+        XCTAssertEqual(commands.count("macro record start"), 1)
+    }
+
+    private func fields(_ view: NSView?) -> [NSTextField] {
+        guard let view else { return [] }
+        return ((view as? NSTextField).map { $0.isEditable ? [$0] : [] } ?? []) + view.subviews.flatMap { fields($0) }
+    }
+
+    func testAValueThatAnAccessibilityToolSetIsTheOneThatRuns() throws {
+        for count in [1, 3, 120] {
+            let id = "u\(count)", asked = (1...count).map { ["id": "f\($0)", "label": "Field \($0)", "value": "old \($0)"] }
+            try says("run", "running", id: id, ["ask": ["id": "q\(count)", "kind": "inputs", "line": "How much?", "yes": "Run", "fields": asked]])
+            // The first panel of a run takes its time.
+            var shown: [NSTextField] = []
+            for _ in 0..<50 where shown.count != count { settle(0.1); LivePill.current?.content?.layoutSubtreeIfNeeded(); shown = fields(LivePill.current?.content) }
+            XCTAssertEqual(shown.count, count)
+            let last = try XCTUnwrap(shown.first { $0.stringValue == "old \(count)" })
+            last.cell?.setAccessibilityValue("set by a tool")
+            XCTAssertEqual(last.stringValue, "set by a tool")
+            XCTAssertEqual(panel.model.values["f\(count)"], "old \(count)", "SwiftUI has not heard of it")
+            let before = orders.count
+            panel.act(.answer("yes", to: "q\(count)"))
+            let sent = try XCTUnwrap(orders.dropFirst(before).first)
+            let values = try XCTUnwrap((JSONSerialization.jsonObject(with: Data(sent.utf8)) as? [String: Any])?["values"] as? [String: String])
+            XCTAssertEqual(values["f\(count)"], "set by a tool")
+            if count > 1 { XCTAssertEqual(values["f1"], "old 1", "the others stay as they are") }
+            XCTAssertEqual(values.count, count)
+            over(id)
+            try says("run", "done", id: id)
+            settle(0.2)
+        }
     }
 
     func testNothingIsRecordedWithChoicesThatCouldNotBeSaved() {
@@ -521,5 +611,372 @@ final class MacroPanelTests: XCTestCase {
         XCTAssertEqual(slow.model.rows.map(\.name), ["expenses"])
         XCTAssertEqual(slow.face, .macros)
         XCTAssertEqual(try? FileManager.default.attributesOfItem(atPath: folder + "/tray.json")[.posixPermissions] as? Int, 0o600)
+    }
+
+    // MARK: what the agent shown is missing
+
+    private func setup(_ id: String, _ ids: [String], _ label: String, mcp: String, skills: String) -> String {
+        let missing = mcp == "missing" || skills == "missing"
+        return #"{"apps":[{"id":"\#(id)","ids":["\#(ids.joined(separator: "\",\""))"],"label":"\#(label)","missing":\#(missing),"mcp":{"state":"\#(mcp)"},"skills":{"state":"\#(skills)","there":0,"total":5,"yours":[]}}]}"#
+    }
+    private var words: [String] { [LivePill.current?.head?.eyebrow ?? "", LivePill.current?.head?.line ?? ""] }
+    private var offersAdd: Bool { LivePill.current?.head?.tools.contains(MacroHeads.add) == true }
+
+    /// Live is on, with these agents in the dropdown.
+    private func liveIsOn(_ selected: String) -> LivePill {
+        // Only the pill knows here that Live is on, so the panel asks for the agents as with Live off. An empty list would clear the dropdown.
+        commands.answers["live harnesses"] = "!not asked with Live on"
+        let pill = LivePill(onPick: { _ in }, onClose: {}, onVoice: { _ in }) // not one that a test before this left behind
+        pill.show()
+        pill.set(harnesses: [("claude", "Claude Code"), ("codex", "Codex"), ("grok", "Grok")], selected: selected)
+        pill.set(state: "idle", text: "")
+        settle()
+        return pill
+    }
+
+    /// Another agent in the dropdown, and it is up.
+    private func pick(_ agent: String, _ pill: LivePill) {
+        pill.select(agent)
+        pill.set(state: "thinking", text: "Starting…")
+        pill.set(state: "idle", text: "")
+        settle()
+    }
+
+    /// The app was started again: a new panel, which knows only what was kept.
+    private func startAgain(_ pill: LivePill, late: Late = Late()) {
+        let run = commands
+        panel = MacroPanel(live: live) { arguments, _, done in late.pass { done(run.take(arguments)) } }
+        LivePill.onMake?(pill)
+    }
+
+    /// Answers that come only when they are let go, in the order they were asked for.
+    private final class Late: @unchecked Sendable {
+        private let lock = NSLock()
+        private var waiting: [() -> Void] = [], holds = false
+        func hold() { lock.withLock { holds = true } }
+        func pass(_ answer: @escaping () -> Void) { if !lock.withLock({ if holds { waiting.append(answer) }; return holds }) { answer() } }
+        func letGo() { lock.withLock { holds = false; defer { waiting = [] }; return waiting }.forEach { $0() } }
+    }
+
+    /// Two apps in one answer of `setup status`.
+    private func both(_ one: String, _ two: String) -> String { String(one.dropLast(2)) + "," + String(two.dropFirst(9)) }
+
+    func testInTheTrayTheAgentShownGetsAnOfferAndAddDoesItOnce() throws {
+        commands.answers["live harnesses"] = #"[{"id":"claude","label":"Claude Code","installed":"/x/claude","selected":true}]"#
+        commands.answers["setup status"] = setup("claude", ["claude"], "Claude Code", mcp: "missing", skills: "missing")
+        commands.answers["setup install claude --json"] = "{}"
+        XCTAssertNil(panel.open("macros", record: nil))
+        settle(0.3)
+        XCTAssertEqual(panel.face, .macros, "the tray stays")
+        XCTAssertEqual(words, ["Claude Code", "Interceptor's tools and skills are missing"])
+        XCTAssertTrue(offersAdd)
+        XCTAssertEqual(LivePill.current?.mayHaveKeyboard, false, "an offer never gets the keyboard")
+        XCTAssertEqual(commands.count("setup install"), 0, "nothing happens before the person says so")
+
+        commands.answers["setup status"] = setup("claude", ["claude"], "Claude Code", mcp: "there", skills: "there")
+        LivePill.current?.onTool?("add")
+        LivePill.current?.onTool?("add")
+        settle(0.3)
+        XCTAssertEqual(commands.count("setup install claude --json"), 1)
+        XCTAssertEqual(words, ["Claude Code", "Added. Quit Claude Code and open it again."])
+        XCTAssertFalse(offersAdd)
+        LivePill.current?.onTool?("close")
+        settle()
+        XCTAssertEqual(panel.face, .closed)
+    }
+
+    func testWithLiveOnTheOfferWaitsIsKeptOffWhenDeclinedAndNeverTakesTheKeyboard() throws {
+        commands.answers["setup status"] = setup("claude", ["claude"], "Claude Code", mcp: "missing", skills: "there")
+        let pill = liveIsOn("claude")
+        XCTAssertEqual(words, ["Claude Code", "Interceptor's tools are missing"])
+        XCTAssertEqual(pill.mayHaveKeyboard, false)
+        settle(0.5)
+        XCTAssertTrue(offersAdd, "it waits for an answer")
+        // A run comes first, and the offer is still there after it.
+        try says("run", "running")
+        XCTAssertEqual(panel.face, .running)
+        over("u1")
+        try says("run", "done")
+        XCTAssertEqual(panel.face, .ended)
+        pill.onTool?("close")
+        XCTAssertTrue(offersAdd)
+        pill.onTool?("close")
+        XCTAssertNil(pill.head, "Not now")
+        for agent in ["codex", "claude"] { pick(agent, pill) }
+        XCTAssertNil(pill.head)
+        // Also after the app has started again.
+        startAgain(pill)
+        for agent in ["codex", "claude"] { pick(agent, pill) }
+        XCTAssertNil(pill.head)
+        XCTAssertGreaterThan(commands.count("setup status"), 1, "codex was looked at, claude was not asked about")
+    }
+
+    func testAnOfferIsAboutTheAgentShownAndTalkingPutsItAway() throws {
+        commands.answers["setup status"] = setup("chatgpt", ["chatgpt", "codex"], "ChatGPT and Codex", mcp: "missing", skills: "missing")
+        let pill = liveIsOn("grok")
+        XCTAssertNil(pill.head, "an agent that setup does not know")
+        // Not beside an agent that is not up: the reason is what counts there.
+        pill.select("codex")
+        pill.set(state: "error", text: "Codex is signed out. Sign in or pick another.")
+        settle()
+        XCTAssertNil(pill.head)
+        pick("codex", pill)
+        XCTAssertEqual(words, ["ChatGPT and Codex", "Interceptor's tools and skills are missing"])
+        pick("grok", pill)
+        XCTAssertNil(pill.head)
+        pill.set(harnesses: [("codex", "Codex"), ("chatgpt", "ChatGPT")], selected: "chatgpt")
+        pick("chatgpt", pill)
+        XCTAssertNil(pill.head, "one row, one offer")
+        startAgain(pill)
+        pick("codex", pill)
+        XCTAssertTrue(offersAdd)
+        pill.set(state: "listening", text: "")
+        settle()
+        XCTAssertNil(pill.head)
+    }
+
+    func testAnAnswerAboutTheAgentBeforeIsNotShownAndAddIsForTheOneThatIs() throws {
+        let codex = setup("chatgpt", ["chatgpt", "codex"], "ChatGPT and Codex", mcp: "missing", skills: "missing")
+        commands.answers["setup status"] = both(setup("claude", ["claude"], "Claude Code", mcp: "missing", skills: "there"), codex)
+        commands.answers["setup install"] = "!could not add MCP server"
+        let pill = liveIsOn("grok"), late = Late()
+        startAgain(pill, late: late)
+        pick("claude", pill)
+        XCTAssertTrue(offersAdd)
+        late.hold()
+        pill.onTool?("add")
+        settle()
+        XCTAssertEqual(words, ["Claude Code", "Adding…"])
+        pick("codex", pill)
+        XCTAssertNil(pill.head, "what is being added to Claude Code does not stand beside Codex")
+        late.letGo()
+        settle(0.3)
+        XCTAssertEqual(words, ["ChatGPT and Codex", "Interceptor's tools and skills are missing"])
+        pill.onTool?("add")
+        settle(0.3)
+        XCTAssertEqual([commands.count("setup install claude"), commands.count("setup install chatgpt")], [1, 1])
+        // Still missing where it was not shown: it is said when that agent is back.
+        pick("claude", pill)
+        XCTAssertEqual(words, ["Claude Code", "Interceptor's tools are missing"])
+    }
+
+    func testAnOfferNeverCoversWordsOfLive() throws {
+        commands.answers["setup status"] = setup("claude", ["claude"], "Claude Code", mcp: "missing", skills: "missing")
+        let pill = liveIsOn("grok")
+        // Up, but with something to say first.
+        pill.select("claude")
+        pill.set(state: "idle", text: "Codex is signed out, so this is Claude Code.")
+        settle()
+        XCTAssertNil(pill.head)
+        XCTAssertNil(panel.open("macros", record: nil))
+        settle()
+        XCTAssertFalse(offersAdd, "not in the tray either")
+        panel.close()
+        pill.set(state: "idle", text: "")
+        settle()
+        XCTAssertTrue(offersAdd)
+        for (state, text) in [("idle", "Say that again for Claude Code"), ("idle", "Apple transcribes what you say: this language is not on-device"), ("error", "Claude Code is signed out. Sign in or pick another."), ("thinking", "Starting…")] {
+            pill.set(state: state, text: text)
+            settle()
+            XCTAssertNil(pill.head, text)
+            pill.set(state: "idle", text: "")
+            settle()
+            XCTAssertTrue(offersAdd, "it waits: \(text)")
+        }
+        // The same for what came of a press.
+        commands.answers["setup install claude"] = "{}"
+        commands.answers["setup status"] = setup("claude", ["claude"], "Claude Code", mcp: "there", skills: "there")
+        pill.onTool?("add")
+        pill.set(state: "idle", text: "Here is your answer.")
+        settle(0.3)
+        XCTAssertNil(pill.head)
+        pill.set(state: "idle", text: "")
+        settle()
+        XCTAssertEqual(words, ["Claude Code", "Added. Close Live and open it again to use it."])
+    }
+
+    /// What a person sees on the pill: the words and the buttons that are not hidden.
+    private func seen(_ pill: LivePill) -> [String] {
+        func labels(_ view: NSView) -> [String] {
+            if view.isHidden { return [] }
+            let own = (view as? NSTextField)?.stringValue ?? (view is NSControl ? view.accessibilityLabel() ?? "" : "")
+            return (own.isEmpty ? [] : [own]) + view.subviews.flatMap(labels)
+        }
+        return pill.content.map(labels) ?? []
+    }
+
+    func testWithLiveOnTheAgentsAreAlwaysThereAndItsWordsNeverStandBesideAnOffersButtons() throws {
+        // The pill as Live has it with nothing else on it.
+        commands.answers["setup status"] = "!no answer"
+        let rest = liveIsOn("claude")
+        rest.set(state: "idle", text: "At rest")
+        let resting = seen(rest)
+        XCTAssertTrue(Set(["At rest", "Agent", "Macros"]).isSubset(of: resting), "\(resting)")
+        let missing = setup("claude", ["claude"], "Claude Code", mcp: "missing", skills: "missing")
+        commands.answers["setup status"] = missing
+        commands.answers["setup install claude"] = "{}"
+        let late = Late(), pill = liveIsOn("grok")
+        startAgain(pill, late: late)
+        pick("claude", pill)
+        /// The offer's own words with the agents beside them, and then Live's words, in the same moment, with Live's own buttons.
+        func check(_ line: String, add: Bool, after what: String) {
+            settle(0.2)
+            XCTAssertTrue(seen(pill).contains(line), "\(line): \(seen(pill))")
+            XCTAssertTrue(seen(pill).contains("Agent"), "\(what): no agents to pick from")
+            XCTAssertEqual(seen(pill).contains("Add"), add, what)
+            for (state, text) in [("error", "Claude Code is signed out. Sign in or pick another."), ("idle", "Here is your answer."), ("working", "interceptor open")] {
+                pill.set(state: state, text: text)
+                XCTAssertEqual(seen(pill), resting.map { $0 == "At rest" ? text : $0 }, "\(what), \(state)")
+            }
+            pill.set(state: "idle", text: "")
+            XCTAssertTrue(seen(pill).contains(line), "\(what): it comes back")
+        }
+        check("Interceptor's tools and skills are missing", add: true, after: "the offer")
+        late.hold()
+        pill.onTool?("add")
+        check("Adding…", add: false, after: "a press")
+        for (mcp, skills, line, add) in [("missing", "missing", "That did not work. Try once more.", true), ("there", "missing", "Tools added, skills not. Open Live again.", true),
+                                         ("there", "there", "Added. Close Live and open it again to use it.", false)] {
+            commands.answers["setup status"] = setup("claude", ["claude"], "Claude Code", mcp: mcp, skills: skills)
+            late.letGo()
+            check(line, add: add, after: line)
+            // Pressed again: the next answer comes when it is let go.
+            if add { late.hold(); pill.onTool?("add"); settle() }
+        }
+    }
+
+    func testEveryWordAboutAnInstallHasTheAgentsBesideIt() throws {
+        func app(_ mcp: String, _ skills: String, _ there: Int) throws -> SetupApp {
+            try JSONDecoder().decode(SetupApp.self, from: Data(#"{"id":"claude","ids":["claude"],"label":"Claude Code","missing":\#(mcp == "missing" || skills == "missing"),"mcp":{"state":"\#(mcp)"},"skills":{"state":"\#(skills)","there":\#(there)}}"#.utf8))
+        }
+        for before in [try app("missing", "missing", 0), try app("missing", "there", 5), try app("there", "missing", 2)] {
+            XCTAssertTrue(MacroHeads.offer(before).tools.contains(.agents))
+            var after: [SetupApp?] = [nil]
+            for mcp in ["there", "missing", "yours", "unreadable"] { for skills in ["there", "missing", "yours", "unavailable"] { for there in [0, 3, 5] { after.append(try app(mcp, skills, there)) } } }
+            for now in after { for live in [true, false] {
+                let head = MacroHeads.added(before, now: now, live: live)
+                XCTAssertTrue(head.tools.contains(.agents), head.line)
+                // "Added." alone is said only when every part that was missing is there.
+                if head.line.hasPrefix("Added.") { for (was, part) in [(before.mcp, now?.mcp), (before.skills, now?.skills)] where was?.state == "missing" { XCTAssertEqual(part?.isThere, true, head.line) } }
+            } }
+        }
+    }
+
+    /// Live does not start Claude, so closing Live would not make Claude load anything. And only its Code tab loads skills.
+    func testForClaudeItIsClaudeThatIsOpenedAgain() throws {
+        func app(_ mcp: String, _ skills: String) throws -> SetupApp {
+            try JSONDecoder().decode(SetupApp.self, from: Data(#"{"id":"claude-desktop","ids":["claude-desktop"],"label":"Claude","missing":true,"mcp":{"state":"\#(mcp)"},"skills":{"state":"\#(skills)","there":0,"onlyIn":"Code tab"}}"#.utf8))
+        }
+        let before = try app("missing", "missing")
+        XCTAssertEqual(MacroHeads.offer(before).line, "Interceptor's tools and skills (Code tab) are missing")
+        for live in [true, false] {
+            XCTAssertEqual(MacroHeads.added(before, now: try app("there", "there"), live: live).line, "Added. Quit Claude and open it again.")
+            XCTAssertEqual(MacroHeads.added(before, now: try app("there", "missing"), live: live).line, "Tools added, skills not. Quit and reopen Claude.")
+            XCTAssertEqual(MacroHeads.added(before, now: try app("missing", "there"), live: live).line, "Skills added, tools not. Quit and reopen Claude.")
+        }
+    }
+
+    func testALiveThatComesToAnOfferInTheTrayTakesTheLine() throws {
+        commands.answers["setup status"] = setup("claude", ["claude"], "Claude Code", mcp: "missing", skills: "missing")
+        let pill = liveIsOn("claude")
+        pill.close()
+        settle()
+        XCTAssertTrue(offersAdd, "with Live off it stays")
+        pill.set(state: "thinking", text: "Starting Interceptor Live…")
+        pill.show()
+        settle()
+        XCTAssertNil(pill.head)
+    }
+
+    func testNothingIsOfferedForACodexWhoseFolderIsNotSeenFromHere() throws {
+        commands.answers["setup status"] = both(setup("claude", ["claude"], "Claude Code", mcp: "missing", skills: "there"), setup("chatgpt", ["chatgpt", "codex"], "ChatGPT and Codex", mcp: "missing", skills: "missing"))
+        let pill = liveIsOn("grok")
+        pill.ownCodexHome = true
+        for agent in ["codex", "chatgpt"] {
+            pill.set(harnesses: [("codex", "Codex"), ("chatgpt", "ChatGPT"), ("claude", "Claude Code")], selected: agent)
+            pick(agent, pill)
+            XCTAssertNil(pill.head, agent)
+            pill.onTool?("add")
+        }
+        settle()
+        XCTAssertEqual(commands.count("setup install"), 0)
+        pick("claude", pill)
+        XCTAssertTrue(offersAdd)
+    }
+
+    func testAnAgentThatHasEverythingOrAnAnswerThatDoesNotComeMakesNoOffer() throws {
+        commands.answers["setup status"] = setup("claude", ["claude"], "Claude Code", mcp: "yours", skills: "yours")
+        let pill = liveIsOn("claude")
+        XCTAssertNil(pill.head)
+        for _ in 1...3 { pick("claude", pill) }
+        XCTAssertEqual(commands.count("setup status"), 1, "not asked again after every reply")
+        commands.answers["setup status"] = "!interceptor stopped with code 1"
+        pick("codex", pill)
+        XCTAssertNil(pill.head)
+    }
+
+    func testOnlyWhatIsThereAfterwardsIsCalledAdded() throws {
+        func app(_ mcp: String, _ skills: String, _ there: Int = 0) throws -> SetupApp {
+            let missing = mcp == "missing" || skills == "missing"
+            return try JSONDecoder().decode(SetupApp.self, from: Data(#"{"id":"claude","ids":["claude"],"label":"Claude Code","missing":\#(missing),"mcp":{"state":"\#(mcp)"},"skills":{"state":"\#(skills)","there":\#(there)}}"#.utf8))
+        }
+        let before = try app("missing", "missing")
+        for (now, line, again) in [(try app("there", "there", 5), "Added. Quit Claude Code and open it again.", false), (try app("there", "yours", 4), "Added. Quit Claude Code and open it again.", false),
+                                   (try app("missing", "missing"), "That did not work. Try once more.", true), (try app("unreadable", "missing"), "That did not work. Try once more.", true),
+                                   (try app("unreadable", "yours"), "Its settings file could not be read", false), (try app("yours", "yours"), "What is there is your own, and it stays", false),
+                                   // A part of it is there: both are said, and that the app has to be opened again.
+                                   (try app("there", "missing"), "Tools added, skills not. Open it again.", true), (try app("there", "missing", 4), "Tools added, not all skills. Open it again.", true),
+                                   (try app("missing", "there", 5), "Skills added, tools not. Open it again.", true), (try app("unreadable", "there", 5), "Skills added, tools not. Open it again.", false),
+                                   (try app("yours", "there", 5), "Skills added, tools are yours. Open it again.", false), (try app("there", "yours"), "Tools added, skills are yours. Open it again.", false),
+                                   (try app("missing", "missing", 4), "Some skills added, tools not. Open it again.", true),
+                                   (nil, "It is not known whether that worked", true)] as [(SetupApp?, String, Bool)] {
+            let head = MacroHeads.added(before, now: now, live: false)
+            XCTAssertEqual(head.line, line)
+            XCTAssertEqual(head.tools.contains(MacroHeads.add), again, line)
+            XCTAssertEqual(MacroHeads.added(before, now: now, live: true).line.contains("Open Live again") || head.line.hasPrefix("Added"), line.contains("Open it") || line.hasPrefix("Added"), line)
+        }
+        XCTAssertEqual(MacroHeads.added(try app("there", "missing", 3), now: try app("there", "missing", 4), live: true).line, "Some skills added, not all skills. Open Live again.")
+        XCTAssertEqual(MacroHeads.added(try app("there", "missing", 4), now: try app("there", "missing", 4), live: true).line, "That did not work. Try once more.")
+    }
+
+    func testWhenOnlyTheLookAfterItFailsTheInstallsOwnAnswerCounts() throws {
+        let missing = setup("claude", ["claude"], "Claude Code", mcp: "missing", skills: "there")
+        let there = setup("claude", ["claude"], "Claude Code", mcp: "there", skills: "there").dropFirst(9).dropLast(2)
+        for (answer, line, add) in [(#"{"app":\#(there),"added":["MCP server"],"failed":[],"reopen":true}"#, "Added. Close Live and open it again to use it.", false),
+                                    ("!could not add MCP server", "It is not known whether that worked", true)] {
+            commands.answers["setup status"] = missing
+            commands.answers["setup install claude"] = answer
+            let pill = liveIsOn("grok"), late = Late()
+            startAgain(pill, late: late)
+            pick("claude", pill)
+            XCTAssertTrue(offersAdd)
+            late.hold()
+            pill.onTool?("add")
+            settle()
+            commands.answers["setup status"] = "!interceptor stopped with code 1"
+            late.letGo()
+            settle(0.3)
+            XCTAssertEqual(words, ["Claude Code", line])
+            XCTAssertEqual(offersAdd, add, line)
+        }
+    }
+
+    func testAnInstallThatDidNotWorkSaysSoAndCanBeTriedAgain() throws {
+        commands.answers["setup status"] = setup("claude", ["claude"], "Claude Code", mcp: "missing", skills: "there")
+        commands.answers["setup install claude"] = "!could not add MCP server: /Users/x/.claude.json"
+        let pill = liveIsOn("claude")
+        pill.onTool?("add")
+        settle(0.3)
+        XCTAssertEqual(words, ["Claude Code", "That did not work. Try once more."])
+        XCTAssertEqual(commands.count("setup install"), 1, "not sent a second time by itself")
+        XCTAssertTrue(offersAdd)
+        // No answer from the install, but it is there: that is what counts.
+        commands.answers["setup status"] = setup("claude", ["claude"], "Claude Code", mcp: "there", skills: "there")
+        pill.onTool?("add")
+        settle(0.3)
+        XCTAssertEqual(words, ["Claude Code", "Added. Close Live and open it again to use it."])
+        pill.onTool?("close")
+        XCTAssertNil(pill.head)
+        XCTAssertNil(MacroPanel.store.stringArray(forKey: "setupDeclined"), "only the X on the offer itself is a no")
     }
 }

@@ -5,7 +5,7 @@
 // never touches the developer's own /tmp/interceptor.* or port 19222.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { spawn } from "bun"
-import { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { probeDaemonHealth } from "../shared/daemon-health"
@@ -24,6 +24,8 @@ const PID = join(TEMP, "interceptor.pid")
 const LOCK = join(TEMP, "interceptor.lock")
 const LOG = join(TEMP, "interceptor.log")
 const UNIX = process.platform !== "win32"
+const OLD_LINE = "a line an older version wrote\n"
+const OVER_LIMIT = OLD_LINE.repeat(Math.ceil(11 * 1024 * 1024 / OLD_LINE.length))
 
 let daemon: ReturnType<typeof spawn> | null = null
 
@@ -55,6 +57,7 @@ async function health() {
 }
 
 beforeAll(async () => {
+  writeFileSync(LOG, OVER_LIMIT)
   daemon = spawn({ cmd: ["bun", "run", "daemon/index.ts", "--", "--standalone"], env: ENV, stdin: "ignore", stdout: "ignore", stderr: "ignore" })
   const ready = await waitFor(() => files().sock && files().pid && files().lock)
   if (!ready) throw new Error(`isolated daemon never became ready; log:\n${existsSync(LOG) ? readFileSync(LOG, "utf-8") : "(no log)"}`)
@@ -85,6 +88,19 @@ describe("daemon runtime-file ownership and self-heal", () => {
     expect(run.stderr).not.toContain("spawning")
     expect(run.stderr).not.toContain("daemon failed to start")
     expect(run.code).toBe(0)
+  })
+
+  test("a log over the limit begins anew with the daemon and is cut to its newest lines while it runs", async () => {
+    expect(readFileSync(LOG, "utf-8")).not.toContain(OLD_LINE)
+    expect(readFileSync(LOG, "utf-8")).toContain("ws server listening")
+    appendFileSync(LOG, OVER_LIMIT + "the newest line\n")
+    expect((await cli("contexts")).code).toBe(0)
+    const log = readFileSync(LOG, "utf-8")
+    expect(log.length).toBeLessThan(6 * 1024 * 1024)
+    expect(log.length).toBeGreaterThan(4 * 1024 * 1024)
+    expect(log.startsWith(OLD_LINE)).toBe(true)
+    expect(log).toContain("the newest line\n[")
+    expect(log).toMatch(/cli request: \S+ \{"type":"contexts"/)
   })
 
   test("a stale pid file does not make the CLI wipe or replace the live daemon", async () => {
@@ -134,15 +150,18 @@ describe("daemon runtime-file ownership and self-heal", () => {
 
   test("a standalone duplicate that loses the port gate leaves the winner's files alone", async () => {
     const winner = daemon!.pid
+    const loserLog = join(TEMP, "loser.log")
+    writeFileSync(loserLog, OVER_LIMIT)
     const loser = spawn({
       cmd: ["bun", "run", "daemon/index.ts", "--", "--standalone"],
-      env: { ...ENV, INTERCEPTOR_PID_PATH: join(TEMP, "loser.pid") },
+      env: { ...ENV, INTERCEPTOR_PID_PATH: join(TEMP, "loser.pid"), INTERCEPTOR_LOG_PATH: loserLog },
       stdin: "ignore", stdout: "ignore", stderr: "ignore",
     })
     const timer = setTimeout(() => loser.kill(), 15_000)
     const code = await loser.exited
     clearTimeout(timer)
     expect(code).toBe(0)
+    expect(statSync(loserLog).size).toBeGreaterThan(OVER_LIMIT.length) // written to, never cut
     expect(files()).toEqual({ sock: true, pid: true, lock: true })
     expect(pidOnDisk()).toBe(winner)
     expect((await health()).pid).toBe(winner)

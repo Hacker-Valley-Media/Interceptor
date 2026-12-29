@@ -6,6 +6,8 @@ const safariEntry = readFileSync(`${root}/extension/src/background-safari.ts`, "
 const router = readFileSync(`${root}/extension/src/background/router.ts`, "utf-8")
 const verifier = readFileSync(`${root}/scripts/verify-safari-extension.swift`, "utf-8")
 const buildScript = readFileSync(`${root}/scripts/build.sh`, "utf-8")
+const safariBuildScript = readFileSync(`${root}/scripts/build.sh`, "utf-8")
+const safariProject = readFileSync(`${root}/safari/InterceptorSafari/InterceptorSafari.xcodeproj/project.pbxproj`, "utf-8")
 const safariPackagingScript = readFileSync(`${root}/scripts/build-safari.sh`, "utf-8")
 const safariPostinstall = readFileSync(`${root}/scripts/release/postinstall-safari`, "utf-8")
 const containingAppPage = readFileSync(
@@ -99,4 +101,13 @@ describe("Safari background bootstrap guardrails", () => {
     expect(containingAppPage).toContain("interceptor contexts")
     expect(containingAppPage).toContain("Safari requires you to approve")
   })
+})
+
+test("the Xcode project lists every file and folder of Safari's copy, for it leaves out the rest without a word", () => {
+  const build = safariBuildScript.slice(safariBuildScript.indexOf("build_extension_safari() {"), safariBuildScript.indexOf("build_host() {"))
+  const made = new Set(Array.from(build.matchAll(/extension\/dist-safari\/([\w-]+(?:\.\w+)?)/g), (m) => m[1]))
+  const phases = safariProject.slice(safariProject.indexOf("/* Begin PBXResourcesBuildPhase section */"), safariProject.indexOf("/* End PBXResourcesBuildPhase section */")).split("isa = PBXResourcesBuildPhase;")
+  const listed = new Set(Array.from(phases.find((phase) => phase.includes("manifest.json in Resources"))!.matchAll(/\/\* (\S+) in Resources \*\//g), (m) => m[1]))
+  expect(made.has("fonts") && made.has("manifest.json")).toBe(true)
+  expect([...listed].sort()).toEqual([...made].sort())
 })

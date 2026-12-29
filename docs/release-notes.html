@@ -27,6 +27,100 @@
 </head>
 <body>
 <main>
+  <section data-sparkle-version="2.1.37">
+    <h2>Interceptor 2.1.37</h2>
+    <time datetime="2026-12-27">December 27, 2026</time>
+    <h3>Add Interceptor to your AI apps with one click</h3>
+    <ul>
+      <li>Click the Interceptor icon in your browser. The popup now lists the AI apps on your computer, such as Claude, ChatGPT, Claude Code, Codex and Cursor. For each one it shows whether Interceptor’s tools and skills are there. Press <strong>Add what is missing</strong>, then quit those apps and open them again. You do not need a terminal.</li>
+      <li>What is yours stays yours. A skill, a link or an Interceptor entry that you made yourself is not replaced, and the popup marks it as your own.</li>
+      <li>In the Claude app, the skills are for its Code tab.</li>
+      <li>On a Mac with the Full install, the Interceptor Live pill offers the same for the agent you picked. It asks once, and “Not now” is remembered.</li>
+      <li>When the popup cannot add anything, it says why and what helps. In a terminal, <code>interceptor setup</code> lists your AI apps too, and <code>interceptor setup install &lt;app&gt;</code> adds what that app is missing. It goes by the settings of that terminal: with a <code>CODEX_HOME</code> that is set only there, its list can differ from the popup’s.</li>
+    </ul>
+    <h3>Interceptor Live</h3>
+    <ul>
+      <li>You can talk to the Claude app for the Mac, in its Chat tab. Pick Claude in the pill’s dropdown. If Claude is not open, the pill has a button that opens it. Live then starts a new chat there and stays in it, also while other windows cover Claude. For that, macOS wants <code>interceptor-bridge</code> turned on in its settings, and the pill has a button that opens the right page.</li>
+      <li>When Claude asks whether it may use Interceptor, Live allows it once. Any other question is yours to answer in Claude. Live never writes in another chat, and never over words of yours in the message box.</li>
+      <li>You can talk to the ChatGPT app for the Mac. Pick ChatGPT in the pill’s dropdown. The app does not have to be open, and each start is a new chat, named “Interceptor Live” and your first words.</li>
+      <li>When Claude Code, Claude, Codex or ChatGPT is signed out, the pill says so in plain words. If you have not chosen an agent, Live takes the next one and shows you which. An agent you chose is never swapped for another.</li>
+    </ul>
+    <h3>Your settings files are safer</h3>
+    <ul>
+      <li><code>interceptor mcp install</code> changes only its own entry. Some valid Codex settings used to come out broken. A file that it cannot change without losing something else now stays as it is, and the command says so. A linked file stays a link, and a private file stays private.</li>
+      <li><code>interceptor mcp install</code> also finds the Claude app on Windows and Linux.</li>
+      <li><code>interceptor skills adopt</code> keeps a file of yours that has the name of a skill, as it already kept a folder. With <code>--force</code> it still replaces it.</li>
+    </ul>
+  </section>
+  <section data-sparkle-version="2.1.36">
+    <h2>Interceptor 2.1.36</h2>
+    <time datetime="2026-12-26">December 26, 2026</time>
+    <h3>Saved passwords and browsers</h3>
+    <ul>
+      <li>In a browser where Interceptor’s extension is older than this version, or not registered with Interceptor, a saved password needs your approval first. <code>interceptor contexts --verbose</code> and <code>interceptor diagnose</code> name such a browser and say what to do.</li>
+      <li>On a Mac the installer now registers Interceptor for every browser and every profile, with Edge, Vivaldi, Arc and Chromium as well as Chrome and Brave.</li>
+    </ul>
+    <h3>What you type stays out of the log</h3>
+    <ul>
+      <li>Interceptor’s own log used to hold the text of an ordinary <code>type</code>, <code>select</code>, <code>eval</code>, clipboard write or <code>macro run --set</code>, also when it went into a password field. The log now says what was done and where, and not what you typed. The first start after this update empties a log that is over 10 MB. A smaller one keeps its old lines: if you typed a password without <code>--secret</code> before, delete the file <code>interceptor.log</code> in your temporary folder once: <code>$TMPDIR/interceptor.log</code> on a Mac, <code>%TEMP%\interceptor.log</code> on Windows, and on Linux in <code>$TMPDIR</code> if that is set, else in <code>$XDG_RUNTIME_DIR</code>, else in <code>/tmp</code>. Interceptor can go on running; it starts a new file.</li>
+      <li>The log has a size limit of 10 MB now.</li>
+      <li>A value sent with <code>--secret</code> no longer shows in the extension's own developer console.</li>
+    </ul>
+    <h3>An update takes effect when you restart the browser</h3>
+    <ul>
+      <li>Until now a browser such as Chrome or Brave could go on running the background part of the old version after an update, also after a restart, while Interceptor named the new version. This update replaces it at the next start of the browser, also where the old one is stuck today.</li>
+      <li><code>interceptor status --verbose</code> and <code>diagnose</code> say when a browser still runs an old background part, and a refused <code>tab keepalive</code> names <code>interceptor reload</code>.</li>
+    </ul>
+    <h3>Recordings</h3>
+    <ul>
+      <li><code>interceptor monitor stop</code>, <code>pause</code> and <code>resume</code> act on the recording you name. They could end another agent's recording. With none named they act on the only recording your own tab group started; with more than one, or none of yours, they list what is going on and touch none.</li>
+      <li>A late update to a recording can no longer bring it back after you discard it. On Windows, you can also discard a recording if its recorder stopped unexpectedly.</li>
+      <li>A recording of a page keeps the keys that are shortcuts there, such as <code>j</code> or <code>?</code>, also when the page has a password field. From a recording made before, they are still left out when they could be part of a hidden value, and the export says how many.</li>
+      <li>After you film a running <code>interceptor macos stream</code>, the stream has its own picture size and rate again.</li>
+      <li>An exported plan no longer types into a radio button or a tick box, which made a form send the wrong value. A switch that a page draws itself is replayed when you clicked it. When you turned it with a key or through its label, the replay stops at that step; look at the switch before you go on.</li>
+    </ul>
+    <h3>Macros</h3>
+    <ul>
+      <li>A macro asks before it presses a button that has no name, such as a bare trash icon. A macro saved before this version asks only where its step still says “without a name”; record it again to be sure. <code>interceptor macro set &lt;name&gt; --no-ask &lt;step&gt;</code> turns the question off for one step. A run with nobody there stops at it with exit code 3.</li>
+      <li>In a list that takes several choices, a new macro picks exactly the ones you picked. It used to pick the first one only. <code>interceptor select</code> takes several choices too. Record older macros again.</li>
+      <li>Arrow keys in a list are one step. In a list of the browser it is the choice you ended on. In a list that the page draws, the presses are sent one by one, and <code>interceptor keys ArrowDown --times 3</code> does that on its own.</li>
+      <li>When a form refused your Enter, because a field was empty for example, the macro lets the form check itself at that step and never sends it. The command for it is <code>interceptor act &lt;ref&gt; --keys Enter --validate</code>.</li>
+      <li>A click in the browser’s own bar, such as New Tab, right after a click in the page is a step now.</li>
+      <li>The last letters you type into a field of a Mac app are no longer missing when you go on quickly.</li>
+      <li>A value that an accessibility tool puts into a field at the start of a run is the one that runs.</li>
+      <li>Record pressed, closed and pressed again starts one recording, not two.</li>
+      <li><code>interceptor macro</code> takes <code>--flag=value</code>, and flags before its subcommand.</li>
+      <li>If you click in a text or search field and press Enter without typing, a new macro records the click. If Enter submitted a plain form without a submit button, the macro asks before submitting it again. Record older macros again to capture that step.</li>
+      <li>A macro recorded in one browser asks once before it runs in another one, and with nobody there it stops with exit code 3. <code>interceptor macro set &lt;name&gt; --no-browser</code> turns the question off.</li>
+      <li><code>interceptor macro run --from &lt;n&gt;</code> goes on only in the tab the failed run left. In another tab it stops and says so; <code>--tab &lt;id&gt;</code> names the tab you mean.</li>
+      <li>In a Mac app, a control is found by its exact name however many longer names contain it. When two controls have that same name, the command says so instead of pressing the first one.</li>
+      <li>Two macros in one tab group no longer mix their pages. When a run was asleep, for example with the lid closed, and another run took its tab group meanwhile, the step it had already started is refused instead of pressing a button on the other run’s page.</li>
+      <li>An app you open during a full-screen recording is listened to like the others, so what you type there has its field’s name.</li>
+      <li>A macro whose file has a mistake stays in the list, with the reason.</li>
+      <li>Many values at the start of a run scroll, so Run and Stop stay on the screen. The pill keeps its Stop button while a recording is finishing, and keeps its full size when you move it while it grows.</li>
+      <li>When you click something without a name in a Mac app, the picture of that step marks what you clicked, not the whole window.</li>
+    </ul>
+    <h3>Pages and Mac apps</h3>
+    <ul>
+      <li>When <code>act</code> detects a page change, it waits for the new page to finish parsing or for the wait to time out. This also covers pages served by a service worker.</li>
+      <li>Reading a page with a deeply nested hidden block no longer takes seconds.</li>
+      <li><code>scroll &lt;ref&gt;</code> checks whether a container hides the control, also when the container is moved, turned, scaled or zoomed. In a container with a <code>container-type</code> it can still call a control hidden that keeps a fixed place on the screen.</li>
+      <li>Numbers in a box that the page calls “gutter”, such as free seats, rooms or years, stay in the text of the page. Line numbers beside code are still left out.</li>
+      <li>When a page can ask more than one question, <code>act &lt;ref&gt; --dialog accept --dialog-match "Delete row"</code> answers only the one that contains these words. Any other one is left to the browser and listed as left alone. Without <code>--dialog-match</code> each question still gets your answer.</li>
+      <li><code>focus</code>, <code>hover</code> and <code>drag</code> take a role and a name, as <code>click</code> does.</li>
+      <li><code>interceptor macos type</code> with a named field takes its flags in any place. Behind the name they used to be typed into the field.</li>
+      <li>On Windows, <code>interceptor group prune</code> touches only the window it clicked. With a second window open it could delete another saved group. If it says that a saved tab group menu is already open, close that menu and run it again. On Linux it never deleted anything on a real desktop; it now names the groups, leaves the browser alone and tells you how to delete them by hand.</li>
+      <li>A <code>--trusted</code> click right after a tab was opened is no longer refused now and then.</li>
+      <li>On a Mac, <code>--trusted</code> clicks and typing now reach a tab in the background while you work in the same browser. When the browser does not take them, nothing is sent and the answer says so.</li>
+      <li><code>act &lt;field&gt; --keys Enter --submit</code> sends a form that has a button. It used to say ok and send nothing.</li>
+      <li><code>act</code> also sees a change that a page in a background tab makes a little later.</li>
+      <li>The list of questions that <code>act --dialog</code> answered can no longer be changed by the page. When more than one question got your answer, one line says so.</li>
+      <li><code>interceptor reload</code> is refused in Safari and says what helps there. It used to take Safari’s connection down.</li>
+      <li>A picture taken as one of several desktop steps over MCP comes with its size, scale and path in words.</li>
+      <li>On a Mac, the installer leaves a new helper alone that starts while it cleans up after the old one.</li>
+      <li>With the updated iPhone runner and daemon, a slow start of the connection no longer shortens every later command. When the phone refuses a command as expired although time is left, Interceptor checks the phone’s clock once more and sends the command again only if the clock was off.</li>
+    </ul>
+  </section>
   <section data-sparkle-version="2.1.35">
     <h2>Interceptor 2.1.35</h2>
     <time datetime="2026-12-23">December 23, 2026</time>

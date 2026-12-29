@@ -694,11 +694,20 @@ final class MonitorDomain: DomainHandler, @unchecked Sendable {
         Platform.appendMonitorEvent(sid: s.id, event: event, data: enriched, shared: !runtime.skipTalking)
     }
 
-    private func attachIfNew(runtime: MonitorRuntime, pid: pid_t) {
+    func attachIfNew(runtime: MonitorRuntime, pid: pid_t) {
+        // One that was just opened comes to the front before it answers, and one that is busy answers late.
+        // Waited for before the lock is taken: everything that is recorded needs it.
+        let until = Date().addingTimeInterval(30)
+        while !runtime.axBridge.answers(pid: pid) {
+            guard runtime.session.endTime == nil, Date() < until else { return }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
         runtime.captureLock.lock()
         defer { runtime.captureLock.unlock() }
-        guard runtime.session.endTime == nil, !runtime.session.attachments.contains(where: { $0.pid == pid && $0.detachedAt == nil }),
+        // An app that took none of the reports is not listened to yet, and is tried again when it comes to the front.
+        guard runtime.session.endTime == nil, !runtime.session.attachments.contains(where: { $0.pid == pid && $0.detachedAt == nil && !$0.axNotifications.isEmpty }),
               let app = NSRunningApplication(processIdentifier: pid), !isExcludedApp(runtime: runtime, bundleId: app.bundleIdentifier, name: app.localizedName) else { return }
+        runtime.session.attachments.removeAll { $0.pid == pid && $0.detachedAt == nil }
         attachToPid(runtime: runtime, pid: pid, bundleId: app.bundleIdentifier, appName: app.localizedName)
     }
 

@@ -58,6 +58,12 @@ describe("typed characters in a masked field", () => {
     expect(keysOn()).toEqual([undefined, undefined])
   })
 
+  test("every key says that it is decided here what of it is written", () => {
+    sent.length = 0
+    for (const id of ["name", "pw"]) for (const key of ["a", "Enter"]) press(document.getElementById(id)!, key)
+    expect(sent.filter(m => m.obj.k === "key").map(m => (m.obj as { safe?: boolean }).safe)).toEqual([true, true, true, true])
+  })
+
   test("a shortcut chord in a password field is still recorded", () => {
     sent.length = 0
     press(document.getElementById("pw")!, "a", { ctrlKey: true })

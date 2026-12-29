@@ -115,11 +115,17 @@ export async function toResult(o: ToResultOpts): Promise<McpResult> {
   const warnings = [...stderr.split("\n").filter(keep), ...(hint ? [hint] : [])].join("\n")
   const warningContent = warnings ? [{ type: "text" as const, text: warnings }] : []
 
-  // Image payload — dataUrl in JSON, or a saved image file.
+  // Image payload — dataUrl in JSON, or a saved image file. A desktop picture's size, scale, format and path
+  // are said in words too: a list of steps passes on only the content, not the typed result.
+  const pictureFacts = () => {
+    if (o.surface !== "desktop" || !json) return []
+    const text = JSON.stringify(json, (_, v) => typeof v === "string" && IMG_RE.test(v) ? undefined : v)
+    return [{ type: "text" as const, text: o.fenceEnabled ? fence(o.verb, text) : text }]
+  }
   const dataUrl = findDataUrl(json)
   if (dataUrl) {
     const m = dataUrl.match(IMG_RE)!
-    return { ...nativeStructured, content: [{ type: "image", data: m[2].replace(/\s+/g, ""), mimeType: m[1] }, ...warningContent] }
+    return { ...nativeStructured, content: [{ type: "image", data: m[2].replace(/\s+/g, ""), mimeType: m[1] }, ...pictureFacts(), ...warningContent] }
   }
   const savedPath = findSavedPath(json, stderr)
   if (savedPath && IMG_EXT_RE.test(savedPath) && existsSync(savedPath)) {
@@ -128,7 +134,7 @@ export async function toResult(o: ToResultOpts): Promise<McpResult> {
       const b64 = Buffer.from(bytes).toString("base64")
       const ext = (savedPath.match(IMG_EXT_RE)![1] || "png").toLowerCase()
       const mime = ext === "jpg" ? "image/jpeg" : `image/${ext}`
-      return { ...nativeStructured, content: [{ type: "image", data: b64, mimeType: mime }, { type: "text", text: `saved: ${savedPath}` }, ...warningContent] }
+      return { ...nativeStructured, content: [{ type: "image", data: b64, mimeType: mime }, { type: "text", text: `saved: ${savedPath}` }, ...pictureFacts(), ...warningContent] }
     } catch { /* fall through to text */ }
   }
   // Saved non-image artifact (save / net export) → ResourceLink.

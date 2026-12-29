@@ -377,7 +377,7 @@ final class LiveDomain: DomainHandler, @unchecked Sendable {
     /// The pill says "listening" because the microphone is open for the person.
     private var listeningShown = false
     /// What the loop last asked the pill to show while it said "listening". Shown when listening ends.
-    private var heldState: (state: String, text: String)?
+    private var heldState: (state: String, text: String, need: LiveNeed?)?
     /// When the process named by `loopPid` started. The close button signals that pid only
     /// while it is still that process, never a later one that was given the same number.
     private var loopStarted: UInt64 = 0
@@ -482,6 +482,7 @@ final class LiveDomain: DomainHandler, @unchecked Sendable {
         let chosen = action["selected"] as? String ?? harnesses.first?.id ?? ""
         let wantsPill = action["pill"] as? Bool ?? true
         let repicks = action["repick"] as? Bool ?? false
+        let ownCodexHome = action["ownCodexHome"] as? Bool ?? false
         let keepsAudio = action["keepAudio"] as? Bool ?? false
         let fellBack = requested == nil && fallback.fellBack
         let rows = UncheckedSendableBox(harnesses)
@@ -514,6 +515,8 @@ final class LiveDomain: DomainHandler, @unchecked Sendable {
                     view.set(harnesses: rows.value, selected: now.selected)
                     view.set(voice: now.speak)
                     view.repicks = repicks
+                    view.ownCodexHome = ownCodexHome
+                    view.onNeed = { [weak self] in self?.needed($0) }
                     // A loop that reconnects while the microphone is open leaves "listening" on the pill.
                     lock.lock(); let listening = listeningShown; lock.unlock()
                     if !listening { view.set(state: "idle", text: "") }
@@ -697,6 +700,43 @@ final class LiveDomain: DomainHandler, @unchecked Sendable {
     func voiceSwitched(_ on: Bool) {
         lock.lock(); speaks = on; lock.unlock()
         push(["event": "voice", "enabled": on])
+    }
+
+    /// The person pressed the button beside Live's words. What it opens may come to the front, for that click is their own. Once
+    /// it is done the loop hears of it, and tries the agent again.
+    @MainActor func needed(_ need: LiveNeed) {
+        Self.open(need)
+        waiting?.cancel()
+        waiting = Task { @MainActor [weak self] in
+            for _ in 0..<300 {
+                if Task.isCancelled { return }
+                if Self.met(need) { self?.push(["event": "button"]); return }
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+    @MainActor private var waiting: Task<Void, Never>?
+
+    @MainActor static var met: (LiveNeed) -> Bool = { need in
+        switch need {
+        case .claude: NSRunningApplication.runningApplications(withBundleIdentifier: claude).contains { $0.isFinishedLaunching }
+        case .accessibility: LiveAXTransport().isProcessTrusted()
+        }
+    }
+    private static let claude = "com.anthropic.claudefordesktop"
+
+    @MainActor static var open: (LiveNeed) -> Void = { need in
+        switch need {
+        case .claude:
+            guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: claude) else { return }
+            let how = NSWorkspace.OpenConfiguration()
+            how.activates = true
+            NSWorkspace.shared.openApplication(at: app, configuration: how)
+        case .accessibility:
+            // Asking for it is what puts this app on the list.
+            _ = LiveAXTransport().isProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+            if let list = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") { NSWorkspace.shared.open(list) }
+        }
     }
 
     /// Macros can have the pill up already, and can ask for it while live is off: there is one.
@@ -903,7 +943,7 @@ final class LiveDomain: DomainHandler, @unchecked Sendable {
             completion(WireFormat.error("live state must be idle, listening, thinking, working, speaking or error")); return
         }
         let text = String((action["text"] as? String ?? "").prefix(300))
-        let pick = action["selected"] as? String
+        let pick = action["selected"] as? String, need = (action["need"] as? String).flatMap(LiveNeed.init)
         // While the microphone is open the pill says so, and nothing the loop reports (a step,
         // "Stopped", a reply) may replace that: after a double press the pill is the only sign
         // that the Mac is still listening.
@@ -915,9 +955,9 @@ final class LiveDomain: DomainHandler, @unchecked Sendable {
             // the loop sent this is not painted over.
             lock.lock()
             let listening = listeningShown
-            if listening { heldState = (state, text) }
+            if listening { heldState = (state, text, need) }
             lock.unlock()
-            if !listening { pill?.set(state: state, text: text) }
+            if !listening { pill?.set(state: state, text: text, need: need) }
             completion(WireFormat.success(["state": state]))
         }
     }
@@ -928,7 +968,7 @@ final class LiveDomain: DomainHandler, @unchecked Sendable {
     }
 
     /// The microphone is closed. Returns what the loop asked the pill to show meanwhile.
-    @discardableResult private func listeningOver() -> (state: String, text: String)? {
+    @discardableResult private func listeningOver() -> (state: String, text: String, need: LiveNeed?)? {
         lock.lock()
         listeningShown = false
         let held = heldState
@@ -946,8 +986,8 @@ final class LiveDomain: DomainHandler, @unchecked Sendable {
         }
     }
 
-    private func show(_ state: String, _ text: String) {
-        DispatchQueue.main.async { [self] in pill?.set(state: state, text: text) }
+    private func show(_ state: String, _ text: String, _ need: LiveNeed? = nil) {
+        DispatchQueue.main.async { [self] in pill?.set(state: state, text: text, need: need) }
     }
 
     // MARK: the key
@@ -1146,7 +1186,7 @@ final class LiveDomain: DomainHandler, @unchecked Sendable {
             recognizer.cancel()
             if let recording { try? FileManager.default.removeItem(atPath: recording) }
             // What the loop has to say about the new agent (it is starting, it did not start) comes first.
-            if let shown, shown.state != "idle" { show(shown.state, shown.text) } else { show("idle", "Agent changed. Say that again.") }
+            if let shown, shown.state != "idle" { show(shown.state, shown.text, shown.need) } else { show("idle", "Agent changed. Say that again.") }
             return
         }
         settling = recognizer

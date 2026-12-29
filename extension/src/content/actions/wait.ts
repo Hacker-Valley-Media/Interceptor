@@ -28,6 +28,15 @@ export async function handleWaitStable(action: Action): Promise<ActionResult> {
   return { success: true, data: stableResult }
 }
 
+/**
+ * The timers of a hidden tab run together, about once a second and in the order they are due. So a short one that is set
+ * now comes back only after all those that a page has set for the moments before.
+ */
+export async function handleLateTimers(): Promise<ActionResult> {
+  await new Promise(resolve => setTimeout(resolve, 10))
+  return { success: true }
+}
+
 let quietObserver: MutationObserver | null = null
 let lastMutation = 0
 let mutations = 0

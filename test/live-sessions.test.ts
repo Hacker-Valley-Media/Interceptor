@@ -1,7 +1,7 @@
 // `interceptor live`: each way of holding a conversation with an agent, against a stand-in
 // agent process (test/fixtures/live-fake-agent.ts). No model, no network, no account.
 import { describe, expect, test } from "bun:test"
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { allowRequest, harnessById, type Found, type Harness, type HarnessKind } from "../cli/live/harnesses"
@@ -243,6 +243,48 @@ test("an agent that exits at once is named once, with its own words", async () =
     expect(said).toBe(`${harness.label} did not start: cannot read its settings file`)
   }
 }, 30_000)
+
+describe("the ChatGPT app", () => {
+  /** `live ask` in a home of its own, with a stand-in engine inside an app there and a `codex` on PATH that must not be started. */
+  async function ask(engine: string) {
+    const home = mkdtempSync(join(tmpdir(), "live-chatgpt-"))
+    const inside = join(home, "Applications", "ChatGPT.app", "Contents", "Resources", "codex-cli", "CodexCLI.app", "Contents", "MacOS")
+    for (const dir of [inside, join(home, "bin")]) mkdirSync(dir, { recursive: true })
+    const program = (path: string, lines: string) => { writeFileSync(path, `#!/bin/sh\n${lines}\n`); chmodSync(path, 0o755) }
+    program(join(inside, "codex"), engine)
+    program(join(home, "bin", "codex"), `touch "${join(home, "path-codex-ran")}"; exit 1`)
+    const run = `
+      const { runLiveCommand } = await import("./cli/commands/live")
+      process.exit(await runLiveCommand(["live", "ask", "what app is in front", "--harness", "chatgpt"], { jsonMode: true }, () => null))`
+    const child = Bun.spawn([process.execPath, "--preload", join(import.meta.dir, "helpers/no-apps.ts"), "-e", run], {
+      cwd: join(import.meta.dir, ".."), stdout: "pipe", stderr: "pipe",
+      env: { ...process.env, HOME: home, PATH: `${join(home, "bin")}:${process.env.PATH}`, CODEX_HOME: join(home, "from-the-terminal"), INTERCEPTOR_CONFIG: join(home, "config.json"), INTERCEPTOR_TEMP: home },
+    })
+    const [out, errors, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
+    return { home, out, errors, code }
+  }
+
+  test("answers through its own engine, without the CODEX_HOME of a terminal", async () => {
+    if (process.platform !== "darwin") return
+    const { home, out, errors, code } = await ask(`echo "home:$CODEX_HOME" >> "$HOME/seen"; tee "$HOME/sent" | "${process.execPath}" "${FAKE}" codex`)
+    expect(code, errors).toBe(0)
+    expect(JSON.parse(out)).toMatchObject({ agent: "chatgpt", ok: true, reply: "Finder is in front." })
+    expect(readFileSync(join(home, "seen"), "utf-8")).toBe("home:\n")
+    // The app lists the chat, by the person's words and not by the line Interceptor puts before them.
+    const sent = readFileSync(join(home, "sent"), "utf-8").trim().split("\n").map(line => JSON.parse(line))
+    expect(sent.filter(message => message.method === "thread/name/set").map(message => message.params.name)).toEqual(["Interceptor Live: what app is in front"])
+    expect(existsSync(join(home, "path-codex-ran"))).toBe(false)
+  }, 30_000)
+
+  test("an engine that does not start is said to be ChatGPT, and the Codex on PATH is not started", async () => {
+    if (process.platform !== "darwin") return
+    const { home, errors, out, code } = await ask("echo 'this build has expired' >&2; exit 3")
+    expect(code).not.toBe(0)
+    expect(out + errors).toContain("ChatGPT")
+    expect(out + errors).toContain("this build has expired")
+    expect(existsSync(join(home, "path-codex-ran"))).toBe(false)
+  }, 30_000)
+})
 
 describe("closing a session", () => {
   test("ends a harness that ignores SIGTERM and a closed stdin, so nothing outlives the command", async () => {

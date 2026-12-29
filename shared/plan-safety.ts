@@ -52,7 +52,7 @@ function stepShape(argv: string[]): { command?: string; args: string[]; scoped: 
 }
 
 /** The flags of these actions that take a value; the command line's own table (test/plan-safety.test.ts holds them together). */
-const ACTION_VALUE_FLAGS = new Set(["--at", "--browser", "--browser-login", "--duration", "--from", "--secret", "--steps", "--to", "--nth", "--selector", "--filter", "--keys", "--limit", "--timeout", "--tree-format", "--until", "--dialog", "--dialog-text"])
+const ACTION_VALUE_FLAGS = new Set(["--at", "--browser", "--browser-login", "--duration", "--from", "--secret", "--steps", "--times", "--to", "--nth", "--selector", "--filter", "--keys", "--limit", "--timeout", "--tree-format", "--until", "--dialog", "--dialog-text", "--dialog-match"])
 
 const MAC_SCOPE = new Set(["--window", "--pid"])
 

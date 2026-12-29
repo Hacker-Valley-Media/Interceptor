@@ -29,6 +29,8 @@ export type MacroRun = {
   /** The words of the step the run is on, and the question it has for the person. */
   label?: string
   waiting?: string
+  /** Another run has its tab group now. A step it had started before it went silent may still send something. */
+  replaced?: true
 }
 
 const ACTIVE: ReadonlySet<MacroRunState> = new Set(["running", "paused", "stopping"])
@@ -50,7 +52,8 @@ export class MacroRuns {
    */
   register(input: { macro: string; total: number; group?: string; tab?: number; context?: string }): MacroRun {
     const clash = (r: MacroRun): boolean =>
-      (r.context ?? "") === (input.context ?? "") &&
+      // One that names no browser may be in any, also in the one the other names.
+      (!r.context || !input.context || r.context === input.context) &&
       ((input.group !== undefined && r.group === input.group) || (input.tab !== undefined && r.tab === input.tab))
     const busy = [...this.runs.values()].find(r => clash(r) && isActiveRunState(r.state) && !this.silent(r))
     if (busy) {
@@ -58,7 +61,7 @@ export class MacroRuns {
     }
     // A silent run in this group that is taken over must not resume beside the new one: its next poll is told to stop.
     for (const r of this.runs.values()) {
-      if (clash(r) && isActiveRunState(r.state) && this.silent(r)) r.state = "stopping"
+      if (clash(r) && isActiveRunState(r.state) && this.silent(r)) { r.state = "stopping"; r.replaced = true }
     }
     const runId = this.newId()
     if (this.runs.has(runId)) throw new Error(`run ${runId} is already registered`)

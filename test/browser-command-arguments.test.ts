@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { formatFormCheck } from "../cli/commands/compound"
 
 // Keep the real global flag stripping, normalizer, dispatcher and exit status.
 function cli(args: string[], replies: Record<string, unknown> = {}, env: Record<string, string> = {}) {
@@ -38,6 +39,38 @@ test("a dialog answer cannot submit a form, request trusted input or introduce a
   }
   const typed = cli(["act", "e5", "word", "--dialog", "accept", "--dialog-text=--append", "--no-read"])
   expect(typed.sent[1]).toMatchObject({ type: "input_text", clear: true, text: "word" })
+})
+
+test("only synthetic Enter without a value combines keys and submit", () => {
+  const action = ["act", "textbox:Order number"]
+  const valid = cli([...action, "--keys", "Enter", "--submit", "--no-read"])
+  expect(valid.code).toBe(0)
+  expect(valid.sent).toEqual([{ type: "submit_form", semantic: { role: "textbox", name: "Order number" }, keys: "Enter" }])
+  for (const args of [
+    ["--keys", "Enter", "--os"], ["--keys", "Enter", "--trusted"],
+    ["value", "--keys", "Enter"], ["--keys", "Escape"],
+  ]) {
+    const refused = cli([...action, ...args, "--submit", "--no-read"])
+    expect(refused.code, args.join(" ")).toBe(1)
+    expect(refused.sent).toEqual([])
+  }
+})
+
+test("act --validate is an action of its own, goes with Enter alone, and names what the form refused", () => {
+  const action = ["act", "textbox:Order number"], sent = { type: "validate_form", semantic: { role: "textbox", name: "Order number" }, keys: "Enter" }
+  const refused = { pressed: true, refused: [{ name: "Order number", message: "Please fill out this field." }] }
+  const valid = cli([...action, "--keys", "Enter", "--validate", "--no-read"], { validate_form: { success: true, tabId: 7, data: refused } })
+  expect([valid.code, valid.sent, valid.out.data ?? valid.out]).toEqual([0, [sent], expect.objectContaining({ form: refused })])
+  // An extension from before it knows no such action, and nothing else is sent instead.
+  const old = cli([...action, "--keys", "Enter", "--validate", "--no-read"], { validate_form: { success: false, tabId: 7, error: "unknown action type: validate_form" } })
+  expect([old.code, old.sent]).toEqual([1, [sent]])
+  for (const args of [[], ["--keys", "Escape"], ["value", "--keys", "Enter"], ["--keys", "Enter", "--submit"], ["--keys", "Enter", "--trusted"]]) {
+    const no = cli([...action, ...args, "--validate", "--no-read"])
+    expect([no.code, no.sent], args.join(" ")).toEqual([1, []])
+  }
+  expect(formatFormCheck(refused)).toBe('--- form ---\n"Order number": Please fill out this field.\nthe form refused the Enter; nothing was sent')
+  expect(formatFormCheck({ ...refused, more: 2 }).split("\n").slice(2)).toEqual(["… and 2 more fields", "the form refused the Enter; nothing was sent"])
+  expect(formatFormCheck({ pressed: false, refused: [] })).toContain("Enter was not pressed; nothing was sent")
 })
 
 test("search sends only the query words and refuses an options-only query before dispatch", () => {

@@ -98,14 +98,14 @@ const POWER = ["--interval", "--since"]
 
 const VALUE_FLAGS_BY_CMD: Record<string, string[]> = {
   // compound
-  open: COMPOUND, read: COMPOUND, act: [...COMPOUND, "--until", "--dialog", "--dialog-text"], inspect: COMPOUND,
+  open: COMPOUND, read: COMPOUND, act: [...COMPOUND, "--until", "--dialog", "--dialog-text", "--dialog-match"], inspect: COMPOUND,
   websearch: COMPOUND, search: COMPOUND,
   // state
   state: STATE, tree: [...STATE, "--tree-format"], diff: STATE, find: STATE, text: STATE, html: STATE,
   // actions
   click: CLICK, type: ACTIONS, select: ACTIONS, focus: ACTIONS, blur: ACTIONS,
   hover: ACTIONS, drag: ACTIONS, dblclick: ACTIONS, rightclick: ACTIONS,
-  check: ACTIONS, keys: ACTIONS, "click-at": ACTIONS, "what-at": ACTIONS, regions: ACTIONS,
+  check: ACTIONS, keys: [...ACTIONS, "--times"], "click-at": ACTIONS, "what-at": ACTIONS, regions: ACTIONS,
   // navigation
   navigate: NAV, back: NAV, forward: NAV, scroll: NAV, wait: [...NAV, "--count", "--gone", "--gone-selector", "--selector", "--text", "--url"], "wait-stable": NAV, wait_for: NAV,
   // tabs (window carries the resize value flags; the rest are boolean-only)
@@ -128,6 +128,7 @@ const VALUE_FLAGS_BY_CMD: Record<string, string[]> = {
   skills: SKILLS, daemon: DAEMON, manifest: [],
   keepawake: POWER, idle: POWER,
   browser: ["--host", "--browser"],
+  macro: ["--url", "--set", "--from", "--keep", "--title", "--goal", "--done-when", "--ask", "--no-ask", "--input", "--no-input", "--drop", "--window", "--also", "--key", "--source", "--out", "--browser"],
   verify: ["--app", "--ax-text", "--contains", "--count", "--file", "--gone", "--min-bytes", "--modified-within", "--selector", "--text", "--timeout", "--url", "--window-title"],
   run: [],
 }
@@ -160,7 +161,7 @@ const RESEARCH_BOOL = ["--capture", "--full", "--stdin", "--no-research-hint"]
 const SKILLS_BOOL = ["--all", "--force", "--no-skills-hint"]
 
 const BOOLEAN_FLAGS_BY_CMD: Record<string, string[]> = {
-  open: [...COMPOUND_BOOL, "--title"], read: COMPOUND_BOOL, act: [...COMPOUND_BOOL, "--submit", "--tree"], inspect: COMPOUND_BOOL,
+  open: [...COMPOUND_BOOL, "--title"], read: COMPOUND_BOOL, act: [...COMPOUND_BOOL, "--submit", "--tree", "--validate"], inspect: COMPOUND_BOOL,
   websearch: COMPOUND_BOOL, search: COMPOUND_BOOL,
   state: STATE_BOOL, tree: STATE_BOOL, diff: STATE_BOOL, find: STATE_BOOL, text: STATE_BOOL, html: STATE_BOOL,
   click: ACTIONS_BOOL, type: ACTIONS_BOOL, select: ACTIONS_BOOL, focus: ACTIONS_BOOL, blur: ACTIONS_BOOL,
@@ -181,6 +182,7 @@ const BOOLEAN_FLAGS_BY_CMD: Record<string, string[]> = {
   skills: SKILLS_BOOL, daemon: [], manifest: [],
   keepawake: POWER_BOOL, idle: POWER_BOOL,
   browser: [],
+  macro: ["--force", "--here", "--keep-going", "--full", "--yes", "--detach", "--no-goal", "--no-browser", "--no-done-when", "--screen", "--mic", "--no-mic", "--network", "--no-network", "--no-key", "--describe", "--no-describe"],
   verify: [], run: ["--full", "--keep-going"],
 }
 

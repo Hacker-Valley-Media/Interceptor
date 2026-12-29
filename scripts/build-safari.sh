@@ -103,6 +103,12 @@ xcodebuild -project "$PROJ" -scheme InterceptorSafari -configuration Release \
   PROVISIONING_PROFILE_SPECIFIER="" -allowProvisioningUpdates \
   clean build
 
+# Xcode takes only what the project lists and leaves out the rest without a word.
+BUILT_RES="$APP/Contents/PlugIns/InterceptorSafari Extension.appex/Contents/Resources"
+(cd extension/dist-safari && find . -type f) | while IFS= read -r file; do
+  [[ -f "$BUILT_RES/$file" ]] || { echo "ERROR: $file is not in the built Safari extension; list it in the Xcode project." >&2; exit 1; }
+done
+
 # Xcode leaves object-file paths in each Mach-O local symbol table. Strip those
 # records before the explicit inside-out signing pass below.
 /usr/bin/strip -x "$APP/Contents/PlugIns/InterceptorSafari Extension.appex/Contents/MacOS/InterceptorSafari Extension"

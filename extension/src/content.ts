@@ -12,9 +12,9 @@ import { buildA11yTree } from "./content/a11y-tree"
 import { getPageState } from "./content/state"
 import { dispatchClickSequence, dispatchKeySequence, resolveElement, staleElementError } from "./content/input-simulation"
 import { handleClick, handleClickSelector, handleDblclick, handleRightclick, handleClickAt, handleWhatAt } from "./content/actions/click"
-import { handleInputText, handleSelectOption, handleCheck, handleSubmitForm } from "./content/actions/type"
+import { handleInputText, handleSelectOption, handleCheck, handleSubmitForm, handleValidateForm } from "./content/actions/type"
 import { handleScroll, handleScrollAbsolute, handleScrollTo, handleGetPageDimensions } from "./content/actions/scroll"
-import { handleWait, handleWaitFor, handleWaitStable, handleDomQuiet, handleConditionCheck } from "./content/actions/wait"
+import { handleWait, handleWaitFor, handleWaitStable, handleLateTimers, handleDomQuiet, handleConditionCheck } from "./content/actions/wait"
 import { handleInputWatch, handleInputWatchRead } from "./content/actions/input-watch"
 import { handleDrag } from "./content/actions/drag"
 import { handleFileUpload, handleFileUploadChunk } from "./content/actions/file"
@@ -109,7 +109,11 @@ async function executeAction(action: Action): Promise<ActionResult> {
       case "file_upload_chunk":   return handleFileUploadChunk(action)
       case "input_text":          return handleInputText(action)
       case "submit_form":         return handleSubmitForm(action)
-      case "select_option":       return handleSelectOption(action)
+      // An action of its own: an extension that knows only the one above would send the form.
+      case "validate_form":       return handleValidateForm(action)
+      case "select_option":
+      // An action of its own: an extension that knows only the one above would choose one and say nothing.
+      case "select_options":      return handleSelectOption(action)
       case "check":               return handleCheck(action)
       case "scroll":              return handleScroll(action)
       case "scroll_absolute":     return handleScrollAbsolute(action)
@@ -238,6 +242,7 @@ async function executeAction(action: Action): Promise<ActionResult> {
       case "scene_profile":
         return await handleCanvasAction(action)
       case "wait_stable":         return handleWaitStable(action)
+      case "late_timers":         return handleLateTimers()
       case "dom_quiet":           return handleDomQuiet(action)
       case "condition_check":     return handleConditionCheck(action)
       case "input_watch":         return handleInputWatch(action)

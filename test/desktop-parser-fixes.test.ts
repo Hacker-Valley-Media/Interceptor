@@ -21,6 +21,9 @@ describe("desktop parser fixes", () => {
   test("clipboard write requires the text and never writes a flag name", () => {
     expect(() => desktop("clipboard", "write", "--image", "p.png")).toThrow("clipboard write requires the text")
     expect(desktop("clipboard", "write", "hello").text).toBe("hello")
+    // With "write" forgotten the text stands where the subcommand belongs: refused, without showing it.
+    expect(() => desktop("clipboard", "correct-horse")).toThrow(/^unknown clipboard subcommand\. Use: read \| write <text>/)
+    for (const op of ["read", "tail", "history", "clear", "types"]) expect(desktop("clipboard", op).sub).toBe(op)
   })
   test("display move-window sends the native window and display ids", () => {
     expect(desktop("display", "move-window", "4247", "1")).toMatchObject({ sub: "move-window", windowId: 4247, displayId: 1 })

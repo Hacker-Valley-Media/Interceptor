@@ -7,6 +7,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { applyWords, type Draft } from "../cli/macro/draft"
+import { readControls } from "../cli/macro/pictures"
 import { describeSteps, describerFor, loginPath, proposeTarget, readDescribed, readTarget, type DescribeInput } from "../cli/macro/describe"
 
 const folder = mkdtempSync(join(tmpdir(), "macro-describe-"))
@@ -346,4 +347,14 @@ describe.skipIf(process.env.INTERCEPTOR_LIVE_AGENT_TESTS !== "1")("the installed
       expect(said.described.ask).toContain(5)
     }, 90_000)
   }
+})
+
+test("a control's name is read whole from the page's tree, quotes and all", () => {
+  const read = (rest: string) => readControls(`  [e2] ${rest}`)
+  for (const behind of ["", ' href="/x"', " disabled", " checked=true", ' value="a b" required', "\r"]) expect(read(`button "Pick the 27" screen"${behind}`), behind).toEqual(['button:Pick the 27" screen'])
+  expect(read('button "Pick "Studio" screen"')).toEqual(['button:Pick "Studio" screen'])
+  expect(read('textbox "Size" value="27" wide"')).toEqual(["textbox:Size"])
+  expect(read('button "Save"')).toEqual(["button:Save"])
+  expect(read('button value="x"')).toEqual([])
+  expect(read('button "" value="x"')).toEqual([])
 })

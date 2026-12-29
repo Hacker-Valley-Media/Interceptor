@@ -30,7 +30,7 @@ final class MonitorInputBridge: @unchecked Sendable {
 
     private let lock = NSLock()
     // the hit-test + attribute reads route through the transport.
-    private let transport: any AXTransport = LiveAXTransport()
+    private let transport: any AXTransport
     private var monitors: [Any] = []
     private var callback: EventCallback?
     private var appFilter: ((NSRunningApplication?) -> Bool)?
@@ -47,6 +47,8 @@ final class MonitorInputBridge: @unchecked Sendable {
     private var scrollSamples = 0
     private var scrollLatest: [String: Any]?
     private var scrollFlushTimer: DispatchSourceTimer?
+
+    init(transport: any AXTransport = LiveAXTransport()) { self.transport = transport }
 
     func setCallback(_ cb: @escaping EventCallback, appFilter: ((NSRunningApplication?) -> Bool)? = nil) {
         lock.lock(); defer { lock.unlock() }
@@ -222,7 +224,7 @@ final class MonitorInputBridge: @unchecked Sendable {
         }
     }
 
-    private func hitTest(at point: CGPoint, pid: pid_t, into data: inout [String: Any]) {
+    func hitTest(at point: CGPoint, pid: pid_t, into data: inout [String: Any]) {
         let axApp = transport.createApplication(pid: pid)
         let (status, element) = transport.copyElementAtPosition(axApp, x: Float(point.x), y: Float(point.y))
         guard status == .success, let el = element else { return }
@@ -234,6 +236,24 @@ final class MonitorInputBridge: @unchecked Sendable {
         if let t = AXValueCodec.displayString(title) { data["n"] = t }
         else if let d = AXValueCodec.displayString(desc) { data["n"] = d }
         around(el, into: &data)
+        if MacroWindow.isBrowser(data["bundleId"] as? String ?? ""), let web = inPage(el) { data["web"] = web }
+    }
+
+    /// Whether what was pressed in a browser is in the page, or in the browser's own bar. Nil when that cannot be seen: a
+    /// menu, a row of a list that the browser shows for a field, and the page as a whole while nothing has asked for its
+    /// controls. The last two lie in a scroll area. So can a button of the bar, but that one has a toolbar around it.
+    private func inPage(_ element: AXUIElement) -> Bool? {
+        var node = element, scrolls = false
+        for _ in 0..<40 {
+            let role = AXValueCodec.displayString(transport.copyAttributeValue(node, kAXRoleAttribute as String).1) ?? ""
+            if role == "AXWebArea" { return true }
+            if role == "AXWindow" { return scrolls ? nil : false }
+            if role == "AXScrollArea" { scrolls = true } else if role == "AXToolbar", scrolls { return false }
+            guard !role.hasPrefix("AXMenu"),
+                  let parent = AXValueCodec.asElement(transport.copyAttributeValue(node, kAXParentAttribute as String).1) else { return nil }
+            node = parent
+        }
+        return nil
     }
 
     /// What a replay needs besides the node under the pointer: `mp`, the names of the menus down to a menu item, and
@@ -267,7 +287,8 @@ final class MonitorInputBridge: @unchecked Sendable {
             return [at.x, at.y, size.width, size.height].map { Int($0.rounded()) }
         }
         if !inMenu, let window = transport.copyAttributeValue(element, kAXWindowAttribute as String).1, CFGetTypeID(window) == AXUIElementGetTypeID(),
-           let box = frame(node ?? element), let around = frame(window as! AXUIElement) { data["box"] = box + around }
+           // Without a named control around it, `node` is wherever the search ended, the window for example.
+           let box = frame(data["pn"] == nil ? element : node ?? element), let around = frame(window as! AXUIElement) { data["box"] = box + around }
     }
 
     static func keyComboString(_ event: NSEvent) -> String {

@@ -61,19 +61,23 @@ export function isPreStoreVersion(version: string | undefined): boolean {
   return false
 }
 
-const WS_ORIGIN_SCHEMES = new Set(["chrome-extension:", "moz-extension:", "safari-web-extension:"])
-
 /**
  * Whether the daemon's loopback WebSocket port serves a request with this
- * Origin header. A browser sends Origin on every WebSocket handshake, and the
- * same-origin policy does not apply to one, so without this rule any page open
- * on the computer could connect and drive the browser (issue #274). The
- * extension sends its own scheme. The CLI, the Safari handler, the runtime
- * agent and the iOS runner are not browsers and send no Origin.
+ * Origin header. A browser sends Origin on every WebSocket handshake and the
+ * same-origin policy does not apply to one, so this rule is what keeps web
+ * pages (issue #274) and other extensions out: only Interceptor's own
+ * extension is served. Safari's extension connects through its native handler.
+ * That handler, the CLI, the runtime agent and the iOS runner are not browsers
+ * and send no Origin.
  */
 export function isAllowedWsOrigin(origin: string | null | undefined): boolean {
-  if (!origin) return true
-  try { return WS_ORIGIN_SCHEMES.has(new URL(origin).protocol) } catch { return false }
+  return !origin || isOwnExtensionOrigin(origin)
+}
+
+/** Whether this is the origin of Interceptor's own extension. */
+export function isOwnExtensionOrigin(origin: string | null | undefined): boolean {
+  const id = extensionIdFromOrigin(origin ?? undefined)
+  return id !== undefined && [STORE_EXTENSION_ID, LEGACY_DEVELOPMENT_EXTENSION_ID, identities.edge.storeId].includes(id)
 }
 
 /** `chrome-extension://<id>/` (the native host's first argument) → `<id>`. */

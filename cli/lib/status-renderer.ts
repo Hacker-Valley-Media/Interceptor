@@ -13,6 +13,8 @@ import { bridgePidPathForDetection, bridgeSocketPathForDetection } from "../../s
 import { skillsStatusSummary } from "../commands/skills"
 import { consoleUser, currentUserName, missingGuiSessionLines, probeGuiSession, type GuiSession } from "../../shared/gui-session"
 import { desktopProviderBinary } from "../../shared/desktop-provider"
+import { APP_CONTEXT_PREFIX } from "../../shared/cdp-app"
+import { quoteArg } from "../../shared/plan-words"
 import type { DesktopErrorCode } from "../../shared/desktop-contract"
 
 export type StatusSnapshot = {
@@ -84,6 +86,7 @@ export type ContextStatus = {
   contextId: string
   kind: string
   version?: string
+  builtVersion?: string
   installType?: string
   extensionId?: string
   reachable: boolean
@@ -122,6 +125,32 @@ export function describeEvalMain(
 export function formatEvalMainLine(state: EvalMainState | undefined): string {
   if (!state) return "eval --main: unknown"
   return state.available ? "eval --main: available (userScripts)" : `eval --main: unavailable — ${state.hint ?? "userScripts disabled"}`
+}
+
+/**
+ * After an update a browser can run the worker of the version before under the new manifest, and everything that asks the
+ * manifest then names the new version (#393). Since 2.1.36 the worker also says which version it was built as, so one that
+ * says nothing under such a manifest is an older one. A daemon from before 2.1.36 does not pass that on, and then nothing
+ * is known.
+ */
+export function staleWorkerLine(contextId: string, version: string | undefined, builtVersion: string | undefined): string | null {
+  if (!version || builtVersion === undefined || version === builtVersion) return null
+  if (!builtVersion && version.localeCompare("2.1.36", undefined, { numeric: true }) < 0) return null
+  return `⚠ the browser runs an old extension worker${builtVersion ? ` (${builtVersion})` : ""} under version ${version}; run 'interceptor reload ${contextFlag(contextId)}'`
+}
+
+/** A daemon from before 2.1.36 does not say whether a browser is proven, and then nothing is known. */
+export function unprovenLine(contextId: string, proven: boolean | undefined): string | null {
+  if (proven !== false) return null
+  const wayOut = contextId === "safari" ? "install the Interceptor Safari package of this version, then quit and reopen Safari"
+    : contextId.startsWith(APP_CONTEXT_PREFIX) ? "detach the app and attach it again (interceptor macos cdp app detach, then attach)"
+    : `run 'interceptor reload ${contextFlag(contextId)}' (an extension from before 2.1.36 cannot prove it); if that does not help, install Interceptor again and restart the browser`
+  return `⚠ unproven: this browser could not show that it runs Interceptor's extension, so a saved password needs your approval there. If it is yours, ${wayOut}`
+}
+
+/** The flag that names a browser, ready to paste: a name can hold spaces. */
+export function contextFlag(contextId: string): string {
+  return `--context ${/^[\w.:-]+$/.test(contextId) ? contextId : quoteArg(contextId)}`
 }
 
 const BRIDGE_LABEL = "com.interceptor.bridge"
@@ -323,7 +352,7 @@ export function detectMacOSDefaultBrowser():
   }
 }
 
-// One source of truth for per-user NMH manifest locations on macOS — the same
+// One source of truth for NMH manifest locations on macOS. Per user: the same
 // browser set scripts/install.sh can configure. Used by `status` (presence)
 // and `diagnose` (manifest-path vs running-binary mismatch detection).
 const NMH_MANIFEST_FILE = "com.interceptor.host.json"
@@ -338,15 +367,21 @@ const NMH_BROWSER_DIRS: Record<string, string> = {
   "vivaldi":            "Vivaldi",
 }
 
+// Where the packages link it for every profile and every user (scripts/release/postinstall-*).
+const NMH_SYSTEM_DIRS: Record<string, string> = {
+  "chrome, every profile":             "Google/Chrome",
+  "chrome-for-testing, every profile": "Google/ChromeForTesting",
+  "chromium, every profile":           "Application Support/Chromium",
+  "edge, every profile":               "Microsoft/Edge",
+}
+
 /** Every installed Interceptor NMH manifest: browser slug + manifest file path. */
-export function installedNmhManifests(): Array<{ browser: string; manifestFile: string }> {
-  const home = process.env.HOME || ""
-  const out: Array<{ browser: string; manifestFile: string }> = []
-  for (const [browser, dir] of Object.entries(NMH_BROWSER_DIRS)) {
-    const manifestFile = `${home}/Library/Application Support/${dir}/NativeMessagingHosts/${NMH_MANIFEST_FILE}`
-    if (existsSync(manifestFile)) out.push({ browser, manifestFile })
-  }
-  return out
+export function installedNmhManifests(system = "/Library"): Array<{ browser: string; manifestFile: string }> {
+  const user = `${process.env.HOME || ""}/Library/Application Support`
+  return [
+    ...Object.entries(NMH_BROWSER_DIRS).map(([browser, dir]) => ({ browser, manifestFile: `${user}/${dir}/NativeMessagingHosts/${NMH_MANIFEST_FILE}` })),
+    ...Object.entries(NMH_SYSTEM_DIRS).map(([browser, dir]) => ({ browser, manifestFile: `${system}/${dir}/NativeMessagingHosts/${NMH_MANIFEST_FILE}` })),
+  ].filter(m => existsSync(m.manifestFile))
 }
 
 /**
@@ -476,6 +511,8 @@ export function formatStatus(snap: StatusSnapshot, opts: { verbose?: boolean }):
       } else {
         lines.push(`extension${label}: not reachable${copy} — ${c.reason || "no tabs in interceptor group; run 'interceptor open <url>' to verify"}`)
       }
+      const stale = staleWorkerLine(c.contextId, c.version, c.builtVersion)
+      if (stale) lines.push(`  ${stale}`)
       lines.push(`  ${formatEvalMainLine(c.evalMain)}`)
     }
     if (multi) lines.push("  several browser contexts are connected: set INTERCEPTOR_CONTEXT=<id> once per lane, or pass --context <id>")

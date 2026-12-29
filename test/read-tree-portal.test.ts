@@ -92,4 +92,14 @@ describe("buildA11yTree: visibility:hidden hides one element, not what is inside
     }
     expect(buildA11yTree(root, 0, 15, "interactive").replace(/e\d+/g, "eN")).toBe(`  shadow-root\n    [eN] button "In host"`)
   })
+
+  test("a hidden block is searched once, however many hidden wrappers are nested in it", () => {
+    let inside = '<button style="visibility: visible;">Last</button>'
+    for (let i = 0; i < 200; i++) inside = `<div>${"<i></i>".repeat(5)}${i === 100 ? '<button style="visibility: visible;">Middle</button>' : ""}${inside}</div>`
+    const root = makeRoot(`<div style="visibility: hidden;">${inside}</div>`), nodes = root.querySelectorAll("*").length, real = globalThis.getComputedStyle
+    let reads = 0
+    globalThis.getComputedStyle = ((el: Element) => { reads++; return real(el) }) as typeof getComputedStyle
+    try { expect(buildA11yTree(root, 0, 1000, "interactive").replace(/e\d+/g, "eN")).toBe('[eN] button "Middle"\n[eN] button "Last"') } finally { globalThis.getComputedStyle = real }
+    expect(reads).toBeLessThan(nodes * 3)
+  })
 })

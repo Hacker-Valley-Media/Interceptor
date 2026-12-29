@@ -262,6 +262,31 @@ final class BackgroundInputSession: @unchecked Sendable {
         usleep(50_000)
         _ = cgsWakeWindowEventLoop(pid: pid, windowID: wid)
         usleep(30_000)
+        // A browser that has just made the window often lets the records go by. The click then only gives the window the focus,
+        // and the page never gets it. So the window is asked again until it has the focus. A panel is never the focused window,
+        // and an app that names none cannot be asked. Setting AXMain would do it too, but it raises the window.
+        guard let appKey, window.layer == 0 else { return true }
+        let took = Self.takesFocus(ask: {
+            cgsPostFocusRecord(to: target, windowID: appKey.id, activate: false)
+            usleep(10_000)
+            cgsPostFocusRecord(to: target, windowID: wid, activate: true)
+            usleep(40_000)
+            _ = cgsWakeWindowEventLoop(pid: pid, windowID: wid)
+        }, hasIt: { BackgroundInput.focusedWindow(of: pid, transport: transport)?.id == wid })
+        if !took { restore() }
+        return took
+    }
+
+    /// Asks for the focus, again every 0.3 s, until it is there. False when it is not there after this time.
+    static func takesFocus(atMost seconds: TimeInterval = 1.5, ask: () -> Void, hasIt: () -> Bool) -> Bool {
+        let end = DispatchTime.now() + seconds
+        var next = DispatchTime.now()
+        while !hasIt() {
+            let now = DispatchTime.now()
+            guard now < end else { return false }
+            if now >= next { ask(); next = now + 0.3 }
+            usleep(10_000)
+        }
         return true
     }
 

@@ -93,7 +93,8 @@ grants — but that rarely matters:
 - **In-process control needs no TCC.** Reading/mutating the host's own views,
   memory, and text is self-access, not a TCC-gated operation.
 - **Privileged work is delegated to the bridge.** The agent sends a
-  `{type:"delegate", action:{type:"macos_*"}}` frame; the daemon routes it to
+  `{type:"delegate", action:{type:"macos_*"}}` frame, which the daemon takes only
+  while a `native_delegate` command waits for that agent, and routes it to
   `interceptor-bridge`, which already holds Accessibility / Screen Recording /
   Apple Events. The bridge is the TCC principal; the agent borrows nothing.
 - **Responsible-process bonus.** Because the bridge *launches* the re-signed

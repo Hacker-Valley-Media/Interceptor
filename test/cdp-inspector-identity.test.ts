@@ -6,7 +6,7 @@ import {CdpManager} from '../daemon/cdp/manager'
 
 test('app detach removes routing and refuses reconnects until explicit attach',async()=>{
   const contexts=new Set(['app:owned'])
-  const manager=new CdpManager({emit(){},hasExtensionContext:id=>contexts.has(id),dropExtensionContext:id=>{contexts.delete(id)},mv2ExtensionDir:()=>'/owned-test-extension'})
+  const manager=new CdpManager({emit(){},hasExtensionContext:id=>contexts.has(id),dropExtensionContext:id=>{contexts.delete(id)},mv2ExtensionDir:()=>'/owned-test-extension',browserProof:''})
   expect((await manager.handle({type:'app_detach',contextId:'app:owned'})).success).toBe(true)
   expect(contexts.has('app:owned')).toBe(false)
   expect(manager.acceptsAppRegistration('app:owned')).toBe(false)

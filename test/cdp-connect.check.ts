@@ -41,7 +41,7 @@ function fixture() {
   const events: string[] = []
   const manager = new CdpManager({
     emit: event => { events.push(event) }, hasExtensionContext: () => false,
-    dropExtensionContext() {}, mv2ExtensionDir: () => "",
+    dropExtensionContext() {}, mv2ExtensionDir: () => "", browserProof: "",
   })
   return {
     manager, events,

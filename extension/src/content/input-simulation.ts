@@ -200,15 +200,16 @@ export function dispatchKeySequence(target: Element, combo: string) {
   // A page that calls preventDefault() on keydown suppresses the keypress in a
   // real browser. Honour that rather than delivering a keypress the page just
   // refused.
-  const notCancelled = fire("keydown", legacy, 0)
+  let notCancelled = fire("keydown", legacy, 0)
   if (notCancelled && producesKeypress(key)) {
     // charCode carries the character for keypress, and is 13 for Enter. Blink
     // reports keyCode === charCode on keypress, unlike keydown/keyup where
     // keyCode is the virtual key ('a' is 65 down, 97 on keypress).
     const charCode = key === "Enter" ? 13 : key === "Space" ? 32 : key.charCodeAt(0)
-    fire("keypress", charCode, charCode)
+    notCancelled = fire("keypress", charCode, charCode)
   }
   fire("keyup", legacy, 0)
+  return notCancelled
 }
 
 export function waitForMutation(timeoutMs: number): Promise<boolean> {

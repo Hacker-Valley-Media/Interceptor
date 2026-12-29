@@ -21,7 +21,7 @@
  */
 
 import { readFileSync } from "node:fs"
-import { readStatusSnapshot, installedNmhManifests, describeEvalMain, formatEvalMainLine, type EvalMainState } from "../lib/status-renderer"
+import { readStatusSnapshot, installedNmhManifests, describeEvalMain, formatEvalMainLine, staleWorkerLine, unprovenLine, contextFlag, type EvalMainState } from "../lib/status-renderer"
 import { sendCommand } from "../transport"
 import { listSessions } from "./monitor"
 import { readLockFile, type LockFileData } from "../../daemon/lifecycle"
@@ -45,11 +45,15 @@ export const UNPACKED_EXTENSION_DIR = process.platform === "win32"
 /** What the daemon knows about the extension behind a context. */
 export type ContextIdentity = {
   version?: string
+  /** The version the running worker was built as; empty when the worker did not say, missing from an older daemon. */
+  builtVersion?: string
   extensionId?: string
   /** chrome.management installType: development = unpacked, normal = store. */
   installType?: string
   /** The native-messaging relay Chrome spawned belongs to this extension ID. */
   native?: boolean
+  /** Whether it showed that it runs our extension; missing from an older daemon. */
+  proven?: boolean
 }
 
 type BinaryMismatch = {
@@ -84,9 +88,12 @@ export function extensionVersionMismatchLine(
   if (isStoreManaged(installType)) {
     // A store copy has only what the Chrome Web Store published; reload asks the
     // store for an update (chrome.runtime.requestUpdateCheck) and cannot go past it.
-    return `⚠ extension snapshot ${extensionVersion} ≠ CLI ${cliVersion} — this is the Chrome Web Store copy, so a reload alone cannot change its code; run 'interceptor reload --context ${contextId}' to ask the store for an update (Chrome installs it once the extension is idle), or click Update on chrome://extensions with Developer mode on. If the store has not published ${cliVersion} yet, load the unpacked copy from ${UNPACKED_EXTENSION_DIR} instead.`
+    return `⚠ extension snapshot ${extensionVersion} ≠ CLI ${cliVersion} — this is the Chrome Web Store copy, so a reload alone cannot change its code; run 'interceptor reload ${contextFlag(contextId)}' to ask the store for an update (Chrome installs it once the extension is idle), or click Update on chrome://extensions with Developer mode on. If the store has not published ${cliVersion} yet, load the unpacked copy from ${UNPACKED_EXTENSION_DIR} instead.`
   }
-  const base = `⚠ extension snapshot ${extensionVersion} ≠ CLI ${cliVersion} — the browser is still running the old extension; run 'interceptor reload --context ${contextId}' and retry.`
+  if (contextId === "safari") {
+    return `⚠ extension snapshot ${extensionVersion} ≠ CLI ${cliVersion} — install the Interceptor Safari package ${cliVersion}, then quit and reopen Safari; 'interceptor reload' does not work there.`
+  }
+  const base = `⚠ extension snapshot ${extensionVersion} ≠ CLI ${cliVersion} — the browser is still running the old extension; run 'interceptor reload ${contextFlag(contextId)}' and retry.`
   // A copy older than 0.25.0 cannot say which copy it is (that field is new).
   // If it is the unpacked one, the reload loads the store-keyed files: a new
   // extension ID to Chrome, so its storage (context name, tab-group label,
@@ -100,7 +107,7 @@ export function extensionVersionMismatchLine(
 
 /** A copy that registered with no version is running extension code from before 0.24. */
 export function cachedOldCodeLine(contextId: string): string {
-  return `⚠ context ${contextId} runs extension code from before 0.24 that the browser cached. Run 'interceptor diagnose extension' first; if it reports nothing for that browser, click the reload arrow on the Interceptor card in that profile (or run 'interceptor reload --context ${contextId}').`
+  return `⚠ context ${contextId} runs extension code from before 0.24 that the browser cached. Run 'interceptor diagnose extension' first; if it reports nothing for that browser, click the reload arrow on the Interceptor card in that profile (or run 'interceptor reload ${contextFlag(contextId)}').`
 }
 
 /** The pre-store development ID still connects. As a profile's only copy it is the
@@ -114,12 +121,15 @@ export function legacyDevelopmentCopyLine(contextId: string, extensionId: string
 /** Text for the CLI's "unknown action type" failure: the connected extension
  *  predates a verb this CLI sends. Copy-specific when the daemon knows the copy. */
 export function staleExtensionHintLine(cliVersion: string, ctx?: ContextIdentity & { contextId?: string }): string {
+  if (ctx?.contextId === "safari") {
+    return `hint: the Safari extension ${ctx.version ?? "of unknown version"} is older than this CLI (${cliVersion}); install the Interceptor Safari package ${cliVersion}, then quit and reopen Safari.`
+  }
   if (!ctx?.version && !ctx?.installType) {
     return `hint: the browser is running an Interceptor extension older than this CLI (${cliVersion}). Unpacked copy: run 'interceptor reload' (or reload it on chrome://extensions). Chrome Web Store copy: 'interceptor reload' asks the store for an update, which only helps once the store carries ${cliVersion}; until then load the unpacked copy from ${UNPACKED_EXTENSION_DIR}. 'interceptor diagnose' names the connected copy and its version.`
   }
   const label = installTypeLabel(ctx.installType)
   const version = ctx.version ?? "of unknown version"
-  const target = ctx.contextId ? ` --context ${ctx.contextId}` : ""
+  const target = ctx.contextId ? ` ${contextFlag(ctx.contextId)}` : ""
   if (isStoreManaged(ctx.installType)) {
     return `hint: the ${label} extension ${version} is older than this CLI (${cliVersion}); a Chrome Web Store copy only changes when the store publishes a new version. Run 'interceptor reload${target}' to ask the store for an update, or load the unpacked copy from ${UNPACKED_EXTENSION_DIR}.`
   }
@@ -138,12 +148,22 @@ async function listContextIdentities(): Promise<ContextListEntry[]> {
   return raw.map(entry => typeof entry === "string" ? { contextId: entry } : entry)
 }
 
+async function connectedExtension(contextId?: string): Promise<ContextListEntry | undefined> {
+  const exts = (await listContextIdentities()).filter(c => contextKind(c.contextId) === "extension")
+  return contextId ? exts.find(c => c.contextId === contextId) : (exts.length === 1 ? exts[0] : undefined)
+}
+
 /** Resolve the connected copy for the stale-extension hint; falls back to the
  *  generic text when the context cannot be determined. */
 export async function staleExtensionHint(cliVersion: string, contextId?: string): Promise<string> {
-  const exts = (await listContextIdentities()).filter(c => contextKind(c.contextId) === "extension")
-  const ctx = contextId ? exts.find(c => c.contextId === contextId) : (exts.length === 1 ? exts[0] : undefined)
-  return staleExtensionHintLine(cliVersion, ctx)
+  return staleExtensionHintLine(cliVersion, await connectedExtension(contextId))
+}
+
+/** What to add to the keepalive error. An old worker under newer page scripts answers it on every page, with the text it
+ *  was built with, so the CLI says it. Safari refuses the reload. */
+export async function keepaliveHint(contextId?: string): Promise<string> {
+  const id = contextId ?? (await connectedExtension())?.contextId
+  return id === "safari" ? "" : `; if it still fails on a normal page, run 'interceptor reload${id ? ` ${contextFlag(id)}` : ""}'`
 }
 
 // `contexts` returns extension ids plus ios:/cdp: manager contexts. Browser
@@ -195,10 +215,10 @@ function readNmhManifestPath(manifestFile: string): string | null {
   }
 }
 
-export function detectBinaryMismatches(lock: LockFileData | null): BinaryMismatch[] {
+export function detectBinaryMismatches(lock: LockFileData | null, system?: string): BinaryMismatch[] {
   if (!lock?.execPath) return []
   const mismatches: BinaryMismatch[] = []
-  for (const { browser, manifestFile } of installedNmhManifests()) {
+  for (const { browser, manifestFile } of installedNmhManifests(system)) {
     const manifestPath = readNmhManifestPath(manifestFile)
     if (manifestPath && manifestPath !== lock.execPath) {
       mismatches.push({ browser, manifestPath, runningPath: lock.execPath })
@@ -258,9 +278,11 @@ export async function probeContext(contextId: string | undefined, identity?: Con
   }
 
   if (identity?.version) extension.version = identity.version
+  if (identity?.builtVersion !== undefined) extension.builtVersion = identity.builtVersion
   if (identity?.extensionId) extension.extensionId = identity.extensionId
   if (identity?.installType) extension.installType = identity.installType
   if (identity?.native) extension.native = true
+  if (identity?.proven !== undefined) extension.proven = identity.proven
   if (capsResp?.result.success) extension.evalMain = describeEvalMain(capsResp.result.data, identity?.extensionId)
   return { contextId: label, kind, extension, tab, elements }
 }
@@ -290,7 +312,7 @@ export async function runDiagnoseCommand(jsonMode: boolean, contextId?: string):
     const contexts = await listContextIdentities()
     const identityOf = (id: string | undefined): ContextIdentity | undefined => {
       const c = contexts.find(entry => entry.contextId === id)
-      return c ? { version: c.version, extensionId: c.extensionId, installType: c.installType, native: c.native } : undefined
+      return c ? { version: c.version, builtVersion: c.builtVersion, extensionId: c.extensionId, installType: c.installType, native: c.native, proven: c.proven } : undefined
     }
 
     if (contextId) {
@@ -378,6 +400,10 @@ export async function runDiagnoseCommand(jsonMode: boolean, contextId?: string):
       )
       const mismatch = extensionVersionMismatchLine(ctx.contextId, ext.version, VERSION, ext.installType)
       if (mismatch) lines.push(`${indent}${mismatch}`)
+      const stale = staleWorkerLine(ctx.contextId, ext.version, ext.builtVersion)
+      if (stale) lines.push(`${indent}${stale}`)
+      const unproven = unprovenLine(ctx.contextId, ext.proven)
+      if (unproven) lines.push(`${indent}${unproven}`)
       if (ext.reachable) lines.push(`${indent}${formatEvalMainLine(ext.evalMain)}`)
       // Safari and app: contexts carry no extension identity, and an older daemon returns bare ids for every context.
       const identityless = ctx.contextId === "safari" || ctx.contextId.startsWith("app:")

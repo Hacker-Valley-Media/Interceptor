@@ -267,10 +267,15 @@ export function askRule(words: string[], formButtons: string[] = []): AskRule | 
   return undefined
 }
 
+/** A press on a control nobody can name goes by its place, and another one can stand there by now. */
+export const NAMELESS: AskRule = { yes: "Press it", why: "the control has no name, so nothing says what it does" }
+/** Only the recorder's own words say so. Another selector may stand for a control with a name, or be written by hand. */
+const nameless = (step: Pick<MacroStep, "label">, argv: string[]): boolean => argv.includes("--selector") && verbOf(argv) === "click" && /^Choose the .+ without a name$/.test(step.label ?? "")
+
 /** Whether this step asks now: the rule on the words that will run, plus or minus what the person decided. */
-export function asksFirst(step: Pick<MacroStep, "mark">, argv: string[]): AskRule | undefined {
+export function asksFirst(step: Pick<MacroStep, "mark" | "label">, argv: string[]): AskRule | undefined {
   if (step.mark === "no-ask") return undefined
-  return askRule(argv) ?? (step.mark === "ask" ? { yes: "Go ahead", why: "this step is set to ask" } : undefined)
+  return askRule(argv) ?? (nameless(step, argv) ? NAMELESS : step.mark === "ask" ? { yes: "Go ahead", why: "this step is set to ask" } : undefined)
 }
 
 // ---- words for a step ------------------------------------------------------
@@ -306,10 +311,15 @@ export function labelFor(argv: string[]): string {
       return VERBS.test(name) ? name[0].toUpperCase() + name.slice(1) : `${["link", "tab", "menuitem"].includes(role) ? "Open" : "Choose"} ${name}`
     case "dblclick": return `Double-click ${name}`
     case "rightclick": return `Right-click ${name}`
-    case "select": return `Choose ${short(words[1] ?? "")} in ${name}`
+    case "select": return `Choose ${short(words.slice(1).join(", "))} in ${name}`
     case "check": return `${words[1] === "false" ? "Untick" : "Tick"} ${name}`
     case "menu": return `Choose ${words.map(w => short(w)).join(" > ")}`
-    case "keys": return `Press ${short(words.join(" "))}`
+    case "keys": {
+      const at = rest.findIndex(a => /^--times(?:=|$)/.test(a)), joined = at >= 0 && rest[at].includes("=")
+      if (at < 0) return `Press ${short(words.join(" "))}`
+      const pressed = rest.filter((a, i) => i !== at && (joined || i !== at + 1) && !a.startsWith("--"))
+      return `Press ${short(pressed.join(" "))} ${joined ? rest[at].slice("--times=".length) : rest[at + 1]} times`
+    }
     case "navigate": case "open": return `Open ${pageName(words[0] ?? "")}`
     case "tab": return words[0] === "new" ? `Open ${pageName(words[1] ?? "a new tab")}` : `${short(words.join(" "))}`
     case "verify": return `Check ${short(rest.map(a => a.replace(/^--/, "")).join(" "))}`
@@ -416,7 +426,11 @@ export function inputOf(argv: string[], taken: string[] = []): { input: MacroInp
   const command = commandWord(argv) ?? "", verb = verbOf(argv)
   if (!["type", "select", "act"].includes(verb) || argv.some(a => /^--(?:secret|browser-login)/.test(a))) return undefined
   const from = argv.indexOf(verb) + 1
-  const words = argv.map((w, i) => ({ w, i })).slice(from).filter(({ w, i }) => w !== "--" && (!w.startsWith("--") || argv.indexOf("--") >= 0 && i > argv.indexOf("--")) && !["--app", "--pid", "--window"].includes(argv[i - 1]))
+  const end = argv.indexOf("--")
+  const words = argv.map((w, i) => ({ w, i })).slice(from).filter(({ w, i }) => {
+    if (end >= 0 && i > end) return true
+    return !w.startsWith("--") && !["--app", "--pid", "--window", "--context"].includes(argv[i - 1])
+  })
   // Text typed into whatever has the cursor in a Mac app.
   if (words.length === 1 && natives.has(command) && verb === "type") words.unshift({ w: "text:Text", i: -1 })
   // Typed text left as several bare words is one value to the command, but not one word here.

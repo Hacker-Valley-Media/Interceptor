@@ -109,7 +109,8 @@
   <p>The first time you run an <code>interceptor macos</code> command, macOS will prompt for <strong>Accessibility</strong>, <strong>Screen Recording</strong>, and <strong>Apple Events</strong> for <code>interceptor-bridge</code>. Allow each one in <strong>System Settings &rarr; Privacy &amp; Security</strong>.</p>
 
   <h3>3. Optional: register skill packs with your AI tooling</h3>
-  <p>Interceptor ships skill packs that teach AI agents how to drive the browser, macOS, and iOS surfaces, plus the <code>interceptor-research</code> deep-research methodology skill. One command links the skills you choose into the AI runtimes it detects (Claude Code, Codex, and any <code>~/.agents/skills</code> consumer) &mdash; and keeps them current across updates:</p>
+  <p><strong>The easy way:</strong> click the Interceptor icon in your browser and press <strong>Add what is missing</strong>. The popup lists the AI apps on this Mac, such as Claude, ChatGPT and Claude Code, and adds the skills and the tools (MCP) they lack. Then quit those apps and open them again.</p>
+  <p>In a terminal: Interceptor ships skill packs that teach AI agents how to drive the browser, macOS, and iOS surfaces, plus the <code>interceptor-research</code> deep-research methodology skill. One command links the skills you choose into the AI runtimes it detects (Claude Code, Codex, and any <code>~/.agents/skills</code> consumer) &mdash; and keeps them current across updates:</p>
   <pre class="cmd">interceptor skills adopt</pre>
   <p>Check what is linked at any time with <code>interceptor skills status</code>. Prefer to do it by hand? Symlink any skill directly, e.g. for Claude Code:</p>
   <pre class="cmd">mkdir -p ~/.claude/skills

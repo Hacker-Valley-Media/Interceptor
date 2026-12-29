@@ -9,7 +9,7 @@
  * in the wild: a ~/.codex/skills/interceptor copy six weeks behind the pkg).
  *
  * Per-skill selection, whole-folder links: one symlink per skill directory.
- * A real directory at the destination is NEVER replaced without --force, and a
+ * A real file or directory at the destination is NEVER replaced without --force, and a
  * directory whose name differs from the skill's only by case is never replaced
  * at all — on a case-insensitive filesystem that destination belongs to someone
  * else (see classifyLink / "name-collision").
@@ -140,14 +140,34 @@ export function classifyLink(targetDir: string, skillName: string, srcDir: strin
   // from the pack's own readdir), so we must not unlink or delete it.
   const actual = onDiskEntryName(targetDir, skillName)
   if (actual && actual !== skillName) return "name-collision"
-  if (st.isSymbolicLink()) {
-    try {
-      if (realpathSync(dst) === realpathSync(srcDir)) return "linked"
-    } catch { return "foreign" } // dangling link
-    return "foreign"
-  }
-  if (st.isDirectory()) return "stale-copy"
-  return "foreign"
+  // Also "linked" when the whole skills folder is a link to the pack: --force would delete the pack itself.
+  try { if (realpathSync(dst) === realpathSync(srcDir)) return "linked" } catch { /* dangling link */ }
+  return st.isSymbolicLink() ? "foreign" : "stale-copy"
+}
+
+/** Where the packages put the skills: Mac, Windows, Linux Full, Linux Browser-only (interceptor.iss, install-desktop-linux.sh, get-interceptor.sh). */
+function installedPackDirs(): string[] {
+  const data = join(homedir(), ".local", "share")
+  return [
+    PKG_SKILLS_DIR_DARWIN,
+    join(process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "Programs", "Interceptor", "skills"),
+    join(data, "interceptor", "skills"),
+    join(process.env.XDG_DATA_HOME || data, "interceptor-release", "current", "dist", "skills"),
+  ]
+}
+
+/** A link that one of our packages' skills was, or is, behind. Any other link is the person's own. */
+function leadsToInterceptor(dst: string, skillName: string): boolean {
+  const recorded = comparablePath(resolve(dirname(dst), readlinkSync(dst)))
+  return installedPackDirs().some(dir => comparablePath(join(dir, skillName)) === recorded)
+}
+
+/** What a button finds. A link of ours that leads nowhere, or to another Interceptor folder, counts as missing. */
+export function skillState(target: SkillTarget, skill: SkillInfo): "there" | "missing" | "yours" {
+  const state = classifyLink(target.dir, skill.name, skill.dir)
+  if (state === "linked") return "there"
+  if (state === "missing" || (state === "foreign" && leadsToInterceptor(join(target.dir, skill.name), skill.name))) return "missing"
+  return "yours"
 }
 
 // ── adopt ─────────────────────────────────────────────────────────────────────
@@ -214,7 +234,8 @@ export function unadoptSkill(target: SkillTarget, skillName: string, ownedRoot: 
   }
 }
 
-export function adoptSkill(target: SkillTarget, skill: SkillInfo, force: boolean): AdoptResult {
+/** `missingOnly` is for the buttons: every name that is taken stays, also a link of the person's own. */
+export function adoptSkill(target: SkillTarget, skill: SkillInfo, force: boolean, missingOnly = false): AdoptResult {
   const dst = join(target.dir, skill.name)
   const state = classifyLink(target.dir, skill.name, skill.dir)
   try {
@@ -231,6 +252,9 @@ export function adoptSkill(target: SkillTarget, skill: SkillInfo, force: boolean
       }
     }
     if (state === "foreign") {
+      if (missingOnly && !leadsToInterceptor(dst, skill.name)) {
+        return { target: target.id, skill: skill.name, action: "skipped", state, detail: `${dst} is a link of your own; left as it is` }
+      }
       // ln -sfn semantics: replacing a symlink (even one pointing elsewhere)
       // destroys no data — the target directory is untouched.
       unlinkSync(dst)
@@ -238,7 +262,7 @@ export function adoptSkill(target: SkillTarget, skill: SkillInfo, force: boolean
       if (!force) {
         return {
           target: target.id, skill: skill.name, action: "skipped", state,
-          detail: `${dst} is a real directory (stale copy?) — re-run with --force to replace it with a link`,
+          detail: `${dst} is a real file or directory (stale copy?) — re-run with --force to replace it with a link`,
         }
       }
       rmSync(dst, { recursive: true })
@@ -472,7 +496,7 @@ export function runSkillsCommand(filtered: string[], jsonMode: boolean): null {
       }
       const staleCopies = results.filter(r => r.action === "skipped" && r.state === "stale-copy").length
       const collisions = results.filter(r => r.action === "skipped" && r.state === "name-collision").length
-      if (staleCopies) console.log(`\n${staleCopies} destination(s) were real directories — re-run with --force to replace them with links.`)
+      if (staleCopies) console.log(`\n${staleCopies} destination(s) were real files or directories — re-run with --force to replace them with links.`)
       // Deliberately not offered as a --force candidate: --force refuses these.
       if (collisions) console.log(`\n${collisions} destination(s) collide with an existing skill by case only. --force will not touch them — rename or remove the existing directory first.`)
     }
