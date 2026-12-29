@@ -401,8 +401,44 @@ async function moveNamedGroupToWindow(label, windowId) {
     }
   });
 }
+var SESSION_POPUPS_KEY = "popupOwners";
+var popupOwners;
+function loadPopupOwners() {
+  return popupOwners ??= (async () => {
+    const stored = await sessionArea2()?.get(SESSION_POPUPS_KEY).catch(() => {
+      return;
+    });
+    return new Map(Object.entries(stored?.[SESSION_POPUPS_KEY] ?? {}).map(([id, label]) => [Number(id), label]));
+  })();
+}
+async function savePopupOwners(owners) {
+  await sessionArea2()?.set({ [SESSION_POPUPS_KEY]: Object.fromEntries(owners) }).catch(() => {
+    return;
+  });
+}
+async function popupOwner(tabId) {
+  const owner = (await loadPopupOwners()).get(tabId);
+  if (owner === undefined)
+    return;
+  if (!await isTabInNormalWindow(tabId))
+    return owner;
+  await forgetPopup(tabId);
+  return;
+}
+async function popupsOf(label) {
+  const ids = [...(await loadPopupOwners()).keys()];
+  const owners = await Promise.all(ids.map(popupOwner));
+  return ids.filter((_, i) => owners[i] === label);
+}
+async function forgetPopup(tabId) {
+  const owners = await loadPopupOwners();
+  if (owners.delete(tabId))
+    await savePopupOwners(owners);
+}
 async function isTabInNamedGroup(tabId, label) {
   if (!hasTabGroupApi())
+    return true;
+  if (await popupOwner(tabId) === label)
     return true;
   const groupId = await ensureNamedGroup(label);
   if (groupId === -1)
@@ -412,6 +448,8 @@ async function isTabInNamedGroup(tabId, label) {
 }
 async function isTabInAnyManagedGroup(tabId) {
   if (!hasTabGroupApi())
+    return true;
+  if (await popupOwner(tabId) !== undefined)
     return true;
   const tab = await chrome.tabs.get(tabId);
   if (interceptorGroupId === null)
@@ -962,550 +1000,6 @@ async function waitCondition(tabId, action, frameId, pollMs = 100) {
     }
     await new Promise((r) => setTimeout(r, Math.min(pollMs, Math.max(1, timeout - elapsed))));
   }
-}
-
-// shared/browser-os-input.ts
-function unavailableOsInput(reason) {
-  return Object.fromEntries(["click", "key", "type", "move"].map((key) => [key, { available: false, foreground: false, background: false, reason }]));
-}
-function osInputSupport(value) {
-  const result = unavailableOsInput("The daemon did not report qualified OS input support; install the matching current package");
-  if (!value || typeof value !== "object")
-    return result;
-  for (const key of ["click", "key", "type", "move"]) {
-    const op = value[key];
-    if (op && typeof op.available === "boolean" && typeof op.foreground === "boolean" && typeof op.background === "boolean") {
-      result[key] = op.available && (op.foreground || op.background) ? { available: true, foreground: op.foreground, background: op.background, ...typeof op.reason === "string" && op.reason ? { reason: op.reason } : {} } : { available: false, foreground: false, background: false, reason: typeof op.reason === "string" && op.reason ? op.reason : "No qualified input route" };
-    }
-  }
-  return result;
-}
-function darwinOsInputSupport(foreground, background) {
-  const result = unavailableOsInput("OS input permission is unavailable; check macos trust without prompting");
-  for (const key of ["click", "key", "type"]) {
-    if (foreground || background)
-      result[key] = { available: true, foreground, background };
-  }
-  if (foreground)
-    result.move = { available: true, foreground: true, background: false };
-  return result;
-}
-
-// extension/src/background/os-input-support.ts
-async function extensionOsInputSupport(value) {
-  if (value !== undefined)
-    return osInputSupport(value);
-  const platform = await chrome.runtime.getPlatformInfo?.().catch(() => {
-    return;
-  });
-  if (platform?.os !== "mac")
-    return unavailableOsInput("The installed daemon predates native browser input; install the matching current Full package");
-  const support = darwinOsInputSupport(true, false);
-  for (const operation of Object.values(support))
-    operation.reason = "Legacy macOS daemon; per-operation support was not reported";
-  return support;
-}
-
-// extension/src/background/network-capture.ts
-var networkCaptureConfigs = new Map;
-var networkCaptureLogs = new Map;
-var pendingNetworkEntries = new Map;
-var networkOverrideConfigs = new Map;
-var fetchInterceptionEnabled = new Set;
-function getNetworkLogs(tabId) {
-  const logs = networkCaptureLogs.get(tabId);
-  if (logs)
-    return logs;
-  const next = [];
-  networkCaptureLogs.set(tabId, next);
-  return next;
-}
-function clearNetworkLogs(tabId) {
-  networkCaptureLogs.set(tabId, []);
-  for (const key of Array.from(pendingNetworkEntries.keys())) {
-    if (key.startsWith(`${tabId}:`))
-      pendingNetworkEntries.delete(key);
-  }
-}
-async function ensureDebuggerSession(tabId) {
-  if (debuggerAttached.has(tabId))
-    return;
-  await chrome.debugger.attach({ tabId }, "1.3");
-  debuggerAttached.add(tabId);
-}
-async function refreshFetchInterception(tabId) {
-  const hasOverrides = (networkOverrideConfigs.get(tabId)?.length || 0) > 0;
-  await ensureDebuggerSession(tabId);
-  if (hasOverrides && !fetchInterceptionEnabled.has(tabId)) {
-    await chrome.debugger.sendCommand({ tabId }, "Fetch.enable", {
-      patterns: [{ urlPattern: "*", requestStage: "Request" }]
-    });
-    fetchInterceptionEnabled.add(tabId);
-    return;
-  }
-  if (!hasOverrides && fetchInterceptionEnabled.has(tabId)) {
-    try {
-      await chrome.debugger.sendCommand({ tabId }, "Fetch.disable");
-    } catch {}
-    fetchInterceptionEnabled.delete(tabId);
-  }
-}
-async function enableNetworkCapture(tabId, patterns) {
-  await ensureDebuggerSession(tabId);
-  await chrome.debugger.sendCommand({ tabId }, "Network.enable", {
-    maxTotalBufferSize: 1e7,
-    maxResourceBufferSize: 2000000
-  });
-  networkCaptureConfigs.set(tabId, { enabled: true, patterns, startedAt: Date.now() });
-  clearNetworkLogs(tabId);
-}
-async function disableNetworkCapture(tabId) {
-  networkCaptureConfigs.set(tabId, {
-    enabled: false,
-    patterns: networkCaptureConfigs.get(tabId)?.patterns || [],
-    startedAt: networkCaptureConfigs.get(tabId)?.startedAt || Date.now()
-  });
-  try {
-    await chrome.debugger.sendCommand({ tabId }, "Network.disable");
-  } catch {}
-}
-
-// extension/src/background/cdp.ts
-var debuggerAttached = new Set;
-async function cdpCommand(tabId, method, params) {
-  const target = { tabId };
-  const isAttached = debuggerAttached.has(tabId);
-  if (!isAttached) {
-    await chrome.debugger.attach(target, "1.3");
-    debuggerAttached.add(tabId);
-  }
-  try {
-    const result = await chrome.debugger.sendCommand(target, method, params);
-    return result;
-  } finally {
-    if (!isAttached) {
-      try {
-        await chrome.debugger.detach(target);
-        debuggerAttached.delete(tabId);
-      } catch {}
-    }
-  }
-}
-async function cdpAttachActDetach(tabId, method, params) {
-  try {
-    const result = await cdpCommand(tabId, method, params);
-    return { success: true, data: result };
-  } catch (err) {
-    return { success: false, error: err.message };
-  }
-}
-
-// extension/src/background/capabilities/windows.ts
-var WINDOW_OP_TIMEOUT_MS = 8000;
-var WINDOW_CLOSE_PREP_TIMEOUT_MS = 3000;
-
-class WindowOperationTimeoutError extends Error {
-  operation;
-  timeoutMs;
-  constructor(operation, timeoutMs) {
-    super(`${operation} timed out after ${timeoutMs}ms (service worker may be wedged)`);
-    this.operation = operation;
-    this.timeoutMs = timeoutMs;
-    this.name = "WindowOperationTimeoutError";
-  }
-}
-function withWindowTimeout(op, p, ms = WINDOW_OP_TIMEOUT_MS) {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new WindowOperationTimeoutError(op, ms)), ms);
-    p.then((value) => {
-      clearTimeout(timer);
-      resolve(value);
-    }, (err) => {
-      clearTimeout(timer);
-      reject(err);
-    });
-  });
-}
-function windowIdFromAction(action) {
-  return typeof action.windowId === "number" && Number.isFinite(action.windowId) ? action.windowId : undefined;
-}
-function windowUpdateInfoFromAction(action) {
-  const info = {};
-  if (typeof action.width === "number")
-    info.width = action.width;
-  if (typeof action.height === "number")
-    info.height = action.height;
-  if (typeof action.left === "number")
-    info.left = action.left;
-  if (typeof action.top === "number")
-    info.top = action.top;
-  if (typeof action.state === "string")
-    info.state = action.state;
-  return info;
-}
-async function detachTab(tabId) {
-  const tab = await chrome.tabs.get(tabId);
-  const win = await chrome.windows.get(tab.windowId);
-  await hydrateNamedGroups();
-  const group = hasTabGroupApi() && tab.groupId > -1 ? await chrome.tabGroups.get(tab.groupId).catch(() => null) : null;
-  const home = {
-    windowId: tab.windowId,
-    index: tab.index,
-    active: tab.active,
-    groupId: tab.groupId,
-    group: labelForGroupId(tab.groupId),
-    color: group?.color,
-    managed: await isTabInInterceptorGroup(tabId)
-  };
-  await withWindowTimeout("os_detach", chrome.windows.create({ tabId, focused: false, width: win.width, height: win.height }));
-  return home;
-}
-async function returnTab(tabId, home) {
-  const homeWindow = await chrome.windows.get(home.windowId).catch(() => null);
-  const moved = homeWindow ? await chrome.tabs.move(tabId, { windowId: home.windowId, index: home.index }).then(() => null, (err) => err) : null;
-  if (home.group)
-    await addTabToNamedGroup(tabId, home.group, home.color);
-  else if (home.managed)
-    await addTabToInterceptorGroup(tabId);
-  else if (home.groupId !== -1)
-    await chrome.tabs.group({ tabIds: [tabId], groupId: home.groupId }).catch(() => {});
-  if (moved)
-    throw moved;
-  if (homeWindow && home.active)
-    await chrome.tabs.update(tabId, { active: true });
-}
-async function adoptsMovedTab(moveTabId, group) {
-  if (typeof moveTabId !== "number")
-    return true;
-  const tab = await chrome.tabs.get(moveTabId).catch(() => null);
-  if (!tab)
-    return false;
-  await readoptNamedGroups();
-  return typeof group === "string" ? labelForGroupId(tab.groupId) === group : isTabInInterceptorGroup(moveTabId);
-}
-async function handleWindowActions(action, _tabId) {
-  try {
-    switch (action.type) {
-      case "window_create": {
-        const adopts = await adoptsMovedTab(action.moveTabId, action.group);
-        const win = await withWindowTimeout("window_create", chrome.windows.create({
-          tabId: action.moveTabId,
-          url: action.url,
-          type: action.windowType || "normal",
-          width: action.width,
-          height: action.height,
-          left: action.left,
-          top: action.top,
-          incognito: !!action.incognito,
-          focused: action.focused === true
-        }));
-        if (!win)
-          return { success: false, error: "window creation returned no window" };
-        const firstTab = win.tabs?.[0];
-        let groupId;
-        let groupWarning;
-        if (firstTab?.id && !action.incognito && adopts) {
-          const group = typeof action.group === "string" && GROUP_LABEL_RE.test(action.group) ? action.group : undefined;
-          if (group && typeof win.id === "number") {
-            try {
-              await moveNamedGroupToWindow(group, win.id);
-            } catch (error) {
-              groupWarning = String(error);
-            }
-          }
-          groupId = group ? await addTabToNamedGroup(firstTab.id, group, action.groupColor) : await addTabToInterceptorGroup(firstTab.id);
-          try {
-            const landed = await chrome.tabs.get(firstTab.id);
-            if (landed.windowId !== win.id) {
-              const placementWarning = group ? `group '${group}' could not be moved, so the tab joined it in window ${landed.windowId} and has no window of its own` : `the tab joined the shared default group in window ${landed.windowId}, so it has no window of its own; pass --group <label> to get one`;
-              groupWarning = [groupWarning, placementWarning].filter(Boolean).join("; ");
-            }
-          } catch {}
-        }
-        return {
-          success: true,
-          data: {
-            windowId: win.id,
-            groupId,
-            tabs: win.tabs?.map((t) => ({ id: t.id, url: t.url })),
-            ...groupWarning ? { groupWarning } : {}
-          }
-        };
-      }
-      case "window_close": {
-        const windowId = windowIdFromAction(action);
-        if (windowId === undefined)
-          return { success: false, error: "window_close requires a window id" };
-        await withWindowTimeout("window_close", (async () => {
-          const windowTabs = await chrome.tabs.query({ windowId });
-          await ungroupBeforeClose(windowTabs.map((t) => t.id).filter((id) => typeof id === "number"));
-        })(), WINDOW_CLOSE_PREP_TIMEOUT_MS).catch(() => {});
-        await withWindowTimeout("window_close", chrome.windows.remove(windowId));
-        return { success: true };
-      }
-      case "window_focus": {
-        const windowId = windowIdFromAction(action);
-        if (windowId === undefined)
-          return { success: false, error: "window_focus requires a window id" };
-        await withWindowTimeout("window_focus", chrome.windows.update(windowId, { focused: true }));
-        return { success: true };
-      }
-      case "window_resize": {
-        const targetId = windowIdFromAction(action) ?? (await withWindowTimeout("window_getCurrent", chrome.windows.getCurrent())).id;
-        if (targetId === undefined)
-          return { success: false, error: "no target window id available" };
-        await withWindowTimeout("window_resize", chrome.windows.update(targetId, windowUpdateInfoFromAction(action)));
-        return { success: true };
-      }
-      case "window_list":
-      case "window_get_all": {
-        const windows = await withWindowTimeout("window_list", chrome.windows.getAll({ populate: true }));
-        return {
-          success: true,
-          data: windows.map((w) => ({
-            id: w.id,
-            type: w.type,
-            state: w.state,
-            focused: w.focused,
-            width: w.width,
-            height: w.height,
-            left: w.left,
-            top: w.top,
-            incognito: w.incognito,
-            tabs: w.tabs?.map((t) => ({ id: t.id, url: t.url, title: t.title, active: t.active }))
-          }))
-        };
-      }
-    }
-    return { success: false, error: `unknown window action: ${action.type}` };
-  } catch (err) {
-    return { success: false, error: err instanceof Error ? err.message : String(err) };
-  }
-}
-
-// extension/src/background/capabilities/os-input.ts
-var FOREGROUND_HINT = "trusted OS input reaches a tab only when it is the active tab of a window that is not minimized. " + "Try synthetic input first (drop --trusted; dispatched events carry the trust marker most sites check). " + "If the page really needs an OS click, run `interceptor window new --tab <id>`: it gives the tab its own background window, and a full install then delivers the click there without changing the frontmost app. " + "`tab switch` belongs only in that window. Never switch tabs in a window the user is working in.";
-async function requireForegroundTab(tabId, backgroundOk = false, nativeInput) {
-  const hint = nativeInput === "win32" ? "Windows browser trusted input requires the target tab visible in the foreground window of that desktop session. Bring that browser window to the foreground in the session, or use synthetic input." : FOREGROUND_HINT;
-  const tab = await chrome.tabs.get(tabId).catch(() => null);
-  if (!tab) {
-    return { ok: false, result: { success: false, error: `tab ${tabId} not found` } };
-  }
-  const win = await chrome.windows.get(tab.windowId).catch(() => null);
-  if (!win) {
-    return { ok: false, result: { success: false, error: `window ${tab.windowId} not found for tab ${tabId}` } };
-  }
-  const moveTarget = backgroundOk && hasTabGroupApi() ? { moveTabId: tabId } : {};
-  if (win.state === "minimized") {
-    return { ok: false, result: {
-      success: false,
-      delivered: false,
-      error: `window ${tab.windowId} is minimized — trusted OS input needs on-screen pixels to hit`,
-      data: { hint, windowState: win.state, ...moveTarget }
-    } };
-  }
-  if (!tab.active) {
-    return { ok: false, result: {
-      success: false,
-      delivered: false,
-      error: `tab ${tabId} is not the active tab of window ${tab.windowId} — a trusted OS event would hit the window's visible tab instead`,
-      data: { hint, ...moveTarget }
-    } };
-  }
-  const windowBounds = {
-    left: win.left || 0,
-    top: win.top || 0,
-    width: win.width || 0,
-    height: win.height || 0
-  };
-  if (!win.focused) {
-    const error = `window ${tab.windowId} is not the OS-focused window — trusted OS events are routed by the OS to whatever is frontmost, not to the target tab`;
-    if (!backgroundOk) {
-      return { ok: false, result: { success: false, delivered: false, error, data: { hint } } };
-    }
-    return { ok: true, windowBounds, background: { title: tab.title || "", error, hint, tabId } };
-  }
-  return { ok: true, windowBounds, ...nativeInput ? { background: {
-    title: tab.title || "",
-    error: "native browser input target unavailable",
-    hint,
-    tabId,
-    foreground: nativeInput === "win32"
-  } } : {} };
-}
-async function chromeUiHeightFor(tabId, windowHeight, viewportHeight) {
-  const fallback = 88 + (debuggerAttached.has(tabId) ? 35 : 0);
-  if (typeof viewportHeight !== "number")
-    return fallback;
-  let zoom = 1;
-  try {
-    zoom = await chrome.tabs.getZoom(tabId);
-  } catch {
-    return fallback;
-  }
-  const fromViewport = windowHeight - viewportHeight;
-  return zoom === 1 && fromViewport >= 0 && fromViewport <= 200 ? fromViewport : fallback;
-}
-var ARM_TIMEOUT_MS = 500;
-async function armReceipt(tabId, frameId, point) {
-  const armed = await Promise.race([
-    sendToContentScript(tabId, { type: "input_watch", ...point }, frameId).catch(() => null),
-    new Promise((resolve) => setTimeout(() => resolve(null), ARM_TIMEOUT_MS))
-  ]);
-  return armed?.success === true && armed.data?.armed === true;
-}
-async function rectIn(tabId, query, frameId) {
-  const result = await sendToContentScript(tabId, { type: "rect", ...query }, frameId);
-  return result.success && result.data ? result.data : null;
-}
-async function frameOrigin(tabId, frameId) {
-  const frames = await chrome.webNavigation?.getAllFrames({ tabId }).catch(() => null) ?? [];
-  let left = 0;
-  let top = 0;
-  let host = null;
-  for (let id = frameId, hops = 0;id !== 0; hops++) {
-    const frame = frames.find((f) => f.frameId === id);
-    if (!frame || frame.parentFrameId < 0 || hops > 16)
-      return null;
-    host = await rectIn(tabId, { hostOfFrame: id, hostUrl: frame.url }, frame.parentFrameId);
-    if (!host)
-      return null;
-    left += host.left;
-    top += host.top;
-    id = frame.parentFrameId;
-  }
-  return host && { ...host, left, top };
-}
-async function handleOsInputActions(action, tabId) {
-  const backgroundOk = action.backgroundOk === true;
-  if (action.osInput !== undefined && ["os_click", "os_key", "os_type", "os_move"].includes(action.type)) {
-    const op = osInputSupport(action.osInput)[action.type.slice(3)];
-    if (!op.available)
-      return { success: false, delivered: false, error: op.reason, data: { hint: "Read capabilities for the current host's qualified input operations" } };
-  }
-  switch (action.type) {
-    case "os_receipt":
-      return sendToContentScript(tabId, { type: "input_watch_read" }, action.frameId);
-    case "os_detach":
-      try {
-        return { success: true, data: await detachTab(tabId) };
-      } catch (err) {
-        return { success: false, error: err.message };
-      }
-    case "os_return":
-      try {
-        await returnTab(tabId, action.home);
-        return { success: true };
-      } catch (err) {
-        return { success: false, error: err.message };
-      }
-    case "os_click": {
-      const fg = await requireForegroundTab(tabId, backgroundOk, action.nativeInput);
-      if (!fg.ok)
-        return fg.result;
-      const windowBounds = fg.windowBounds;
-      let pageX = action.x;
-      let pageY = action.y;
-      let viewportHeight;
-      let pageHidden = false;
-      const frameId = typeof action.frameId === "number" ? action.frameId : 0;
-      const origin = frameId !== 0 ? await frameOrigin(tabId, frameId) : null;
-      if (frameId !== 0 && !origin) {
-        return {
-          success: false,
-          error: `could not locate iframe ${frameId} in the page, so nothing was clicked. ` + "Click by screen point instead: 'interceptor macos click X,Y --app <browser> --window <id>'"
-        };
-      }
-      if ((action.index !== undefined || action.ref) && (pageX === undefined || pageY === undefined)) {
-        const rect = await rectIn(tabId, { index: action.index, ref: action.ref }, frameId || undefined);
-        if (!rect) {
-          return { success: false, error: "failed to get element coordinates for os_click" };
-        }
-        pageX = rect.left + rect.width / 2;
-        pageY = rect.top + rect.height / 2;
-        viewportHeight = rect.viewportHeight;
-        pageHidden = rect.pageHidden === true;
-      }
-      if (pageX === undefined || pageY === undefined) {
-        return { success: false, error: "os_click requires element target or x,y coordinates" };
-      }
-      if (origin) {
-        pageX += origin.left;
-        pageY += origin.top;
-        viewportHeight = origin.viewportHeight;
-        pageHidden = origin.pageHidden === true;
-      }
-      const chromeUiHeight = action.chromeUiHeight || await chromeUiHeightFor(tabId, windowBounds.height, viewportHeight);
-      const watching = fg.background ? await armReceipt(tabId, frameId || undefined, origin ? undefined : { x: pageX, y: pageY }) : false;
-      return {
-        success: true,
-        data: {
-          method: "os_event",
-          screenTarget: { pageX, pageY },
-          windowBounds,
-          button: action.button || "left",
-          clickCount: action.clickCount || 1,
-          chromeUiHeight,
-          ...fg.background ? { background: { ...fg.background, pageHidden, watching, frameId } } : {}
-        }
-      };
-    }
-    case "os_key": {
-      const fg = await requireForegroundTab(tabId, backgroundOk, action.nativeInput);
-      if (!fg.ok)
-        return fg.result;
-      const chord = (action.modifiers ?? []).some((m) => /^(cmd|command|meta|win|super|ctrl|control)$/i.test(m));
-      const watching = fg.background && !chord ? await armReceipt(tabId) : false;
-      return { success: true, data: {
-        method: "os_event",
-        key: action.key,
-        modifiers: action.modifiers || [],
-        ...fg.background ? { background: { ...fg.background, watching }, windowBounds: fg.windowBounds } : {}
-      } };
-    }
-    case "os_type": {
-      const fg = await requireForegroundTab(tabId, backgroundOk, action.nativeInput);
-      if (!fg.ok)
-        return fg.result;
-      const frameId = (action.ref || action.index !== undefined) && typeof action.frameId === "number" ? action.frameId : undefined;
-      if (action.index !== undefined || action.ref || action.sensitive === true) {
-        const focused = await sendToContentScript(tabId, {
-          type: "focus",
-          index: action.index,
-          ref: action.ref,
-          sensitive: action.sensitive,
-          focused: action.index === undefined && !action.ref
-        }, frameId);
-        if (!focused.success)
-          return focused;
-        await new Promise((r) => setTimeout(r, 50));
-      }
-      const watching = fg.background ? await armReceipt(tabId, frameId) : false;
-      return { success: true, data: {
-        method: "os_event",
-        text: action.text,
-        ...fg.background ? { background: { ...fg.background, watching, frameId }, windowBounds: fg.windowBounds } : {}
-      } };
-    }
-    case "os_move": {
-      const fg = await requireForegroundTab(tabId);
-      if (!fg.ok)
-        return fg.result;
-      const windowBounds = fg.windowBounds;
-      const chromeUiHeight = action.chromeUiHeight || 88 + (debuggerAttached.has(tabId) ? 35 : 0);
-      return {
-        success: true,
-        data: {
-          method: "os_event",
-          path: action.path,
-          windowBounds,
-          duration: action.duration || 100,
-          chromeUiHeight
-        }
-      };
-    }
-  }
-  return { success: false, error: `unknown os_input action: ${action.type}` };
 }
 
 // extension/src/background/offscreen.ts
@@ -2300,6 +1794,617 @@ async function handleScreenshotActions(action, tabId) {
   return { success: false, error: `unknown screenshot action: ${action.type}` };
 }
 
+// extension/src/background/capabilities/passkey.ts
+var ARMED_KEY = "passkeyArmed";
+var RELEASE_ALARM = "passkeyRelease";
+var proxy = () => chrome.webAuthenticationProxy;
+async function release() {
+  await chrome.storage.session.remove(ARMED_KEY);
+  await chrome.alarms.clear(RELEASE_ALARM);
+  await proxy()?.detach().catch(() => {
+    return;
+  });
+}
+async function attach(token, ms) {
+  await release();
+  const until = Date.now() + ms;
+  await chrome.storage.session.set({ [ARMED_KEY]: { token, until } });
+  await chrome.alarms.create(RELEASE_ALARM, { when: until });
+  const error = await proxy().attach();
+  if (error)
+    await release();
+  return error || undefined;
+}
+async function complete(kind, requestId, reply) {
+  if (kind === "create")
+    await proxy().completeCreateRequest({ requestId, ...reply });
+  else
+    await proxy().completeGetRequest({ requestId, ...reply });
+}
+async function notShowing(tabId) {
+  const tab = await chrome.tabs.get(tabId);
+  if (tab.active && (await chrome.windows.get(tab.windowId)).state !== "minimized") {
+    if (await tabVisibilityState(tabId) !== "hidden")
+      return;
+    return "Chrome refuses to create a passkey in a window that other windows cover completely. A part of it has to be visible on the screen";
+  }
+  return `Chrome refuses to create a passkey in a tab that is not showing. Give it its own background window first: interceptor window new --tab ${tabId}`;
+}
+async function handlePasskeyActions(action, tabId) {
+  if (!proxy())
+    return { success: false, error: "passkeys need a Chromium browser with the current Interceptor extension; Safari has no way for an extension to answer passkey requests" };
+  try {
+    switch (action.type) {
+      case "passkey_check": {
+        const error = action.create === true ? await notShowing(tabId) : undefined;
+        return error ? { success: false, error } : { success: true };
+      }
+      case "passkey_attach": {
+        const error = await attach(action.token, action.ms);
+        return error ? { success: false, error: `the browser would not hand over passkey requests: ${error}` } : { success: true };
+      }
+      case "passkey_reply":
+        try {
+          await complete(action.kind, action.requestId, action.reply);
+        } finally {
+          if (action.done === true)
+            await release();
+        }
+        return { success: true };
+      case "passkey_detach":
+        await release();
+        return { success: true };
+    }
+  } catch (err) {
+    return { success: false, error: `passkey: ${err.message}` };
+  }
+  return { success: false, error: `unknown passkey action: ${action.type}` };
+}
+
+// shared/browser-os-input.ts
+function unavailableOsInput(reason) {
+  return Object.fromEntries(["click", "key", "type", "move"].map((key) => [key, { available: false, foreground: false, background: false, reason }]));
+}
+function osInputSupport(value) {
+  const result = unavailableOsInput("The daemon did not report qualified OS input support; install the matching current package");
+  if (!value || typeof value !== "object")
+    return result;
+  for (const key of ["click", "key", "type", "move"]) {
+    const op = value[key];
+    if (op && typeof op.available === "boolean" && typeof op.foreground === "boolean" && typeof op.background === "boolean") {
+      result[key] = op.available && (op.foreground || op.background) ? { available: true, foreground: op.foreground, background: op.background, ...typeof op.reason === "string" && op.reason ? { reason: op.reason } : {} } : { available: false, foreground: false, background: false, reason: typeof op.reason === "string" && op.reason ? op.reason : "No qualified input route" };
+    }
+  }
+  return result;
+}
+function darwinOsInputSupport(foreground, background) {
+  const result = unavailableOsInput("OS input permission is unavailable; check macos trust without prompting");
+  for (const key of ["click", "key", "type"]) {
+    if (foreground || background)
+      result[key] = { available: true, foreground, background };
+  }
+  if (foreground)
+    result.move = { available: true, foreground: true, background: false };
+  return result;
+}
+
+// extension/src/background/os-input-support.ts
+async function extensionOsInputSupport(value) {
+  if (value !== undefined)
+    return osInputSupport(value);
+  const platform = await chrome.runtime.getPlatformInfo?.().catch(() => {
+    return;
+  });
+  if (platform?.os !== "mac")
+    return unavailableOsInput("The installed daemon predates native browser input; install the matching current Full package");
+  const support = darwinOsInputSupport(true, false);
+  for (const operation of Object.values(support))
+    operation.reason = "Legacy macOS daemon; per-operation support was not reported";
+  return support;
+}
+
+// extension/src/background/network-capture.ts
+var networkCaptureConfigs = new Map;
+var networkCaptureLogs = new Map;
+var pendingNetworkEntries = new Map;
+var networkOverrideConfigs = new Map;
+var fetchInterceptionEnabled = new Set;
+function getNetworkLogs(tabId) {
+  const logs = networkCaptureLogs.get(tabId);
+  if (logs)
+    return logs;
+  const next = [];
+  networkCaptureLogs.set(tabId, next);
+  return next;
+}
+function clearNetworkLogs(tabId) {
+  networkCaptureLogs.set(tabId, []);
+  for (const key of Array.from(pendingNetworkEntries.keys())) {
+    if (key.startsWith(`${tabId}:`))
+      pendingNetworkEntries.delete(key);
+  }
+}
+async function ensureDebuggerSession(tabId) {
+  if (debuggerAttached.has(tabId))
+    return;
+  await chrome.debugger.attach({ tabId }, "1.3");
+  debuggerAttached.add(tabId);
+}
+async function refreshFetchInterception(tabId) {
+  const hasOverrides = (networkOverrideConfigs.get(tabId)?.length || 0) > 0;
+  await ensureDebuggerSession(tabId);
+  if (hasOverrides && !fetchInterceptionEnabled.has(tabId)) {
+    await chrome.debugger.sendCommand({ tabId }, "Fetch.enable", {
+      patterns: [{ urlPattern: "*", requestStage: "Request" }]
+    });
+    fetchInterceptionEnabled.add(tabId);
+    return;
+  }
+  if (!hasOverrides && fetchInterceptionEnabled.has(tabId)) {
+    try {
+      await chrome.debugger.sendCommand({ tabId }, "Fetch.disable");
+    } catch {}
+    fetchInterceptionEnabled.delete(tabId);
+  }
+}
+async function enableNetworkCapture(tabId, patterns) {
+  await ensureDebuggerSession(tabId);
+  await chrome.debugger.sendCommand({ tabId }, "Network.enable", {
+    maxTotalBufferSize: 1e7,
+    maxResourceBufferSize: 2000000
+  });
+  networkCaptureConfigs.set(tabId, { enabled: true, patterns, startedAt: Date.now() });
+  clearNetworkLogs(tabId);
+}
+async function disableNetworkCapture(tabId) {
+  networkCaptureConfigs.set(tabId, {
+    enabled: false,
+    patterns: networkCaptureConfigs.get(tabId)?.patterns || [],
+    startedAt: networkCaptureConfigs.get(tabId)?.startedAt || Date.now()
+  });
+  try {
+    await chrome.debugger.sendCommand({ tabId }, "Network.disable");
+  } catch {}
+}
+
+// extension/src/background/cdp.ts
+var debuggerAttached = new Set;
+async function cdpCommand(tabId, method, params) {
+  const target = { tabId };
+  const isAttached = debuggerAttached.has(tabId);
+  if (!isAttached) {
+    await chrome.debugger.attach(target, "1.3");
+    debuggerAttached.add(tabId);
+  }
+  try {
+    const result = await chrome.debugger.sendCommand(target, method, params);
+    return result;
+  } finally {
+    if (!isAttached) {
+      try {
+        await chrome.debugger.detach(target);
+        debuggerAttached.delete(tabId);
+      } catch {}
+    }
+  }
+}
+async function cdpAttachActDetach(tabId, method, params) {
+  try {
+    const result = await cdpCommand(tabId, method, params);
+    return { success: true, data: result };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+}
+
+// extension/src/background/capabilities/windows.ts
+var WINDOW_OP_TIMEOUT_MS = 8000;
+var WINDOW_CLOSE_PREP_TIMEOUT_MS = 3000;
+
+class WindowOperationTimeoutError extends Error {
+  operation;
+  timeoutMs;
+  constructor(operation, timeoutMs) {
+    super(`${operation} timed out after ${timeoutMs}ms (service worker may be wedged)`);
+    this.operation = operation;
+    this.timeoutMs = timeoutMs;
+    this.name = "WindowOperationTimeoutError";
+  }
+}
+function withWindowTimeout(op, p, ms = WINDOW_OP_TIMEOUT_MS) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new WindowOperationTimeoutError(op, ms)), ms);
+    p.then((value) => {
+      clearTimeout(timer);
+      resolve(value);
+    }, (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+  });
+}
+function windowIdFromAction(action) {
+  return typeof action.windowId === "number" && Number.isFinite(action.windowId) ? action.windowId : undefined;
+}
+function windowUpdateInfoFromAction(action) {
+  const info = {};
+  if (typeof action.width === "number")
+    info.width = action.width;
+  if (typeof action.height === "number")
+    info.height = action.height;
+  if (typeof action.left === "number")
+    info.left = action.left;
+  if (typeof action.top === "number")
+    info.top = action.top;
+  if (typeof action.state === "string")
+    info.state = action.state;
+  return info;
+}
+async function detachTab(tabId) {
+  const tab = await chrome.tabs.get(tabId);
+  const win = await chrome.windows.get(tab.windowId);
+  await hydrateNamedGroups();
+  const group = hasTabGroupApi() && tab.groupId > -1 ? await chrome.tabGroups.get(tab.groupId).catch(() => null) : null;
+  const home = {
+    windowId: tab.windowId,
+    index: tab.index,
+    active: tab.active,
+    groupId: tab.groupId,
+    group: labelForGroupId(tab.groupId),
+    color: group?.color,
+    managed: await isTabInInterceptorGroup(tabId)
+  };
+  await withWindowTimeout("os_detach", chrome.windows.create({ tabId, focused: false, width: win.width, height: win.height }));
+  return home;
+}
+async function returnTab(tabId, home) {
+  const homeWindow = await chrome.windows.get(home.windowId).catch(() => null);
+  const moved = homeWindow ? await chrome.tabs.move(tabId, { windowId: home.windowId, index: home.index }).then(() => null, (err) => err) : null;
+  if (home.group)
+    await addTabToNamedGroup(tabId, home.group, home.color);
+  else if (home.managed)
+    await addTabToInterceptorGroup(tabId);
+  else if (home.groupId !== -1)
+    await chrome.tabs.group({ tabIds: [tabId], groupId: home.groupId }).catch(() => {});
+  if (moved)
+    throw moved;
+  if (homeWindow && home.active)
+    await chrome.tabs.update(tabId, { active: true });
+}
+async function adoptsMovedTab(moveTabId, group) {
+  if (typeof moveTabId !== "number")
+    return true;
+  const tab = await chrome.tabs.get(moveTabId).catch(() => null);
+  if (!tab)
+    return false;
+  await readoptNamedGroups();
+  return typeof group === "string" ? labelForGroupId(tab.groupId) === group : isTabInInterceptorGroup(moveTabId);
+}
+async function handleWindowActions(action, _tabId) {
+  try {
+    switch (action.type) {
+      case "window_create": {
+        const adopts = await adoptsMovedTab(action.moveTabId, action.group);
+        const win = await withWindowTimeout("window_create", chrome.windows.create({
+          tabId: action.moveTabId,
+          url: action.url,
+          type: action.windowType || "normal",
+          width: action.width,
+          height: action.height,
+          left: action.left,
+          top: action.top,
+          incognito: !!action.incognito,
+          focused: action.focused === true
+        }));
+        if (!win)
+          return { success: false, error: "window creation returned no window" };
+        const firstTab = win.tabs?.[0];
+        let groupId;
+        let groupWarning;
+        if (firstTab?.id && !action.incognito && adopts) {
+          const group = typeof action.group === "string" && GROUP_LABEL_RE.test(action.group) ? action.group : undefined;
+          if (group && typeof win.id === "number") {
+            try {
+              await moveNamedGroupToWindow(group, win.id);
+            } catch (error) {
+              groupWarning = String(error);
+            }
+          }
+          groupId = group ? await addTabToNamedGroup(firstTab.id, group, action.groupColor) : await addTabToInterceptorGroup(firstTab.id);
+          try {
+            const landed = await chrome.tabs.get(firstTab.id);
+            if (landed.windowId !== win.id) {
+              const placementWarning = group ? `group '${group}' could not be moved, so the tab joined it in window ${landed.windowId} and has no window of its own` : `the tab joined the shared default group in window ${landed.windowId}, so it has no window of its own; pass --group <label> to get one`;
+              groupWarning = [groupWarning, placementWarning].filter(Boolean).join("; ");
+            }
+          } catch {}
+        }
+        return {
+          success: true,
+          data: {
+            windowId: win.id,
+            groupId,
+            tabs: win.tabs?.map((t) => ({ id: t.id, url: t.url })),
+            ...groupWarning ? { groupWarning } : {}
+          }
+        };
+      }
+      case "window_close": {
+        const windowId = windowIdFromAction(action);
+        if (windowId === undefined)
+          return { success: false, error: "window_close requires a window id" };
+        await withWindowTimeout("window_close", (async () => {
+          const windowTabs = await chrome.tabs.query({ windowId });
+          await ungroupBeforeClose(windowTabs.map((t) => t.id).filter((id) => typeof id === "number"));
+        })(), WINDOW_CLOSE_PREP_TIMEOUT_MS).catch(() => {});
+        await withWindowTimeout("window_close", chrome.windows.remove(windowId));
+        return { success: true };
+      }
+      case "window_focus": {
+        const windowId = windowIdFromAction(action);
+        if (windowId === undefined)
+          return { success: false, error: "window_focus requires a window id" };
+        await withWindowTimeout("window_focus", chrome.windows.update(windowId, { focused: true }));
+        return { success: true };
+      }
+      case "window_resize": {
+        const targetId = windowIdFromAction(action) ?? (await withWindowTimeout("window_getCurrent", chrome.windows.getCurrent())).id;
+        if (targetId === undefined)
+          return { success: false, error: "no target window id available" };
+        await withWindowTimeout("window_resize", chrome.windows.update(targetId, windowUpdateInfoFromAction(action)));
+        return { success: true };
+      }
+      case "window_list":
+      case "window_get_all": {
+        const windows = await withWindowTimeout("window_list", chrome.windows.getAll({ populate: true }));
+        return {
+          success: true,
+          data: windows.map((w) => ({
+            id: w.id,
+            type: w.type,
+            state: w.state,
+            focused: w.focused,
+            width: w.width,
+            height: w.height,
+            left: w.left,
+            top: w.top,
+            incognito: w.incognito,
+            tabs: w.tabs?.map((t) => ({ id: t.id, url: t.url, title: t.title, active: t.active }))
+          }))
+        };
+      }
+    }
+    return { success: false, error: `unknown window action: ${action.type}` };
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+// extension/src/background/capabilities/os-input.ts
+var FOREGROUND_HINT = "trusted OS input reaches a tab only when it is the active tab of a window that is not minimized. " + "Try synthetic input first (drop --trusted; dispatched events carry the trust marker most sites check). " + "If the page really needs an OS click, run `interceptor window new --tab <id>`: it gives the tab its own background window, and a full install then delivers the click there without changing the frontmost app. " + "`tab switch` belongs only in that window. Never switch tabs in a window the user is working in.";
+async function requireForegroundTab(tabId, backgroundOk = false, nativeInput) {
+  const hint = nativeInput === "win32" ? "Windows browser trusted input requires the target tab visible in the foreground window of that desktop session. Bring that browser window to the foreground in the session, or use synthetic input." : FOREGROUND_HINT;
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab) {
+    return { ok: false, result: { success: false, error: `tab ${tabId} not found` } };
+  }
+  const win = await chrome.windows.get(tab.windowId).catch(() => null);
+  if (!win) {
+    return { ok: false, result: { success: false, error: `window ${tab.windowId} not found for tab ${tabId}` } };
+  }
+  const moveTarget = backgroundOk && hasTabGroupApi() ? { moveTabId: tabId } : {};
+  if (win.state === "minimized") {
+    return { ok: false, result: {
+      success: false,
+      delivered: false,
+      error: `window ${tab.windowId} is minimized — trusted OS input needs on-screen pixels to hit`,
+      data: { hint, windowState: win.state, ...moveTarget }
+    } };
+  }
+  if (!tab.active) {
+    return { ok: false, result: {
+      success: false,
+      delivered: false,
+      error: `tab ${tabId} is not the active tab of window ${tab.windowId} — a trusted OS event would hit the window's visible tab instead`,
+      data: { hint, ...moveTarget }
+    } };
+  }
+  const windowBounds = {
+    left: win.left || 0,
+    top: win.top || 0,
+    width: win.width || 0,
+    height: win.height || 0
+  };
+  if (!win.focused) {
+    const error = `window ${tab.windowId} is not the OS-focused window — trusted OS events are routed by the OS to whatever is frontmost, not to the target tab`;
+    if (!backgroundOk) {
+      return { ok: false, result: { success: false, delivered: false, error, data: { hint } } };
+    }
+    return { ok: true, windowBounds, background: { title: tab.title || "", error, hint, tabId } };
+  }
+  return { ok: true, windowBounds, ...nativeInput ? { background: {
+    title: tab.title || "",
+    error: "native browser input target unavailable",
+    hint,
+    tabId,
+    foreground: nativeInput === "win32"
+  } } : {} };
+}
+async function chromeUiHeightFor(tabId, windowHeight, viewportHeight) {
+  const fallback = 88 + (debuggerAttached.has(tabId) ? 35 : 0);
+  if (typeof viewportHeight !== "number")
+    return fallback;
+  let zoom = 1;
+  try {
+    zoom = await chrome.tabs.getZoom(tabId);
+  } catch {
+    return fallback;
+  }
+  const fromViewport = windowHeight - viewportHeight;
+  return zoom === 1 && fromViewport >= 0 && fromViewport <= 200 ? fromViewport : fallback;
+}
+var ARM_TIMEOUT_MS = 500;
+async function armReceipt(tabId, frameId, point) {
+  const armed = await Promise.race([
+    sendToContentScript(tabId, { type: "input_watch", ...point }, frameId).catch(() => null),
+    new Promise((resolve) => setTimeout(() => resolve(null), ARM_TIMEOUT_MS))
+  ]);
+  return armed?.success === true && armed.data?.armed === true;
+}
+async function rectIn(tabId, query, frameId) {
+  const result = await sendToContentScript(tabId, { type: "rect", ...query }, frameId);
+  return result.success && result.data ? result.data : null;
+}
+async function frameOrigin(tabId, frameId) {
+  const frames = await chrome.webNavigation?.getAllFrames({ tabId }).catch(() => null) ?? [];
+  let left = 0;
+  let top = 0;
+  let host = null;
+  for (let id = frameId, hops = 0;id !== 0; hops++) {
+    const frame = frames.find((f) => f.frameId === id);
+    if (!frame || frame.parentFrameId < 0 || hops > 16)
+      return null;
+    host = await rectIn(tabId, { hostOfFrame: id, hostUrl: frame.url }, frame.parentFrameId);
+    if (!host)
+      return null;
+    left += host.left;
+    top += host.top;
+    id = frame.parentFrameId;
+  }
+  return host && { ...host, left, top };
+}
+async function handleOsInputActions(action, tabId) {
+  const backgroundOk = action.backgroundOk === true;
+  if (action.osInput !== undefined && ["os_click", "os_key", "os_type", "os_move"].includes(action.type)) {
+    const op = osInputSupport(action.osInput)[action.type.slice(3)];
+    if (!op.available)
+      return { success: false, delivered: false, error: op.reason, data: { hint: "Read capabilities for the current host's qualified input operations" } };
+  }
+  switch (action.type) {
+    case "os_receipt":
+      return sendToContentScript(tabId, { type: "input_watch_read" }, action.frameId);
+    case "os_detach":
+      try {
+        return { success: true, data: await detachTab(tabId) };
+      } catch (err) {
+        return { success: false, error: err.message };
+      }
+    case "os_return":
+      try {
+        await returnTab(tabId, action.home);
+        return { success: true };
+      } catch (err) {
+        return { success: false, error: err.message };
+      }
+    case "os_click": {
+      const fg = await requireForegroundTab(tabId, backgroundOk, action.nativeInput);
+      if (!fg.ok)
+        return fg.result;
+      const windowBounds = fg.windowBounds;
+      let pageX = action.x;
+      let pageY = action.y;
+      let viewportHeight;
+      let pageHidden = false;
+      const frameId = typeof action.frameId === "number" ? action.frameId : 0;
+      const origin = frameId !== 0 ? await frameOrigin(tabId, frameId) : null;
+      if (frameId !== 0 && !origin) {
+        return {
+          success: false,
+          error: `could not locate iframe ${frameId} in the page, so nothing was clicked. ` + "Click by screen point instead: 'interceptor macos click X,Y --app <browser> --window <id>'"
+        };
+      }
+      if ((action.index !== undefined || action.ref) && (pageX === undefined || pageY === undefined)) {
+        const rect = await rectIn(tabId, { index: action.index, ref: action.ref }, frameId || undefined);
+        if (!rect) {
+          return { success: false, error: "failed to get element coordinates for os_click" };
+        }
+        pageX = rect.left + rect.width / 2;
+        pageY = rect.top + rect.height / 2;
+        viewportHeight = rect.viewportHeight;
+        pageHidden = rect.pageHidden === true;
+      }
+      if (pageX === undefined || pageY === undefined) {
+        return { success: false, error: "os_click requires element target or x,y coordinates" };
+      }
+      if (origin) {
+        pageX += origin.left;
+        pageY += origin.top;
+        viewportHeight = origin.viewportHeight;
+        pageHidden = origin.pageHidden === true;
+      }
+      const chromeUiHeight = action.chromeUiHeight || await chromeUiHeightFor(tabId, windowBounds.height, viewportHeight);
+      const watching = fg.background ? await armReceipt(tabId, frameId || undefined, origin ? undefined : { x: pageX, y: pageY }) : false;
+      return {
+        success: true,
+        data: {
+          method: "os_event",
+          screenTarget: { pageX, pageY },
+          windowBounds,
+          button: action.button || "left",
+          clickCount: action.clickCount || 1,
+          chromeUiHeight,
+          ...fg.background ? { background: { ...fg.background, pageHidden, watching, frameId } } : {}
+        }
+      };
+    }
+    case "os_key": {
+      const fg = await requireForegroundTab(tabId, backgroundOk, action.nativeInput);
+      if (!fg.ok)
+        return fg.result;
+      const chord = (action.modifiers ?? []).some((m) => /^(cmd|command|meta|win|super|ctrl|control)$/i.test(m));
+      const watching = fg.background && !chord ? await armReceipt(tabId) : false;
+      return { success: true, data: {
+        method: "os_event",
+        key: action.key,
+        modifiers: action.modifiers || [],
+        ...fg.background ? { background: { ...fg.background, watching }, windowBounds: fg.windowBounds } : {}
+      } };
+    }
+    case "os_type": {
+      const fg = await requireForegroundTab(tabId, backgroundOk, action.nativeInput);
+      if (!fg.ok)
+        return fg.result;
+      const frameId = (action.ref || action.index !== undefined) && typeof action.frameId === "number" ? action.frameId : undefined;
+      if (action.index !== undefined || action.ref || action.sensitive === true) {
+        const focused = await sendToContentScript(tabId, {
+          type: "focus",
+          index: action.index,
+          ref: action.ref,
+          sensitive: action.sensitive,
+          focused: action.index === undefined && !action.ref
+        }, frameId);
+        if (!focused.success)
+          return focused;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      const watching = fg.background ? await armReceipt(tabId, frameId) : false;
+      return { success: true, data: {
+        method: "os_event",
+        text: action.text,
+        ...fg.background ? { background: { ...fg.background, watching, frameId }, windowBounds: fg.windowBounds } : {}
+      } };
+    }
+    case "os_move": {
+      const fg = await requireForegroundTab(tabId);
+      if (!fg.ok)
+        return fg.result;
+      const windowBounds = fg.windowBounds;
+      const chromeUiHeight = action.chromeUiHeight || 88 + (debuggerAttached.has(tabId) ? 35 : 0);
+      return {
+        success: true,
+        data: {
+          method: "os_event",
+          path: action.path,
+          windowBounds,
+          duration: action.duration || 100,
+          chromeUiHeight
+        }
+      };
+    }
+  }
+  return { success: false, error: `unknown os_input action: ${action.type}` };
+}
+
 // extension/src/background/capabilities/capture-stream.ts
 async function handleCaptureStreamActions(action, tabId) {
   switch (action.type) {
@@ -2354,7 +2459,7 @@ async function handleCaptureStreamActions(action, tabId) {
 }
 
 // extension/src/page-channel.ts
-var prefix = "lkppqnvpfs";
+var prefix = "ldctfjotsi";
 var CH = {
   net: `${prefix}.n`,
   captureRequest: `${prefix}.br`,
@@ -3306,6 +3411,7 @@ async function handleTabActions(action, tabId) {
       await ensureInterceptorGroup();
       await hydrateNamedGroups();
       const namedIds = new Set(namedGroups.values());
+      const popups = new Map(await Promise.all(tabs.map(async (t) => [t.id, await popupOwner(t.id)])));
       const tabData = tabs.map((t) => ({
         id: t.id,
         url: t.url,
@@ -3315,8 +3421,8 @@ async function handleTabActions(action, tabId) {
         muted: t.mutedInfo?.muted,
         pinned: t.pinned,
         groupId: t.groupId,
-        managed: interceptorGroupId !== null && t.groupId === interceptorGroupId || namedIds.has(t.groupId),
-        group: labelForGroupId(t.groupId)
+        managed: interceptorGroupId !== null && t.groupId === interceptorGroupId || namedIds.has(t.groupId) || popups.get(t.id) !== undefined,
+        group: labelForGroupId(t.groupId) ?? (popups.get(t.id) || null)
       }));
       return { success: true, data: tabData };
     }
@@ -3349,11 +3455,13 @@ async function handleTabActions(action, tabId) {
       }
       await setReopenFloor(label);
       const groupId = await ensureNamedGroup(label);
-      if (groupId === -1) {
+      const popups = await popupsOf(label);
+      if (groupId === -1 && popups.length === 0) {
         return { success: false, error: `group '${label}' not found` };
       }
-      const groupTabs = await chrome.tabs.query({ groupId });
+      const groupTabs = groupId === -1 ? [] : await chrome.tabs.query({ groupId });
       const ids = groupTabs.map((t) => t.id).filter((id) => typeof id === "number");
+      ids.push(...popups);
       if (ids.length > 0)
         await removeTabsAndEmptiedGroups(ids);
       return { success: true, data: { label, groupId, closedTabs: ids.length } };
@@ -7104,6 +7212,7 @@ var PASSIVE_NET_ACTIONS = new Set([
   "page_comm_status"
 ]);
 var CDP_NETWORK_ACTIONS = new Set(["network_intercept", "network_log", "network_override"]);
+var PASSKEY_ACTIONS = new Set(["passkey_check", "passkey_attach", "passkey_reply", "passkey_detach"]);
 var MONITOR_ACTIONS = new Set(["monitor_start", "monitor_stop", "monitor_status", "monitor_pause", "monitor_resume"]);
 var POWER_IDLE_ACTIONS = new Set(["keepawake", "idle_state"]);
 var SCENE_ACTIONS = new Set([
@@ -7136,6 +7245,8 @@ async function routeAction(action, tabId) {
   }
   if (action.type === "late_timers")
     return Promise.race([sendToContentScriptOnce(tabId, action, action.frameId), new Promise((done) => setTimeout(done, LATE_TIMERS_MAX_MS, { success: true }))]);
+  if (PASSKEY_ACTIONS.has(action.type))
+    return handlePasskeyActions(action, tabId);
   if (SCREENSHOT_ACTIONS.has(action.type))
     return handleScreenshotActions(action, tabId);
   if (CAPTURE_STREAM_ACTIONS.has(action.type))
@@ -7282,6 +7393,9 @@ var NO_TAB_ACTIONS = new Set([
   "group_close",
   "keepawake",
   "idle_state",
+  "passkey_attach",
+  "passkey_reply",
+  "passkey_detach",
   "capabilities"
 ]);
 function needsTab(type) {
@@ -7650,6 +7764,8 @@ async function handleDaemonMessage(msg) {
       try {
         if (label && await ensureNamedGroup(label) !== -1)
           refusal = foreignSessionCloseError("group", label, groupLabel, label);
+        else if (label && (await popupsOf(label)).length > 0)
+          refusal = foreignSessionCloseError("group", label, groupLabel, label);
       } catch (error) {
         fail(error instanceof Error ? error.message : String(error));
         return;
@@ -7659,7 +7775,7 @@ async function handleDaemonMessage(msg) {
       try {
         const tab = await chrome.tabs.get(closeId);
         await readoptNamedGroups();
-        refusal = foreignSessionCloseError("tab", transferringTabOwner(closeId) ?? labelForGroupId(tab.groupId), groupLabel, closeId);
+        refusal = foreignSessionCloseError("tab", transferringTabOwner(closeId) ?? labelForGroupId(tab.groupId) ?? await popupOwner(closeId) ?? null, groupLabel, closeId);
       } catch {}
     }
     if (refusal) {

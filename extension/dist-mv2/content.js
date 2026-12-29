@@ -11,7 +11,7 @@ var __esm = (fn, res, err) => () => {
 };
 
 // extension/src/page-channel.ts
-var prefix = "lkppqnvpfs", CH;
+var prefix = "ldctfjotsi", CH;
 var init_page_channel = __esm(() => {
   CH = {
     net: `${prefix}.n`,
@@ -1708,6 +1708,12 @@ function isSubmittableField(el) {
     return true;
   return !!form.querySelector("button:not([type]), button[type=submit], input[type=submit], input[type=image]");
 }
+function codeBoxes(el, count) {
+  const root = el.form ?? el.getRootNode();
+  const inputs = Array.from(root.querySelectorAll("input")).filter((i) => i.type !== "hidden" && !i.disabled);
+  const run = inputs.slice(inputs.indexOf(el), inputs.indexOf(el) + count);
+  return run.every((i) => i.maxLength === 1) ? run : [];
+}
 async function handleInputText(action) {
   const el = resolveElement(action.index, action.ref);
   if (!el)
@@ -1726,6 +1732,17 @@ async function handleInputText(action) {
   const isStandardInput = tag === "INPUT" || tag === "TEXTAREA";
   if (isStandardInput) {
     const inputEl = el;
+    if (action.sensitive === true && tag === "INPUT" && inputEl.maxLength === 1 && text.length > 1) {
+      const boxes = codeBoxes(inputEl, text.length);
+      if (boxes.length !== text.length)
+        return { success: false, error: `this box takes one character and is not the first of ${text.length} boxes; nothing was typed` };
+      for (const [i, box] of boxes.entries()) {
+        const typed = await handleInputText({ type: "input_text", ref: getOrAssignRef(box), text: text[i], clear: true, sensitive: true });
+        if (!typed.success)
+          return typed;
+      }
+      return { success: true, data: { typed: true, elementType: "input", method: "nativeSetter", boxes: boxes.length } };
+    }
     if (action.clear) {
       inputEl.value = "";
       inputEl.dispatchEvent(new Event("input", { bubbles: true }));
