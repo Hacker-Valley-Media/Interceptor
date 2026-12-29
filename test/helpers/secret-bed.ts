@@ -71,7 +71,8 @@ export async function secretBed() {
       socket.on("connect", () => socket.write(frame({ id: "t", action, contextId, vaultToken: JSON.parse(readFileSync(join(root, "interceptor.lock"), "utf8")).shutdownToken })))
       socket.on("data", frames(message => { resolve(message.result); socket.destroy() }))
     }),
-    meta: (): Json => JSON.parse(readFileSync(join(root, "secrets.json"), "utf8")).secrets,
+    /** What the daemon wrote about its secrets; nothing before it stored one. */
+    meta: (): Json => existsSync(join(root, "secrets.json")) ? JSON.parse(readFileSync(join(root, "secrets.json"), "utf8")).secrets : {},
     async close() { daemon.kill("SIGTERM"); await daemon.exited; bridge.close(); rmSync(root, { recursive: true, force: true }) },
   }
 }

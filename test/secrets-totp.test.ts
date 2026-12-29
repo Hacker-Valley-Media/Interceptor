@@ -10,7 +10,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { parseMacosCommand } from "../cli/commands/macos"
-import { SecretError, listSecrets, loadMeta, resolveSecret, saveMeta, storeSecret, type Vault } from "../daemon/secrets"
+import { SecretError, listSecrets, loadMeta, removeSecret, resolveSecret, saveMeta, storeSecret, type Vault } from "../daemon/secrets"
 import { canonicalTotp, freshTotpCode, parseTotp, totpCode } from "../daemon/totp"
 import { desktopSecretActionError, desktopSecretResultError } from "../shared/desktop-secret-validation"
 
@@ -125,6 +125,17 @@ describe("vault", () => {
     expect(loadMeta(metaPath).secrets.raced).toMatchObject({ kind: "totp", targets: ["browser:example.org"] })
   })
 
+  test("the last look at the destination comes after the read and the wait, and a refusal there counts as no release", async () => {
+    const steps: string[] = []
+    const watched: Vault = { ...vault, get: async (name) => { steps.push("read"); return vault.get(name) } }
+    const clock = { now: () => 29_000, sleep: async () => { steps.push("wait") } }
+    const beforeRelease = async () => { steps.push("look"); throw new SecretError("target_denied", "moved") }
+    const before = await storeSecret(vault, "looked-at", key, { totp: true, targets: ["browser:example.com"], metaPath })
+    await expect(resolveSecret(watched, "looked-at", { kind: "browser", id: "example.com" }, { gate: approve, metaPath, clock, beforeRelease })).rejects.toMatchObject({ code: "target_denied" })
+    expect(steps).toEqual(["read", "wait", "look"])
+    expect(loadMeta(metaPath).secrets["looked-at"]).toEqual(before)
+  })
+
   test("a stored seed is never released as a plain value, even if the metadata lost its kind", async () => {
     const file = loadMeta(metaPath)
     delete file.secrets["site-otp"].kind
@@ -139,22 +150,11 @@ describe("vault", () => {
     await expect(resolveSecret(vault, "site-otp", { kind: "browser", id: "example.com" }, { gate: approve, metaPath, clock, afterWait })).rejects.toMatchObject({ code: "target_denied" })
   })
 
-  test("the last look at the destination comes after the read and the wait, and a refusal there counts as no release", async () => {
-    const steps: string[] = []
-    const watched: Vault = { ...vault, get: async (name) => { steps.push("read"); return vault.get(name) } }
-    const clock = { now: () => 29_000, sleep: async () => { steps.push("wait") } }
-    const beforeRelease = async () => { steps.push("look"); throw new SecretError("target_denied", "moved") }
-    const before = loadMeta(metaPath).secrets["site-otp"]
-    await expect(resolveSecret(watched, "site-otp", { kind: "browser", id: "example.com" }, { gate: approve, metaPath, clock, beforeRelease })).rejects.toMatchObject({ code: "target_denied" })
-    expect(steps).toEqual(["read", "wait", "look"])
-    expect(loadMeta(metaPath).secrets["site-otp"]).toEqual(before)
-  })
-
   test("an otpauth URI is a seed even without --totp; targets are required; a bad key stores nothing", async () => {
     expect((await storeSecret(vault, "pasted", seed, { targets: ["browser:example.com"], metaPath })).kind).toBe("totp")
     await expect(storeSecret(vault, "untargeted", key, { totp: true, metaPath })).rejects.toMatchObject({ code: "invalid_target" })
     await expect(storeSecret(vault, "bad", "123456", { totp: true, targets: ["browser:example.com"], metaPath })).rejects.toMatchObject({ code: "invalid_totp" })
-    expect(items.has("untargeted") || items.has("bad")).toBe(false)
+    expect([...items.keys()].filter((item) => /untargeted|bad/.test(item))).toEqual([])
   })
 
   test("replacing it with a password clears the kind", async () => {
@@ -162,6 +162,61 @@ describe("vault", () => {
     const res = await resolveSecret(vault, "site-otp", { kind: "browser", id: "example.com" }, { gate: approve, metaPath })
     expect(res.value).toBe("plain-value")
     expect(res.meta.kind).toBeUndefined()
+  })
+})
+
+describe("a setup key has a vault name of its own", () => {
+  const site = { kind: "browser", id: "example.com" } as const
+  const targets = ["browser:example.com"]
+  const own = () => [...items.keys()].filter((item) => /(^|:)two$/.test(item)).sort()
+  const read = async () => (await resolveSecret(vault, "two", site, { gate: approve, metaPath })).value
+
+  test("an Interceptor that reads the plain name finds nothing, and names shown to people stay plain", async () => {
+    const meta = await storeSecret(vault, "two", RFC.SHA1, { totp: true, targets, metaPath })
+    expect([meta.kind, items.has("two"), own()]).toEqual(["totp", false, ["totp:two"]])
+    expect(listSecrets(metaPath).map((s) => s.name)).toContain("two")
+    expect(await read()).toMatch(/^\d{6}$/)
+    await expect(storeSecret(vault, "totp:two", "x", { metaPath })).rejects.toMatchObject({ code: "invalid_name" })
+  })
+
+  test("changing the kind leaves one item, the new one; the same kind deletes nothing", async () => {
+    const deleted: string[] = []
+    const watched: Vault = { ...vault, delete: async (name) => { deleted.push(name); return vault.delete(name) } }
+    await storeSecret(watched, "two", "plain-1", { targets, metaPath })
+    expect([own(), await read()]).toEqual([["two"], "plain-1"])
+    await storeSecret(watched, "two", "plain-2", { targets, metaPath })
+    expect([own(), await read(), deleted]).toEqual([["two"], "plain-2", ["totp:two"]])
+    await storeSecret(watched, "two", RFC.SHA1, { totp: true, targets, metaPath })
+    await storeSecret(watched, "two", RFC.SHA256, { totp: true, targets, metaPath })
+    expect([own(), deleted]).toEqual([["totp:two"], ["totp:two", "two"]])
+  })
+
+  test("a write that fails leaves the old value under its old policy; an old value that stays behind is reported", async () => {
+    await storeSecret(vault, "two", "plain-3", { targets, metaPath })
+    const before = loadMeta(metaPath).secrets.two
+    const full: Vault = { ...vault, set: async () => { throw new Error("vault is full") } }
+    await expect(storeSecret(full, "two", RFC.SHA1, { totp: true, targets, metaPath })).rejects.toThrow("vault is full")
+    expect([loadMeta(metaPath).secrets.two, own(), await read()]).toEqual([before, ["two"], "plain-3"])
+    const stuck: Vault = { ...vault, delete: async () => { throw new Error("vault is locked") } }
+    await expect(storeSecret(stuck, "two", RFC.SHA1, { totp: true, targets, metaPath })).rejects.toMatchObject({ code: "vault_error", message: expect.stringMatching(/'two' was stored.*vault is locked/) })
+    expect(await read()).toMatch(/^\d{6}$/)
+  })
+
+  test("rm clears the name under every kind", async () => {
+    expect(own()).toEqual(["totp:two", "two"])
+    expect(await removeSecret(vault, "two", metaPath)).toBe(true)
+    expect(own()).toEqual([])
+    expect(loadMeta(metaPath).secrets.two).toBeUndefined()
+    expect(await removeSecret(vault, "two", metaPath)).toBe(false)
+  })
+
+  test("a seed stored under the plain name still gives codes, and a password found there does not stand in for one", async () => {
+    await storeSecret(vault, "two", RFC.SHA1, { totp: true, targets, metaPath })
+    items.set("two", items.get("totp:two")!)
+    items.delete("totp:two")
+    expect(await read()).toMatch(/^\d{6}$/)
+    items.set("two", "plain-4")
+    await expect(read()).rejects.toMatchObject({ code: "not_found" })
   })
 })
 
