@@ -27,6 +27,31 @@
 </head>
 <body>
 <main>
+  <section data-sparkle-version="2.1.38">
+    <h2>Interceptor 2.1.38</h2>
+    <time datetime="2026-12-29">December 29, 2026</time>
+    <h3>Login codes</h3>
+    <ul>
+      <li>Interceptor can type the code that an authenticator app shows. You store the setup key behind the QR code once, with <code>interceptor macos secret register &lt;name&gt; --totp --target browser:&lt;site&gt;</code>, on Windows and Linux with <code>interceptor desktop secret register</code>. Your agent then types the current code by its name, like a saved password. It never sees the key, and only the sites you name get a code.</li>
+      <li>When a site has one box for each digit, the digits are spread over the boxes.</li>
+      <li>When the page moves to another site while you are being asked, nothing is typed. This holds for saved passwords and for logins saved in your browser too.</li>
+    </ul>
+    <h3>Passkeys</h3>
+    <ul>
+      <li>Interceptor can create a passkey on a site, keep it in your vault and sign in with it, in Chrome, Brave, Edge and other Chromium browsers. <code>interceptor passkey enroll &lt;name&gt;</code> gets ready for the site’s button that creates it, <code>passkey save &lt;name&gt;</code> stores it, and <code>passkey use &lt;name&gt;</code> gets ready for the site’s sign-in button. The private key stays in the vault and with Interceptor on your computer.</li>
+      <li>With <code>--gate touchid</code> on <code>passkey save</code> you are asked before each sign-in, unless you unlocked that passkey for a while.</li>
+      <li>While Interceptor waits for the site’s button, 60 seconds at most, the other passkeys in that browser profile cannot be used. <code>interceptor passkey done</code> ends the wait.</li>
+      <li>An Interceptor older than this one does not find the codes and passkeys you store with this one.</li>
+    </ul>
+    <h3>Sign-in windows</h3>
+    <ul>
+      <li>A popup that a page opens to sign you in, such as “Sign in with Google”, belongs to the tab group of that page. Your agent can read it, type in it and close it, and <code>interceptor group close</code> closes it with the group. A popup from a tab outside your agent’s groups stays yours, and so does one that you turn into a normal tab.</li>
+    </ul>
+    <h3>Thank you</h3>
+    <ul>
+      <li>Login codes, passkeys and sign-in windows were designed and built by <strong>Pedram Amini</strong>, who sent them in as contributions. Thank you, Pedram.</li>
+    </ul>
+  </section>
   <section data-sparkle-version="2.1.37">
     <h2>Interceptor 2.1.37</h2>
     <time datetime="2026-12-27">December 27, 2026</time>
@@ -58,6 +83,7 @@
     <h3>Saved passwords and browsers</h3>
     <ul>
       <li>In a browser where Interceptor’s extension is older than this version, or not registered with Interceptor, a saved password needs your approval first. <code>interceptor contexts --verbose</code> and <code>interceptor diagnose</code> name such a browser and say what to do.</li>
+      <li>Interceptor’s port on your own computer takes commands only from the <code>interceptor</code> command. A program of yours that sent its own commands to that port should run <code>interceptor</code> instead. We recommend that you install this update soon.</li>
       <li>On a Mac the installer now registers Interceptor for every browser and every profile, with Edge, Vivaldi, Arc and Chromium as well as Chrome and Brave.</li>
     </ul>
     <h3>What you type stays out of the log</h3>
