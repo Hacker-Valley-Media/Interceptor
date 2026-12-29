@@ -1,7 +1,7 @@
 // `macro run` from its first question to its record, through the real CLI and daemon. The page, the helper app with its
 // pill, and the agent are played by test/helpers/macro-bed.ts.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test"
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { readZip } from "../shared/zip"
 import { macroBed, type Ran } from "./helpers/macro-bed"
@@ -34,6 +34,19 @@ const manifest = (id: string) => JSON.parse(readFileSync(join(bed.DATA, "records
 const entries = (id: string) => readFileSync(join(bed.DATA, "records", bed.records().find(f => f.endsWith(id))!, "steps.jsonl"), "utf8").trim().split("\n").map(l => JSON.parse(l))
 
 describe("ask first", () => {
+  test.skipIf(!MAC)("a recorded form Enter sends one action after consent and sends nothing without it", async () => {
+    bed.write("order", 'interceptor click "textbox:Merchant"\ninterceptor act "textbox:Merchant" --keys Enter --submit\n')
+    const submits = () => bed.page.actions.filter(action => action.type === "submit_form")
+    const unattended = await run("order", ["--yes"], NO_PILL)
+    expect(unattended.code, unattended.all).toBe(3)
+    expect(submits()).toEqual([])
+    bed.pill.click = () => ({ do: "answer", answer: "yes" })
+    const approved = await run("order", ["--yes"])
+    expect(approved.code, approved.all).toBe(0)
+    expect(submits()).toEqual([expect.objectContaining({ keys: "Enter", semantic: { role: "textbox", name: "Merchant" } })])
+    expect(bed.page.actions.filter(action => action.type === "send_keys")).toEqual([])
+  }, 30_000)
+
   test("--yes takes the saved values and never passes a step that submits: with nobody to ask, exit 3 and nothing pressed", async () => {
     bed.write("nobody", EXPENSE)
     const r = await run("nobody", ["--yes"], NO_PILL)
@@ -309,6 +322,29 @@ describe("how it ends", () => {
     expect(bed.page.log.map(e => e.on)).toEqual(["button:Meals"])
     expect(bad.err).toContain("--from takes a step from 1 to 2")
   }, 30_000)
+
+  test("--from goes on only in the tab the failed run left; --tab is the person's word", async () => {
+    bed.write("left", `interceptor tab new "https://harbor.example/"\n${PLAIN}`)
+    bed.page.controls = ["textbox:Merchant"]
+    const first = await run("left", [], NO_PILL)
+    expect([first.code, first.out.includes("macro run left --from 2\n")], first.all).toEqual([1, true])
+    expect(JSON.parse(bed.read("left.json")).leftTab).toEqual({ tab: 7, group: "left" })
+    bed.page.controls.push("button:Meals")
+    bed.page.tab = 8
+    const moved = await run("left", ["--from", "2"], NO_PILL)
+    expect(moved.code, moved.all).toBe(1)
+    expect(moved.err).toMatch(/ended in tab 7 of the group left, and tab 8 is on now\. Nothing was run\..*--tab <id>/)
+    bed.page.also = a => a.type === "page_info" ? { success: false, error: "no tab with that id" } : undefined
+    const closed = await run("left", ["--from", "2"], NO_PILL)
+    bed.page.also = undefined
+    expect(closed.err).toContain("ended in tab 7 of the group left, and that tab does not answer now (no tab with that id)")
+    expect([closed.code, pressed()]).toEqual([1, []])
+    expect((await run("left", ["--from", "2", "--tab", "8"], NO_PILL)).code).toBe(0)
+    expect(pressed()).toEqual(["button:Meals"])
+    // That one ended well and left nothing to go on from.
+    expect(JSON.parse(bed.read("left.json")).leftTab).toBeUndefined()
+    expect((await run("left", ["--from", "2"], NO_PILL)).code).toBe(0)
+  }, 60_000)
 })
 
 describe("which browser, with more than one connected", () => {
@@ -675,6 +711,49 @@ describe("a target that is gone", () => {
     expect(bed.read("fixed.plan").split("\n").filter(l => !text.split("\n").includes(l))).toEqual(['interceptor click "button:Send for approval"'])
     expect(bed.read("fixed.plan.bak")).toBe(text)
   }, 60_000)
+
+  test.skipIf(!MAC)("another macro that got the name while the question was up is left as it is, and the run is not counted for it", async () => {
+    const plan = (saved: string) => `# Macro: monthly\n# Source session: ${saved}\n# Saved: ${saved}\n${PLAIN}`, other = plan("two")
+    bed.write("monthly", plan("one"))
+    bed.page.controls = ["textbox:Merchant", "button:Lunch"]
+    bed.agent("button:Lunch")
+    bed.pill.click = () => {
+      renameSync(join(bed.MACROS, "monthly.plan"), join(bed.MACROS, "monthly-old.plan"))
+      bed.write("monthly", other)
+      return { do: "answer", answer: "update" }
+    }
+    const r = await run("monthly", ["--yes"])
+    expect(r.code, r.all).toBe(0)
+    expect(pressed()).toEqual(["button:Lunch"])
+    expect(r.out).toContain("'monthly' was not updated: it was changed, or another macro got its name, while this ran")
+    expect(r.out).toContain("'monthly' is no longer the macro this run began with, so the run was not counted for it")
+    expect(bed.read("monthly.plan")).toBe(other)
+    expect(readdirSync(bed.MACROS).filter(f => f.startsWith("monthly")).sort()).toEqual(["monthly-old.plan", "monthly.plan"])
+  }, 40_000)
+
+  test("a macro that was only changed while it ran still gets the count", async () => {
+    const text = `# Macro: edited\n# Saved: one\n${PLAIN}`
+    bed.write("edited", text)
+    bed.page.slowMs = 700
+    const going = run("edited", [], NO_PILL)
+    await bed.until(() => typed().length === 1)
+    bed.write("edited", text.replace("# Saved: one\n", "# Saved: one\n# Title: New\n"))
+    expect((await going).code).toBe(0)
+    expect(JSON.parse(bed.read("edited.json")).uses).toBe(1)
+  }, 30_000)
+
+  test.skipIf(!MAC)("a named Mac control that is not there, or is there twice, answers in JSON when asked to", async () => {
+    let found: unknown[] = []
+    bed.pill.also = a => a.type === "macos_find" ? { success: true, data: found } : undefined
+    const click = (...more: string[]) => bed.cli(["macos", "click", "AXButton:Send", "--app", "Notes", ...more])
+    const none = await click("--json"), plain = await click()
+    found = [{ ref: "e1", role: "button", name: "Send" }, { ref: "e2", role: "button", name: "Send" }]
+    const two = await click("--json")
+    bed.pill.also = undefined
+    expect([none.code, JSON.parse(none.out)]).toEqual([1, { success: false, error: "no control is exactly AXButton:Send in Notes; nothing was sent" }])
+    expect([two.code, JSON.parse(two.out)]).toEqual([1, { success: false, error: expect.stringContaining("2 controls are AXButton:Send") }])
+    expect([plain.code, plain.out, plain.err.trim()]).toEqual([1, "", "error: no control is exactly AXButton:Send in Notes; nothing was sent"])
+  }, 30_000)
 })
 
 describe("stopping", () => {

@@ -77,7 +77,13 @@ export function replayTarget(target: EventTarget | null, now = Date.now()): Reco
 
 /** What an edit needs to be played again besides its value. */
 export function replayEdit(target: Element): Record<string, unknown> {
-  if (target instanceof HTMLSelectElement) return { opt: lineName(target.selectedOptions[0]?.textContent ?? "").slice(0, NAME_MAX), kind: "select" }
+  if (target instanceof HTMLSelectElement) {
+    const chosen = Array.from(target.selectedOptions, o => lineName(o.textContent ?? ""))
+    // A run chooses by these values, and takes the first entry that has one. None are given where that would be another entry.
+    const all = Array.from(target.options), vals = Array.from(target.selectedOptions, o => o.value)
+    const exact = vals.join("").length <= REPLAY_VALUE_MAX && Array.from(target.selectedOptions).every(o => all.find(x => x.value === o.value) === o)
+    return { opt: chosen.join(", ").slice(0, NAME_MAX), kind: "select", ...(target.multiple ? { many: chosen.length, vals: exact ? vals : [] } : {}) }
+  }
   if (target instanceof HTMLInputElement && (target.type === "checkbox" || target.type === "radio")) return { kind: target.type }
   if (target instanceof HTMLInputElement && target.type === "file") return { kind: "file", v: Array.from(target.files ?? []).map(f => f.name).join(", ") }
   return {}

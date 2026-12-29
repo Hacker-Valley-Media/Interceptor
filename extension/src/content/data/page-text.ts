@@ -63,6 +63,25 @@ export function readOnlyTextBoxes(root: Element): HTMLTextAreaElement[] {
   return boxes.filter(box => isReadOnlyTextBox(box) && !isSensitive(box) && textBoxVisible(box) && box.value.trim())
 }
 
+// These names are only used by code viewers.
+const LINE_NUMBERS = ".react-line-numbers, .line-numbers, .cm-lineNumbers"
+const CODE = "pre, code, textarea, td.code, div.code"
+
+/** Nothing but code. A text box somebody writes in is code only when it has lines to number. */
+function isCode(el: Element | null): boolean {
+  const code = el?.matches(CODE) ? el : el?.querySelector(CODE)
+  if (!el || !code || squash(el.textContent ?? "") !== squash(code.textContent ?? "")) return false
+  return code.tagName !== "TEXTAREA" || isReadOnlyTextBox(code) || (code as HTMLTextAreaElement).value.includes("\n")
+}
+
+/** `.gutter` is an ordinary layout name too, so it holds line numbers only inside code or right beside it. */
+function besideCode(gutter: Element): boolean {
+  if (gutter.closest("pre, code")) return true
+  let own = gutter
+  while (own.parentElement?.childElementCount === 1) own = own.parentElement
+  return isCode(own.previousElementSibling) || isCode(own.nextElementSibling)
+}
+
 /**
  * The text a reader gets from a page: `safeText`, minus line-number gutters,
  * plus the value of each read-only text box. `innerText` leaves a text box's
@@ -72,7 +91,8 @@ export function readOnlyTextBoxes(root: Element): HTMLTextAreaElement[] {
 export function readableText(root: Element, rendered = false): string {
   let text = safeText(root, rendered)
   // A sequence alone can be real data. Only strip a unique, number-only gutter.
-  for (const gutter of Array.from(root.querySelectorAll(".react-line-numbers, .line-numbers, .cm-lineNumbers, .gutter"))) {
+  for (const gutter of Array.from(root.querySelectorAll(`${LINE_NUMBERS}, .gutter`))) {
+    if (!gutter.matches(LINE_NUMBERS) && !besideCode(gutter)) continue
     // A hidden gutter's own innerText can match unrelated visible data.
     if (!textBoxVisible(gutter)) continue
     const numbers = safeText(gutter, rendered).trim()

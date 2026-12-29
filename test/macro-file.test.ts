@@ -131,6 +131,14 @@ describe("ask first", () => {
     // The rule reads the words that will run, so an input cannot bring in a name nobody was asked about.
     expect(asksFirst({}, fillInputs(["click", "button:{{what}}"], { what: "Delete all" }))?.yes).toBe("Delete")
   })
+
+  test("a saved press on a control without a name asks; one by selector that says no such thing does not", () => {
+    const line = 'interceptor click --selector "#l > li:nth-of-type(2) > button"', bare = "#: label Choose the button without a name"
+    const asks = (text: string) => { const [s] = readMacroFile(text).steps; return asksFirst(s, s.argv)?.why }
+    expect(asks(`${bare}\n${line}\n`)).toContain("has no name")
+    expect(asks(editMacro(`${bare}\n${line}\n`, { noAsk: [1] }))).toBeUndefined()
+    for (const text of [line, `#: label Open\n${line}`, `${bare}\ninterceptor click "button:Open"`]) expect(asks(`${text}\n`), text).toBeUndefined()
+  })
 })
 
 describe("what a macro may not hold", () => {

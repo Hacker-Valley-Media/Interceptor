@@ -11,6 +11,8 @@ const doc = document as Document & { __interceptorEdited?: boolean }
 afterEach(() => { delete doc.__interceptorEdited; doc.body.replaceChildren() })
 
 test("document-start tracker records only trusted input and change", async () => {
+  // Another test file in the same run can have left its mark.
+  Reflect.deleteProperty(doc, "__interceptorEdited")
   const listen = spyOn(doc, "addEventListener")
   const originalChrome = globalThis.chrome
   Object.assign(globalThis, { chrome: { runtime: { onMessage: { addListener() {} } } } })

@@ -9,9 +9,11 @@ import ApplicationServices
 // no live application. It models the branches the AX transport contract requires: per-slot bulk
 // values/nulls/errors, a recorded call count (delay stand-in), and an
 // "action happened but returned cannotComplete" fixture.
-final class FakeAXTransport: AXTransport, @unchecked Sendable {
+class FakeAXTransport: AXTransport, @unchecked Sendable {
     // Attribute name (raw AX constant string, e.g. "AXRole") → value.
     var attributeResponses: [String: CFTypeRef] = [:]
+    // The same for one element of a tree. What is not here comes from attributeResponses.
+    var elementResponses: [AXUIElement: [String: CFTypeRef]] = [:]
     var settable: [String: Bool] = [:]
     var multiAttributeResponse: [CFTypeRef]?
     var parameterizedResponses: [String: CFTypeRef] = [:]
@@ -34,14 +36,14 @@ final class FakeAXTransport: AXTransport, @unchecked Sendable {
 
     func copyAttributeValue(_ element: AXUIElement, _ attribute: String) -> (AXError, CFTypeRef?) {
         tick()
-        if let v = attributeResponses[attribute] { return (.success, v) }
+        if let v = elementResponses[element]?[attribute] ?? attributeResponses[attribute] { return (.success, v) }
         return (.noValue, nil)
     }
 
     func copyMultipleAttributeValues(_ element: AXUIElement, _ attributes: [String], stopOnError: Bool) -> (AXError, [CFTypeRef]?) {
         tick()
         if let fixed = multiAttributeResponse { return (.success, fixed) }
-        let values = attributes.map { attributeResponses[$0] ?? (kCFNull as CFTypeRef) }
+        let values = attributes.map { elementResponses[element]?[$0] ?? attributeResponses[$0] ?? (kCFNull as CFTypeRef) }
         return (.success, values)
     }
 

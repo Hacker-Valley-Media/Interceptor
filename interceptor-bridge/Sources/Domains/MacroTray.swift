@@ -588,6 +588,7 @@ private struct NameField: View {
     /// Has the cursor, with all of its text picked, as soon as the pill has the keyboard: what is typed next replaces it.
     var first = false
     var keyboard = false
+    var onFocus: () -> Void = {}
     var submit: () -> Void = {}
     @FocusState private var focused: Bool
     var body: some View {
@@ -595,6 +596,7 @@ private struct NameField: View {
             .padding(.horizontal, 13).frame(height: 36).frame(maxWidth: width ?? .infinity)
             .background(RoundedRectangle(cornerRadius: 12).fill(MacroLook.well)).overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(MacroLook.edge))
             .overlay(RoundedRectangle(cornerRadius: 14).stroke(MacroLook.info, lineWidth: 2).padding(-3).opacity(focused ? 1 : 0))
+            .onChange(of: focused) { if focused { onFocus() } }
             .onChange(of: first && keyboard, initial: true) { _, now in
                 guard now else { return }
                 focused = true
@@ -672,7 +674,16 @@ private struct MacroAskFace: View {
         case "inputs":
             let fields = ask.fields ?? []
             if fields.count > 1 {
-                VStack(alignment: .leading, spacing: 8) { ForEach(fields, id: \.id) { field($0, ask, wide: true) } }.padding(.top, 8)
+                ScrollViewReader { scroll in
+                    ScrollView(showsIndicators: false) {
+                        // The space around a field is its own, so that the ring around the one with the cursor is brought into view with it.
+                        VStack(alignment: .leading, spacing: 0) { ForEach(fields, id: \.id) { one in field(one, ask, wide: true) { scroll.scrollTo(one.id) }.padding(.vertical, 4) } }.padding(.horizontal, 3)
+                    }.padding(.horizontal, -3).padding(.vertical, -4)
+                    // Half of the eighth field shows, so it can be seen that there are more.
+                    .frame(maxHeight: 330).fixedSize(horizontal: false, vertical: fields.count < 8).padding(.top, 8)
+                    // Tab goes by where things are: without this it would leave for the buttons at the first field that is out of sight.
+                    .focusSection()
+                }
             }
             Foot(line: fields.count > 1) {
                 if let only = fields.first, fields.count == 1 { field(only, ask, wide: false) }
@@ -701,10 +712,10 @@ private struct MacroAskFace: View {
         }
     }
 
-    private func field(_ it: MacroActivity.Field, _ ask: MacroActivity.Ask, wide: Bool) -> some View {
+    private func field(_ it: MacroActivity.Field, _ ask: MacroActivity.Ask, wide: Bool, focused: @escaping () -> Void = {}) -> some View {
         HStack(spacing: 10) {
             Small(words: it.label).frame(width: wide ? 150 : nil, alignment: .leading)
-            NameField(label: it.label, text: Binding(get: { model.values[it.id] ?? "" }, set: { model.values[it.id] = $0 }), width: wide ? nil : 200, first: it.id == ask.fields?.first?.id, keyboard: model.keyboard) { model.act(.answer("yes", to: ask.id)) }
+            NameField(label: it.label, text: Binding(get: { model.values[it.id] ?? "" }, set: { model.values[it.id] = $0 }), width: wide ? nil : 200, first: it.id == ask.fields?.first?.id, keyboard: model.keyboard, onFocus: focused) { model.act(.answer("yes", to: ask.id)) }
         }
     }
 

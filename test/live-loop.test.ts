@@ -1,16 +1,21 @@
 // `interceptor live` when an agent does not start, is slow to start, or is chosen again: the
 // loop stays open for another pick, and `live start` and `live status` say how far it is.
 import { describe, expect, test } from "bun:test"
-import { readFileSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { buildPrompt } from "../cli/live/harnesses"
+import { ClaudeWindow } from "./fixtures/claude-window"
 import { alive, liveBed, until } from "./fixtures/live-bed"
 
 const LIMIT = 120_000
-const SIGNED_OUT = "Not logged in · Please run /login"
+const SIGNED_OUT = "Claude Code is signed out. Sign in or pick another."
 const json = (text: string) => JSON.parse(text.trim().split("\n").pop()!)
 
 describe.skipIf(process.platform !== "darwin")("the loop", () => {
   for (const [what, modes, args, other, pill, said] of [
-    ["is signed out", { claude: "signed-out" }, [], "codex", SIGNED_OUT, `Claude Code did not answer: ${SIGNED_OUT}`],
+    ["is signed out", { claude: "signed-out" }, ["--harness", "claude"], "codex", SIGNED_OUT, `error: ${SIGNED_OUT}`],
+    ["turns out to be signed out", { claude: "login-ended" }, ["--harness", "claude"], "codex", SIGNED_OUT, `error: ${SIGNED_OUT}`],
+    ["is a signed-out Codex", { codex: "signed-out" }, ["--harness", "codex"], "claude", "Codex is signed out. Sign in or pick another.", "error: Codex is signed out."],
     // Whether it is gone before the first message or after depends on how busy the Mac is.
     ["exits at once", { claude: "exits" }, [], "codex", "cannot read its settings file", /error: Claude Code did not (start|answer): cannot read its settings file\n/],
     ["refuses to initialize", { codex: "refuses" }, ["--harness", "codex", "--model", "gpt-for-codex"], "claude", "could not load its configuration", "Codex did not start: could not load its configuration"],
@@ -40,7 +45,7 @@ describe.skipIf(process.platform !== "darwin")("the loop", () => {
 
   test("signing in and choosing the same agent again starts it, with the flags of this run", async () => {
     await using bed = await liveBed({ claude: "signed-out" })
-    const loop = bed.cli("live", "--model", "opus")
+    const loop = bed.cli("live", "--harness", "claude", "--model", "opus")
     await until("the error on the pill", () => bed.helper.errors().length, loop)
     bed.mode("claude", "ok")
     bed.helper.pick("claude")
@@ -84,7 +89,7 @@ describe.skipIf(process.platform !== "darwin")("the loop", () => {
     expect(bed.saved()).toEqual({ harness: "claude" })
   }, LIMIT)
 
-  test("choosing the agent that is running does nothing", async () => {
+  test("choosing the agent that is running starts nothing, and is saved as the first choice", async () => {
     await using bed = await liveBed()
     const loop = bed.cli("live")
     await until("the agent to be ready", () => loop.out.includes("Interceptor Live is on"), loop)
@@ -92,6 +97,7 @@ describe.skipIf(process.platform !== "darwin")("the loop", () => {
     bed.helper.say("still there?")
     await until("the answer", () => loop.out.includes("claude heard: still there?"), loop)
     expect(bed.starts("claude")).toHaveLength(1)
+    expect(bed.saved()).toEqual({ harness: "claude" })
   }, LIMIT)
 
   test("a pick made while an agent is starting ends that start", async () => {
@@ -141,7 +147,7 @@ describe.skipIf(process.platform !== "darwin")("the loop", () => {
 
   test("with no pill there is no dropdown to recover from, so a failed start ends live", async () => {
     await using bed = await liveBed({ claude: "signed-out" })
-    const loop = await bed.cli("live", "--no-pill").ended()
+    const loop = await bed.cli("live", "--harness", "claude", "--no-pill").ended()
     expect(loop.code).toBe(1)
     expect(loop.out).toContain(SIGNED_OUT)
     expect(loop.out).not.toContain("still open")
@@ -149,17 +155,198 @@ describe.skipIf(process.platform !== "darwin")("the loop", () => {
   }, LIMIT)
 })
 
+describe.skipIf(process.platform !== "darwin")("with nothing chosen, an agent that says it is signed out gives way", () => {
+  for (const claude of ["signed-out", "login-ended"]) {
+    test(`the next one starts, the pill says who it is, and nothing is saved: ${claude}`, async () => {
+      await using bed = await liveBed({ claude })
+      const loop = bed.cli("live", "--model", "opus")
+      await until("the next agent to be ready", () => loop.out.includes("Interceptor Live is on"), loop)
+      expect(loop.out).toContain("and talk to Codex")
+      expect(bed.helper.selected).toBe("codex")
+      expect(bed.helper.errors()).toEqual([])
+      await until("the pill to say it", () => bed.helper.states().some(s => s.state === "idle" && s.text === "Claude Code is signed out, so this is Codex."), loop)
+      bed.helper.say("hello")
+      await until("the answer", () => loop.out.includes("codex heard: hello"), loop)
+      expect(bed.prompts("claude")).not.toContain("hello")
+      // The model of this run was for the first agent.
+      expect(loop.out + JSON.stringify(bed.starts("codex"))).not.toContain("opus")
+      expect(() => bed.saved()).toThrow()
+    }, LIMIT)
+  }
+
+  test("picking the one that is shown already is a choice, and is saved without a new start", async () => {
+    await using bed = await liveBed({ claude: "signed-out" })
+    const loop = bed.cli("live")
+    await until("the next agent to be ready", () => loop.out.includes("and talk to Codex"), loop)
+    expect(() => bed.saved()).toThrow()
+    bed.helper.pick("codex")
+    bed.helper.say("hello")
+    await until("the answer", () => loop.out.includes("codex heard: hello"), loop)
+    expect(bed.saved()).toEqual({ harness: "codex" })
+    expect(bed.starts("codex")).toHaveLength(1)
+  }, LIMIT)
+
+  test("what is said while the first one starts is not handed to the next", async () => {
+    await using bed = await liveBed({ claude: "login-ended" })
+    let said = false
+    bed.helper.fault = sub => { if (sub === "state" && !said) { said = true; bed.helper.say("said to claude") } return undefined }
+    const loop = bed.cli("live")
+    await until("the request to be turned down", () => loop.out.includes("a request spoken before the switch to Codex was not sent"), loop)
+    expect([...bed.prompts("claude"), ...bed.prompts("codex")]).not.toContain("said to claude")
+  }, LIMIT)
+
+  test("live start waits for the next one and says it is on", async () => {
+    await using bed = await liveBed({ claude: "signed-out" })
+    const { code, out, err } = await bed.cli("live", "start", "--json").ended()
+    expect([code, err]).toEqual([0, ""])
+    expect(json(out)).toMatchObject({ ready: true, state: "ready", error: null })
+    expect(json((await bed.cli("live", "status", "--json").ended()).out)).toMatchObject({ agent: "codex" })
+  }, LIMIT)
+
+  test("when all of them are signed out the pill names them, and live stays open", async () => {
+    await using bed = await liveBed({ claude: "signed-out", codex: "signed-out" })
+    const loop = bed.cli("live")
+    await until("the reason", () => bed.helper.errors().length, loop)
+    expect(bed.helper.errors()[0]).toBe("None of your agents is signed in. Sign in to one first.")
+    bed.mode("claude", "ok")
+    bed.helper.pick("claude")
+    await until("the picked agent is up", () => loop.out.includes("and talk to Claude Code"), loop)
+    // Said before it is saved.
+    await until("the choice to be saved", () => { try { return bed.saved() } catch { return false } }, loop)
+    expect(bed.saved()).toEqual({ harness: "claude" })
+  }, LIMIT)
+
+  test("a saved choice is never swapped", async () => {
+    await using bed = await liveBed({ claude: "signed-out" })
+    bed.save({ harness: "claude" })
+    const loop = bed.cli("live")
+    await until("the reason", () => bed.helper.errors().length, loop)
+    expect(bed.helper.errors()[0]).toBe(SIGNED_OUT)
+    expect(bed.helper.selected).toBe("claude")
+    expect(bed.starts("codex")).toHaveLength(0)
+  }, LIMIT)
+
+  test("an agent that cannot say whether it is signed in is used as before", async () => {
+    await using bed = await liveBed({ claude: "status-broken" })
+    const loop = bed.cli("live")
+    await until("the agent to be ready", () => loop.out.includes("and talk to Claude Code"), loop)
+    expect(bed.starts("codex")).toHaveLength(0)
+  }, LIMIT)
+
+  test("a login that ended since is said in plain words, and the request goes to nobody else", async () => {
+    await using bed = await liveBed({ codex: "login-ended" })
+    const loop = bed.cli("live", "--harness", "codex")
+    await until("the agent to be ready", () => loop.out.includes("and talk to Codex"), loop)
+    bed.helper.say("hello")
+    await until("the reason", () => bed.helper.errors().length, loop)
+    expect(bed.helper.errors()[0]).toBe("Codex is signed out. Sign in or pick another.")
+    expect(bed.prompts("claude")).toEqual([])
+  }, LIMIT)
+
+  test("live ask: checked before the request is sent, and one that was chosen is never swapped", async () => {
+    await using bed = await liveBed({ claude: "signed-out" })
+    const free = await bed.cli("live", "ask", "which app is in front", "--json").ended()
+    expect(json(free.out)).toMatchObject({ agent: "codex", ok: true, reply: "codex heard: which app is in front" })
+    expect(bed.prompts("claude")).toEqual([])
+    const chosen = await bed.cli("live", "ask", "for claude only", "--harness", "claude").ended()
+    expect(chosen.code).toBe(1)
+    expect(chosen.err).toContain(SIGNED_OUT)
+    expect(bed.prompts("codex")).not.toContain("for claude only")
+  }, LIMIT)
+})
+
+describe.skipIf(process.platform !== "darwin")("with the Claude app", () => {
+  test("not open: the pill has the button, and after it Live goes on by itself", async () => {
+    await using bed = await liveBed()
+    bed.installClaude()
+    const claude = bed.helper.claude = Object.assign(new ClaudeWindow(), { running: false })
+    const loop = bed.cli("live", "--harness", "claude-desktop")
+    await until("the reason on the pill", () => bed.helper.errors().length, loop)
+    expect(bed.helper.states().find(s => s.state === "error")).toEqual({ state: "error", text: "Claude isn't open", need: "claude" })
+    claude.running = true
+    bed.helper.button()
+    await until("Live to be on", () => loop.out.includes("Interceptor Live is on"), loop)
+    bed.helper.say("which app is in front")
+    await until("the answer", () => loop.out.includes("Claude: You asked: which app is in front"), loop)
+    // Not stopped and still in use: another command does not write in the same window.
+    const ask = await bed.cli("live", "ask", "hello", "--harness", "claude-desktop").ended()
+    expect([ask.code, ask.err]).toEqual([1, "error: Interceptor Live is using Claude now. Ask there, or close Live first\n"])
+    // Quit in the middle of it. The next words go nowhere, and no other chat is opened, until the person asks for it.
+    claude.running = false
+    bed.helper.say("and now")
+    await until("the end of the chat", () => bed.helper.errors().length > 1, loop)
+    expect(bed.helper.states().at(-1)).toEqual({ state: "error", text: "Claude isn't open", need: "claude" })
+    claude.running = true
+    bed.helper.say("hello?")
+    await until("the reason again", () => bed.helper.errors().length > 2, loop)
+    expect(claude.did.filter(what => what === "menu-new")).toHaveLength(1)
+    bed.helper.pick("claude-desktop")
+    await until("a new chat", () => claude.did.filter(what => what === "menu-new").length === 2, loop)
+    await until("the loop to be ready", () => bed.helper.states().at(-1)?.state === "idle", loop)
+    bed.helper.say("once more")
+    await until("the answer in it", () => loop.out.includes("Claude: You asked: once more"), loop)
+    expect(existsSync(join(bed.dir, "claude-was-started"))).toBe(false)
+    expect(loop.done).toBe(false)
+  }, LIMIT)
+
+  test("a helper app that was gone between two requests ends the chat, until the person picks Claude again", async () => {
+    await using bed = await liveBed()
+    bed.installClaude()
+    const claude = bed.helper.claude = new ClaudeWindow()
+    const loop = bed.cli("live", "--harness", "claude-desktop")
+    await until("Live to be on", () => loop.out.includes("Interceptor Live is on"), loop)
+    bed.helper.say("one")
+    await until("the answer", () => loop.out.includes("Claude: You asked: one"), loop)
+    await until("the loop to rest", () => bed.helper.states().at(-1)?.state === "idle", loop)
+    const starts = bed.helper.count("start"), did = claude.did.length
+    bed.helper.awayMs = 300
+    let once = true
+    bed.helper.fault = sub => sub === "next" && once ? (once = false, "restart") : undefined
+    bed.helper.voice(true) // ends the poll that is waiting, and the next one meets the restart
+    await until("the loop to register again", () => bed.helper.count("start") > starts, loop)
+    await until("the reason on the pill", () => bed.helper.states().at(-1)?.text === "The connection to Claude was lost. Pick it again.", loop)
+    bed.helper.say("two")
+    await until("the reason again", () => bed.helper.errors().length > 1, loop)
+    expect(claude.did).toHaveLength(did)
+    bed.helper.pick("claude-desktop")
+    await until("a new chat", () => claude.did.filter(what => what === "menu-new").length === 2, loop)
+    await until("the loop to be ready", () => bed.helper.states().at(-1)?.state === "idle", loop)
+    bed.helper.say("three")
+    await until("the answer in it", () => loop.out.includes("Claude: You asked: three"), loop)
+    expect(claude.chat.said).toHaveLength(2)
+  }, LIMIT)
+
+  test("the first words of the voice card go with the first request that is really sent", async () => {
+    await using bed = await liveBed()
+    bed.installClaude()
+    const claude = bed.helper.claude = new ClaudeWindow()
+    const loop = bed.cli("live", "--harness", "claude-desktop")
+    await until("Live to be on", () => loop.out.includes("Interceptor Live is on"), loop)
+    claude.chat.draft = "the person's own"
+    bed.helper.say("one")
+    await until("the reason", () => bed.helper.errors().length, loop)
+    expect(bed.helper.errors()).toEqual(["Claude has an unsent message. Send or clear it first."])
+    claude.chat.draft = ""
+    bed.helper.say("two")
+    await until("the answer", () => loop.out.includes("Claude: You asked: two"), loop)
+    bed.helper.say("three")
+    await until("the next one", () => loop.out.includes("Claude: You asked: three"), loop)
+    const sent = claude.chat.said.filter(it => it.by === "me").map(it => it.text)
+    expect(sent).toEqual([buildPrompt("two", true), buildPrompt("three", false)])
+  }, LIMIT)
+})
+
 describe.skipIf(process.platform !== "darwin")("live start and live status", () => {
   test("a sign-in that fails after a while: exit 1, the agent's words, and live still open", async () => {
     await using bed = await liveBed({ claude: "slow-signed-out:1500" })
-    const start = await bed.cli("live", "start").ended()
+    const start = await bed.cli("live", "start", "--harness", "claude").ended()
     expect(start.code).toBe(1)
     expect(start.out).toBe("")
-    expect(start.err).toContain(`error: Claude Code did not answer: ${SIGNED_OUT}\nInterceptor Live is still open`)
+    expect(start.err).toContain(`error: ${SIGNED_OUT}\nInterceptor Live is still open`)
     expect(alive(bed.helper.loopPid)).toBe(true)
     const [text, data] = await Promise.all([bed.cli("live", "status").ended(), bed.cli("live", "status", "--json").ended()])
-    expect(text.out).toMatch(/^live: open with no agent running \(pid \d+\), .*Not logged in · Please run \/login\n$/)
-    expect(json(data.out)).toMatchObject({ running: true, ready: false, state: "failed", error: `Claude Code did not answer: ${SIGNED_OUT}`, active: true })
+    expect(text.out).toMatch(/^live: open with no agent running \(pid \d+\), .*Claude Code is signed out\. Sign in or pick another\.\n$/)
+    expect(json(data.out)).toMatchObject({ running: true, ready: false, state: "failed", error: SIGNED_OUT, active: true })
     expect((await bed.cli("live", "stop").ended()).out.trim()).toBe("live: stopped")
     expect(json((await bed.cli("live", "status", "--json").ended()).out)).toMatchObject({ running: false, ready: false, state: "off", error: null })
   }, LIMIT)
@@ -203,18 +390,18 @@ describe.skipIf(process.platform !== "darwin")("live start and live status", () 
   test("live start --no-pill for a failed start says why and exits 1, also while the loop is still closing", async () => {
     await using bed = await liveBed({ claude: "signed-out" })
     bed.helper.fault = sub => sub === "stop" ? { afterMs: 3000 } : undefined
-    const { code, out, err } = await bed.cli("live", "start", "--no-pill", "--json").ended()
+    const { code, out, err } = await bed.cli("live", "start", "--harness", "claude", "--no-pill", "--json").ended()
     expect(code).toBe(1)
     expect(err).toContain(SIGNED_OUT)
     expect(err).not.toContain("still open")
-    expect(json(out)).toMatchObject({ started: false, ready: false, state: "failed", error: `Claude Code did not answer: ${SIGNED_OUT}` })
+    expect(json(out)).toMatchObject({ started: false, ready: false, state: "failed", error: SIGNED_OUT })
   }, LIMIT)
 
   test("live start --json for a failed start says so on stdout", async () => {
     await using bed = await liveBed({ claude: "signed-out" })
-    const { out, code } = await bed.cli("live", "start", "--json").ended()
+    const { out, code } = await bed.cli("live", "start", "--harness", "claude", "--json").ended()
     expect(code).toBe(1)
-    expect(json(out)).toMatchObject({ started: true, ready: false, state: "failed", error: `Claude Code did not answer: ${SIGNED_OUT}` })
+    expect(json(out)).toMatchObject({ started: true, ready: false, state: "failed", error: SIGNED_OUT })
   }, LIMIT)
 
   test("after 30 s it says starting, names the macOS prompts, and leaves the loop to come up", async () => {

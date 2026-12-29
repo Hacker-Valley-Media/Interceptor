@@ -11,6 +11,7 @@
  *                                                       OpenCode, Grok, Qwen, Hermes, DeepSeek Harness, OpenClaw)
  *   pi       `pi --mode rpc`                            Pi's own JSON lines
  *   oneshot  a new process per request                  for a harness with no open mode, and as the fallback
+ *   claude-app  the window of the Claude app            read and pressed through the helper app; no process of ours
  *
  * Where a harness asks its client before acting (Codex, ACP), the answer comes from
  * `allowRequest`: one interceptor command passes, anything else is refused.
@@ -18,12 +19,15 @@
 import type { Subprocess } from "bun"
 import { VERSION } from "../version"
 import { allowRequest, modelFor, type Found } from "./harnesses"
+import { CLAUDE_APP, holds, menuCommand, readWindows, sameAnswer, saysAll, secondsRunning, type Chat } from "./claude-app"
 
 export type TurnEvents = {
   /** A tool step started: a command line or a tool name. */
   onStep?: (label: string) => void
   /** Asked once the agent has been started again for this request: true when the person stopped it meanwhile. */
   stopped?: () => boolean
+  /** The person's own words, without what Interceptor puts before them. */
+  said?: string
 }
 
 export type TurnResult = {
@@ -31,8 +35,24 @@ export type TurnResult = {
   ok: boolean
   cancelled?: boolean
   error?: string
+  /** The agent itself said that it is signed out. `error` then says so in plain words. */
+  signedOut?: boolean
   /** Actions the guard refused during this turn. */
   refused?: string[]
+  /** The agent never got this request. */
+  unsent?: boolean
+  /** Stopped, and the agent may not have stopped: what the pill says about that. */
+  stopNote?: string
+  /** This conversation has ended. `error` says why, and it goes on only when the person picks the agent again. */
+  over?: { need?: Need }
+}
+
+/** What only the person can do, with a button on the pill for it: open Claude, or allow Accessibility. */
+export type Need = "claude" | "accessibility"
+
+/** The agent cannot be used until the person has done something. */
+export class NeedsPerson extends Error {
+  constructor(message: string, readonly need?: Need) { super(message) }
 }
 
 export interface Session {
@@ -40,6 +60,8 @@ export interface Session {
   readonly mode: string
   /** Something the person should know about how this session started. */
   note?: string
+  /** The helper app was gone. A session that goes by what it read there is over from this moment, and says why. */
+  helperGone?(): string
   start(): Promise<void>
   ask(prompt: string, events?: TurnEvents): Promise<TurnResult>
   cancel(): void
@@ -52,6 +74,10 @@ export type SessionOptions = {
   extraArgs?: string[]
   env?: Record<string, string | undefined>
   startTimeoutMs?: number
+  /** Ask Claude Code whether it is signed in before anything is sent to it. Codex says so by itself. */
+  checkSignIn?: boolean
+  /** Asks the helper app. For an agent that is used through its window. */
+  helper?: (action: { type: string; [field: string]: unknown }) => Promise<any>
   /** Raw protocol lines, for INTERCEPTOR_LIVE_DEBUG. */
   debug?: (line: string) => void
 }
@@ -61,6 +87,17 @@ export type SessionOptions = {
 // another. Both were only slow, and the pill says "Starting…" the whole time.
 const START_TIMEOUT_MS = 120_000
 const CANCEL_GRACE_MS = 4_000
+/** Measured: 0.1 to 0.4 s for Codex, 0.25 to 1 s for Claude Code. No answer in time means not known. */
+const SIGN_IN_CHECK_MS = 3_000
+
+/** Short enough for the pill, beside the widest name of an agent that says this. */
+const signedOutText = (label: string) => `${label} is signed out. Sign in or pick another.`
+
+/** The agent itself said that it is signed out, never a guess from an error text. With no label: every agent here did. */
+export class SignedOut extends Error {
+  constructor(label?: string) { super(label ? signedOutText(label) : "None of your agents is signed in. Sign in to one first.") }
+}
+
 /** A harness that never ends a line would otherwise fill memory. */
 const MAX_LINE_BYTES = 16 * 1024 * 1024
 
@@ -242,6 +279,7 @@ class Turn {
   last = ""
   refused: string[] = []
   cancelled = false
+  signedOut = false
   private settle!: (result: TurnResult) => void
   readonly done: Promise<TurnResult>
   finished = false
@@ -326,9 +364,20 @@ class ClaudeSession extends OpenSession {
     const child = this.spawn(this.found.harness.args(this.model))
     this.dead = false
     void this.pump(child)
+    const signedOut = this.opts.checkSignIn ? this.saysSignedOut() : undefined
     // There is no handshake to wait for: the process reads its first message when one is sent.
     await Bun.sleep(150)
     if (child.exited) throw new Error(`${this.found.harness.label} did not start: ${child.why()}`)
+    if (await signedOut) throw new SignedOut(this.found.harness.label)
+  }
+
+  /** Only a clear no counts. With extra flags, which can bring a login of their own, it is not asked. */
+  private async saysSignedOut(): Promise<boolean> {
+    if (this.opts.extraArgs?.length) return false
+    const proc = Bun.spawn([this.found.path, "auth", "status"], { cwd: this.opts.cwd, env: this.opts.env ?? process.env, stdin: "ignore", stdout: "pipe", stderr: "ignore" })
+    const said = await Promise.race([new Response(proc.stdout).text(), Bun.sleep(SIGN_IN_CHECK_MS).then(() => "")])
+    if (!said) killTree(proc.pid)
+    try { return JSON.parse(said).loggedIn === false } catch { return false }
   }
 
   private async pump(child: Child) {
@@ -337,6 +386,7 @@ class ClaudeSession extends OpenSession {
       const turn = this.turn
       if (!turn) continue
       if (message.type === "assistant") {
+        if (message.error === "authentication_failed") turn.signedOut = true
         for (const block of message.message?.content ?? []) {
           if (block.type === "text") turn.current += block.text
           else if (block.type === "tool_use") turn.step(claudeStepLabel(block.name, block.input))
@@ -345,7 +395,8 @@ class ClaudeSession extends OpenSession {
         for (const denial of message.permission_denials ?? []) turn.refused.push(firstLine(denial.tool_input?.command ?? denial.tool_name))
         const text = typeof message.result === "string" && message.result.trim() ? message.result : turn.answer()
         this.drop(turn)
-        turn.finish({ ok: !message.is_error, text, error: message.is_error ? firstLine(message.result ?? message.subtype, 300) : undefined })
+        const signedOut = message.is_error && turn.signedOut
+        turn.finish({ ok: !message.is_error, text, ...(signedOut && { signedOut }), error: signedOut ? signedOutText(this.found.harness.label) : message.is_error ? firstLine(message.result ?? message.subtype, 300) : undefined })
       }
     }
     if (child === this.child) { this.dead = true; this.ended(child.why()) }
@@ -375,7 +426,9 @@ class ClaudeSession extends OpenSession {
 class CodexSession extends OpenSession {
   private rpc?: Rpc
   private threadId = ""
+  private openaiLogin = false
   private turnId = ""
+  private named = false
 
   async start() {
     const child = this.spawn(this.found.harness.args())
@@ -387,6 +440,11 @@ class CodexSession extends OpenSession {
     const limit = this.opts.startTimeoutMs ?? START_TIMEOUT_MS
     await rpc.request("initialize", { clientInfo: { name: "interceptor_live", title: "Interceptor Live", version: VERSION }, capabilities: { experimentalApi: true } }, limit)
     rpc.notify("initialized", {})
+    // Signed out, it opens as if all is well and fails the first request after 14 s. It says so when asked, and it also
+    // says when it needs no OpenAI login (a provider of the person's own). A version that does not know this goes on.
+    const login = await rpc.request("account/read", { refreshToken: false }, SIGN_IN_CHECK_MS).catch(() => null)
+    this.openaiLogin = login?.requiresOpenaiAuth === true
+    if (this.openaiLogin && login.account === null) throw new SignedOut(this.found.harness.label)
     // Commands run in Codex's read-only sandbox: they can read, and nothing else. Anything
     // that has to write or leave the sandbox is asked of us first, and `onRequest` says yes
     // to interceptor commands only. (workspace-write was tried first: it lets any command
@@ -395,6 +453,7 @@ class CodexSession extends OpenSession {
       cwd: this.opts.cwd, approvalPolicy: "on-request", sandbox: "read-only", ...(this.model ? { model: this.model } : {}),
     }, limit)
     this.threadId = started.thread.id
+    this.named = this.found.harness.id !== "chatgpt"
   }
 
   private onRequest(method: string, params: any): unknown {
@@ -424,13 +483,22 @@ class CodexSession extends OpenSession {
     } else if (method === "turn/completed") {
       const status = params.turn?.status
       this.drop(turn)
-      turn.finish({ ok: status === "completed", cancelled: status === "interrupted", error: status === "completed" || status === "interrupted" ? undefined : firstLine(params.turn?.error?.message ?? `turn ${status}`, 300) })
+      const info = params.turn?.error?.codexErrorInfo
+      // A login that ended since. With a provider of the person's own, a 401 is about that provider's key.
+      const signedOut = status === "failed" && this.openaiLogin && (info === "unauthorized" || Object.values(info ?? {}).some((how: any) => how?.httpStatusCode === 401))
+      turn.finish({ ok: status === "completed", cancelled: status === "interrupted", ...(signedOut && { signedOut }), error: status === "completed" || status === "interrupted" ? undefined : signedOut ? signedOutText(this.found.harness.label) : firstLine(params.turn?.error?.message ?? `turn ${status}`, 300) })
     }
   }
 
   async ask(prompt: string, events?: TurnEvents): Promise<TurnResult> {
     if (!this.rpc || this.rpc.ended) { await this.start(); if (events?.stopped?.()) return STOPPED }
     const turn = this.begin(events)
+    // The app lists this chat, so it gets a name there. Whether that works makes no difference to the request.
+    if (!this.named && events?.said) {
+      this.named = true
+      const words = events.said.replace(/\s+/g, " ").trim(), short = words.length > 40 ? words.slice(0, 41).replace(/\s?\S*$/, "") || words.slice(0, 40) : words
+      this.rpc!.request("thread/name/set", { threadId: this.threadId, name: `Interceptor Live: ${short}` }, 10_000).catch(() => {})
+    }
     this.rpc!.request("turn/start", { threadId: this.threadId, input: [{ type: "text", text: prompt, text_elements: [] }] })
       .then(result => { this.turnId = result?.turn?.id ?? this.turnId })
       .catch(error => { this.drop(turn); turn.finish({ ok: false, error: error.message }) })
@@ -654,6 +722,346 @@ class OneShotSession implements Session {
 
 // ── opening one ───────────────────────────────────────────────────────────────
 
+// ── The Claude app ────────────────────────────────────────────────────────────
+
+/** Each one fits on the pill beside the name Claude and the macros button: 382 points. */
+const CLAUDE_SAYS = {
+  closed: "Claude isn't open",
+  // By the name that stands in the list the button opens. What macOS calls that list changes.
+  accessibility: "To use Claude, turn on interceptor-bridge",
+  different: "Claude looks different than expected. Update Interceptor.",
+  restarted: "Claude was restarted. Pick it again.",
+  lost: "The connection to Claude was lost. Pick it again.",
+  unseen: "Claude cannot be seen now. Try again.",
+  anotherChat: "Claude shows another chat. Go back, or reopen Live.",
+  tooLong: "This chat is too long now. Open Live again.",
+  unsent: "Claude has an unsent message. Send or clear it first.",
+  busy: "Claude is still answering. Try again when it is done.",
+  notWritten: "Claude did not take the message. Say that again.",
+  notKnown: "It is not known whether Claude got that. Look in Claude.",
+  asks: "Claude is asking you something. Answer it in Claude.",
+  silent: "Claude gave no answer. Look in Claude.",
+  stillWorking: "Claude may still be working. Look in Claude.",
+}
+const LOOK_AGAIN_MS = 250
+/** The most elements the helper app reads. A long chat with many answers has some thousand. */
+const WHOLE_WINDOW = 10_000
+/** Claude has its first window about 3 s after it was opened, and more on a slow Mac. */
+const CLAUDE_START_MS = 45_000
+/** Measured: a chat that is opened before that does not have all tools. The last one was there after 7.5 s. */
+const CLAUDE_READY_S = 10
+/** Measured: a Claude that was covered before anything read it stays blank until it has been seen once. The full mode comes within 3 s. */
+const DIM_MS = 8_000
+/** Measured: a message is in the chat 0.5 s after Send. */
+const SENT_BY_MS = 15_000
+/** With neither an answer nor the stop button for this long, none is coming. And so long Live waits for its chat to be shown again. */
+const SILENT_MS = 60_000
+
+/** A question that was allowed is gone after this. In a covered Claude the next one often does not come: the old one stays there, dead. */
+const DEAD_CARD_MS = 2_000
+const MOST_REDRAWS = 20
+
+type Look = { pid: number; chats: Chat[]; cut: boolean; front: boolean; pressed: boolean; /** What it shows is of now: Claude is in front, or was made to show it. */ fresh: boolean }
+
+/**
+ * The Chat tab of the Claude app. Nothing here is a guess about what Claude did: before each press and each text, the window
+ * has to show the chat of this session, and what cannot be seen is said to be not known.
+ */
+class ClaudeAppSession extends OpenSession {
+  /** Where this session's chat is: the app that was running at the start, and its window. */
+  private at?: { pid: number; window?: number }
+  private box?: string
+  /** The last message of ours in the chat. */
+  private last?: { n: number; text: string }
+  /** The one that was sent and has not been seen there yet, and how many messages the chat had before it. `box`: where all of its text has stood in every look since. */
+  private sent?: { text: string; before: number; box?: string }
+  /** How many messages the chat had when it was last seen. It never has fewer later. */
+  private total = 0
+  /** The last answer that Live has read: another chat can end in the same request, but not after the same answer. */
+  private heard?: { n: number; text: string }
+  /** For a moment Live itself has left its chat, to come back to it. */
+  private away = false
+  private over?: NeedsPerson
+  private closed = false
+  private work: Promise<void> = Promise.resolve()
+
+  private async helper(action: { type: string; [field: string]: unknown }): Promise<any> {
+    if (this.over) throw this.over
+    try { return await this.opts.helper!(action) } catch (error) {
+      const code = (error as { code?: string }).code
+      if (code === "target_gone") throw new NeedsPerson(CLAUDE_SAYS.closed, "claude")
+      if (code === "accessibility_unusable") throw new NeedsPerson(CLAUDE_SAYS.accessibility, "accessibility")
+      // A box that has gone meanwhile. The next look shows that the text is not in it.
+      if (!code && action.type === "macos_value") return null
+      throw new NeedsPerson(CLAUDE_SAYS.lost)
+    }
+  }
+
+  /** Press `press`, or else the message box: a covered window shows what is new only after that. Then read all of it. */
+  private async look(press?: string, unlessFront = false): Promise<Look> {
+    const now = await this.helper({ type: "macos_tree", app: CLAUDE_APP, nodes: true, maxNodes: WHOLE_WINDOW, ...(press ? { press, unlessFront } : this.box ? { press: this.box, unlessFront: true } : {}) })
+    // An older helper app answers with lines of text.
+    if (!Array.isArray(now?.nodes)) throw new NeedsPerson(CLAUDE_SAYS.different)
+    if (this.at && this.at.pid !== now.pid) throw new NeedsPerson(CLAUDE_SAYS.restarted)
+    const look: Look = { pid: now.pid, chats: readWindows(now.nodes), cut: now.cut, front: now.front, pressed: now.pressed, fresh: now.front || (!press && now.pressed) }
+    const chat = this.at ? this.own(look) : look.chats.find(chat => chat.box)
+    if (this.sent && !(typeof chat === "object" && chat.box === this.sent.box && holds(chat.value, this.sent.text))) this.sent.box = undefined
+    this.box = typeof chat === "object" ? chat.box : this.away || (this.sent && !this.last) ? this.empty(look, this.sent?.text)?.box : undefined
+    return look
+  }
+
+  /** Where the menu command with Command and this key is. Asked before the look that says whether it may be pressed. */
+  private async command(key: string): Promise<string | undefined> {
+    const { nodes } = await this.helper({ type: "macos_tree", app: CLAUDE_APP, nodes: true, menu: true, maxNodes: 3_000 })
+    return Array.isArray(nodes) ? menuCommand(nodes, key) : undefined
+  }
+
+  /** The new chat that Live opened to come back from, untouched. Or one with nothing drawn in it yet, as Live's own is for a moment after its first Send. */
+  private empty(look: Look, sent = ""): Chat | undefined {
+    return look.cut ? undefined : look.chats.find(chat => chat.window === this.at?.window && !chat.total && (holds(chat.value, "") || holds(chat.value, sent)) && !chat.attached)
+  }
+
+  /** This session's chat, or why it cannot be said that the window shows it. */
+  private own(look: Look): Chat | string {
+    // While the screen is locked no window has an id, and next to nothing can be read.
+    if (look.chats.every(chat => chat.window === undefined)) return CLAUDE_SAYS.unseen
+    if (look.cut) return CLAUDE_SAYS.tooLong
+    const chat = look.chats.find(chat => chat.window === this.at?.window)
+    if (!chat) return CLAUDE_SAYS.anotherChat
+    const ours = chat.messages.filter(message => message.ours).pop()
+    // After the last message of ours comes one of Claude's at most: anything more was written by someone else.
+    const endsWith = (text: string) => !!ours && !ours.unread && chat.total <= ours.n + 1 && saysAll(ours.paragraphs, text)
+    const heard = chat.messages.find(message => message.n === this.heard?.n)
+    if (chat.total < this.total || (heard && !(heard.theirs && sameAnswer(heard.text, this.heard!.text)))) return CLAUDE_SAYS.anotherChat
+    if (this.sent && ours && ours.n > (this.last?.n ?? 0) && ours.n <= this.sent.before + 1 && endsWith(this.sent.text)) { this.last = { n: ours.n, text: this.sent.text }; this.sent = undefined }
+    else if (this.last ? ours?.n !== this.last.n || !endsWith(this.last.text) : chat.total > 0 || chat.title !== undefined) return CLAUDE_SAYS.anotherChat
+    this.total = chat.total
+    return chat
+  }
+
+  /** Look until `check` finds what it wants in this session's chat. Given up: the last reason why not. */
+  private async until<T extends object>(limitMs: number, turn: Turn, check: (chat: Chat, fresh: boolean) => T | string): Promise<T | string> {
+    for (const end = Date.now() + limitMs; ;) {
+      const look = await this.look(), chat = this.own(look)
+      const got = typeof chat === "string" ? chat : check(chat, look.fresh)
+      if (typeof got === "object" || turn.cancelled || this.closed || Date.now() > end) return got
+      await Bun.sleep(LOOK_AGAIN_MS)
+    }
+  }
+
+  async start() {
+    if (this.model) this.note = "Claude answers with the model that is picked in its own window"
+    let tabs = 0, tabAt = 0, asked = false, askedAt = 0, again = false
+    /** Since when no window has had an id. */
+    let unseenAt = 0
+    /** From when on Claude is used. Until then it is only looked at. */
+    let readyAt = 0, pid = 0, dimAt = 0, awake = false
+    const limit = this.opts.startTimeoutMs ?? CLAUDE_START_MS
+    for (let end = Date.now() + limit; Date.now() < end && !this.closed; await Bun.sleep(LOOK_AGAIN_MS)) {
+      const command: string | undefined = Date.now() >= readyAt && Date.now() - askedAt > (asked ? 6_000 : 1_000) ? await this.command("N") : undefined
+      const look = await this.look(), chats = look.cut ? [] : look.chats
+      if (look.pid !== pid) {
+        pid = look.pid
+        const wait = Math.max(0, CLAUDE_READY_S - secondsRunning(Bun.spawnSync(["/bin/ps", "-o", "etime=", "-p", String(pid)]).stdout.toString())) * 1000
+        readyAt = Date.now() + wait
+        end = readyAt + limit
+        // What was done in a Claude before this one does not count here.
+        asked = awake = false
+        askedAt = tabs = 0
+      }
+      const young = Date.now() < readyAt
+      awake ||= look.chats.some(chat => chat.awake)
+      // There is a window, and it does not show all of itself yet, or shows nothing.
+      const dim = !awake && look.chats.some(chat => chat.window !== undefined)
+      dimAt = dim ? dimAt || Date.now() : 0
+      // The button for opening Claude brings it to the front, and then it can be read.
+      if (dim && Date.now() - Math.max(dimAt, readyAt) > DIM_MS) throw new NeedsPerson(CLAUDE_SAYS.unseen, "claude")
+      if (look.chats.length && look.chats.every(chat => chat.window === undefined)) {
+        unseenAt ||= Date.now()
+        if (Date.now() - unseenAt > 3_000) throw new NeedsPerson(CLAUDE_SAYS.unseen)
+        continue
+      }
+      // A window that is just being opened can be without one for a look. With no window at all it is not known.
+      if (look.chats.length) unseenAt = 0
+      // Right after Claude was opened its window can stay empty for this way of reading until it was read the ordinary way once.
+      // Signed out, nothing else wakes it. When that read fails, the next look says why.
+      if (!look.chats.some(chat => chat.box) && (dim || !look.chats.length)) await this.helper({ type: "macos_tree", app: CLAUDE_APP, depth: 1 }).catch(() => {})
+      if (dim) continue
+      // A view that was cut off is looked at once more before anything is pressed. Which tab is on is said in it all the same.
+      if (look.cut && !again) { again = true; continue }
+      again = false
+      if (chats.length && chats.every(chat => chat.signedOut)) throw new SignedOut(this.found.harness.label)
+      // In the Code tab the same command opens a new session of Claude Code.
+      const chatTab = look.chats.find(chat => chat.chatTab)?.chatTab
+      if (chatTab) {
+        if (young || Date.now() - tabAt < 1_500) continue
+        if (++tabs > 3) break
+        await this.look(chatTab)
+        tabAt = Date.now()
+        continue
+      }
+      // Only what is there after the new chat was asked for. With two windows it is not known which one has it.
+      const [chat, second] = chats.filter(chat => chat.box), waited = Date.now() - askedAt
+      if (asked && look.fresh && chat && !chat.partly) {
+        if (!second && chat.window !== undefined && !chat.total && chat.title === undefined && chat.value !== undefined) {
+          if (holds(chat.value, "") && !chat.attached) { this.at = { pid: look.pid, window: chat.window }; return }
+          if (waited > 3_000) throw new NeedsPerson(CLAUDE_SAYS.unsent)
+        } else if (second && waited > 3_000) break
+      }
+      // It also brings back a window that was closed. A draft in another chat is kept.
+      if (command && !young) { asked = (await this.look(command)).pressed || asked; askedAt = Date.now() }
+    }
+    throw new NeedsPerson(awake ? CLAUDE_SAYS.different : CLAUDE_SAYS.unseen)
+  }
+
+  /** Put a text in the empty box and look until it stands there, exactly that and nothing else, ready to be sent. */
+  private async write(box: string, text: string, turn: Turn): Promise<Chat | string> {
+    await this.helper({ type: "macos_value", ref: box, value: text })
+    return this.until(5_000, turn, (chat, fresh) => fresh && !chat.partly && holds(chat.value, text) && !chat.attached && chat.send ? chat
+      : chat.attached || !(holds(chat.value, "") || holds(chat.value, text)) ? CLAUDE_SAYS.unsent : CLAUDE_SAYS.notWritten)
+  }
+
+  ask(prompt: string, events?: TurnEvents): Promise<TurnResult> {
+    if (this.over) return Promise.resolve({ text: "", ok: false, unsent: true, error: this.over.message, over: { need: this.over.need } })
+    const turn = this.begin(events)
+    // A press for the request before this one can still be on its way: it lands first.
+    this.work = this.work.then(() => this.request(turn, prompt)).catch(error => {
+      this.over = error instanceof NeedsPerson ? error : new NeedsPerson(firstLine(error instanceof Error ? error.message : error))
+      turn.finish({ ok: false, error: this.sent ? CLAUDE_SAYS.notKnown : this.over.message, over: { need: this.over.need } })
+    })
+    return turn.done
+  }
+
+  private async request(turn: Turn, prompt: string) {
+    // The person can have gone to another chat since: seen first, and pressed only when it is still this one.
+    this.box = undefined
+    const empty = await this.until(3_000, turn, (chat, fresh) => chat.stop ? CLAUDE_SAYS.busy : chat.partly || chat.value === undefined ? CLAUDE_SAYS.different : !holds(chat.value, "") || chat.attached ? CLAUDE_SAYS.unsent : fresh ? chat : CLAUDE_SAYS.different)
+    if (typeof empty === "string" || turn.cancelled || this.closed) return turn.finish({ ok: false, unsent: true, ...(typeof empty === "string" && { error: empty }) })
+
+    const ready = await this.write(empty.box!, prompt, turn)
+    if (typeof ready === "string" || turn.cancelled || this.closed) {
+      await this.takeBack(prompt)
+      return turn.finish({ ok: false, unsent: true, ...(typeof ready === "string" && { error: ready }) })
+    }
+    // What was just read holds the chat, the whole text and the button: this is the one press.
+    this.sent = { text: prompt, before: ready.total, box: ready.box }
+    await this.look(ready.send)
+    await this.until(SENT_BY_MS, turn, chat => this.sent ? CLAUDE_SAYS.notKnown : chat)
+    if (this.sent && !turn.cancelled && !this.closed) {
+      // The whole text still stands in the box and the chat has no new message: it was not sent.
+      if (await this.takeBack(prompt)) return turn.finish({ ok: false, unsent: true, error: CLAUDE_SAYS.notWritten })
+      if (this.sent) return turn.finish({ ok: false, error: CLAUDE_SAYS.notKnown })
+    }
+    await this.answer(turn)
+  }
+
+  /** Take our text out of the box again. True when it stood there, exactly that and nothing else. Anything else stays. */
+  private async takeBack(text: string): Promise<boolean> {
+    const pending = this.sent
+    // For a moment, because a text that was just written can still be on its way.
+    for (const end = Date.now() + 1_500; Date.now() < end; await Bun.sleep(LOOK_AGAIN_MS)) {
+      const look = await this.look(), chat = this.own(look)
+      // It got there after all, or the chat has a message more: this look is the one that says whether it may go.
+      if (pending && (!this.sent || !pending.box || (typeof chat === "object" && chat.total !== pending.before))) return false
+      // With a part that cannot be read it can be another chat, with the same words in its box.
+      if (typeof chat === "string" || !look.fresh || chat.partly || holds(chat.value, "")) continue
+      if (!chat.box || !holds(chat.value, text)) return false
+      await this.helper({ type: "macos_value", ref: chat.box, value: "" })
+      this.sent = undefined
+      return true
+    }
+    return false
+  }
+
+  /**
+   * Have a covered Claude draw this chat anew: to a new chat, and back. Measured: nothing else brings up the question that waits
+   * behind one that was answered. Both commands are pressed right after a look of now, and neither while the person is in Claude.
+   */
+  private async redraw(card: string) {
+    const command = await this.command("N"), look = await this.look(), chat = this.own(look)
+    if (!command || !look.fresh || look.front || typeof chat === "string" || chat.question?.allow !== card || !chat.stop || !holds(chat.value, "") || chat.attached) return
+    let back = false
+    this.away = true
+    try {
+      if (!(await this.look(command, true)).pressed) return
+      for (const end = Date.now() + 5_000; ; await Bun.sleep(100)) {
+        const command = await this.command("["), look = await this.look(), chat = this.empty(look)
+        // From this empty chat, and from no other, the way back leads to Live's.
+        if (command && look.fresh && !look.front && chat && !chat.partly && chat.title === undefined && (await this.look(command, true)).pressed) break
+        if (Date.now() > end) return
+      }
+      for (const end = Date.now() + 5_000; !back && Date.now() < end; await Bun.sleep(100)) back = typeof this.own(await this.look()) === "object"
+    } finally {
+      this.away = false
+      if (!back) this.box = undefined
+    }
+  }
+
+  /** Wait for the answer to the last message of ours. */
+  private async answer(turn: Turn) {
+    let shown = "", strangeAt = 0, allowedAt = 0, redraws = 0, stoppedAt = 0, stops = 0, sign = Date.now()
+    /** The questions that were allowed, by their button. Each is pressed one time. */
+    const allowed = new Set<string>()
+    const tell = (text: string) => { if (shown !== text) turn.events.onStep?.(shown = text) }
+    for (; !this.closed; await Bun.sleep(LOOK_AGAIN_MS)) {
+      const look = await this.look(), chat = this.own(look), now = Date.now()
+      if (turn.cancelled) {
+        stoppedAt ||= now
+        const done = typeof chat === "object" && !this.sent && !chat.stop && look.fresh && (stops > 0 || this.reply(chat))
+        // Not seen in the chat and still in the box: it goes out of there again, and was not sent.
+        if (!done && now - stoppedAt > CANCEL_GRACE_MS && this.sent) {
+          if (await this.takeBack(this.sent.text)) return turn.finish({ ok: false, unsent: true })
+          // It got there at that moment, so the stop is for it.
+          if (!this.sent) { stoppedAt = Date.now(); continue }
+        }
+        if (done || now - stoppedAt > CANCEL_GRACE_MS) return turn.finish({ ok: false, ...(!done && { stopNote: CLAUDE_SAYS.stillWorking }) })
+        if (typeof chat === "object" && !this.sent && chat.stop) { await this.look(chat.stop); stops++ }
+        continue
+      }
+      // For a moment it can look like that while the window is being drawn.
+      if (typeof chat === "string") {
+        strangeAt ||= sign = now
+        if (now - strangeAt > 1_500) tell(chat)
+        if (now - strangeAt > SILENT_MS) return turn.finish({ ok: false, error: CLAUDE_SAYS.notKnown })
+        continue
+      }
+      if (strangeAt) sign = now
+      strangeAt = 0
+      const reply = this.reply(chat)
+      if (reply) {
+        this.heard = { n: reply.n, text: reply.text }
+        return turn.finish({ ok: true, text: reply.text || "The answer is in Claude." })
+      }
+      if (chat.question) {
+        sign = now
+        const allow = chat.question.allow
+        if (allow && !allowed.has(allow)) {
+          if (look.fresh || !chat.box) { allowed.add(allow); await this.look(allow); allowedAt = Date.now() }
+        } else if (!allow) tell(CLAUDE_SAYS.asks)
+        else if (now - allowedAt > DEAD_CARD_MS) {
+          // Not with words or a file of the person's in the box: then it is theirs to answer, as it is when nothing helped.
+          if (chat.stop && look.fresh && !look.front && redraws < MOST_REDRAWS && holds(chat.value, "") && !chat.attached) { redraws++; await this.redraw(allow) }
+          else tell(CLAUDE_SAYS.asks)
+        }
+        continue
+      }
+      if (shown) tell("Claude is answering")
+      if (chat.stop) sign = now
+      else if (now - sign > SILENT_MS) return turn.finish({ ok: false, error: CLAUDE_SAYS.silent })
+    }
+    turn.finish({ ok: false, cancelled: true })
+  }
+
+  /** The finished answer to the last message of ours, all of it. One that is still being written has no number yet. */
+  private reply(chat: Chat) { return chat.partly || chat.stop ? undefined : chat.messages.find(message => message.theirs && message.n === (this.last?.n ?? 0) + 1) }
+
+  cancel() { if (this.turn) this.turn.cancelled = true }
+
+  helperGone() { return (this.over ??= new NeedsPerson(CLAUDE_SAYS.lost)).message }
+
+  close() { this.closed = true }
+}
+
 function build(found: Found, opts: SessionOptions): Session {
   switch (found.harness.kind) {
     case "claude": return new ClaudeSession(found, opts)
@@ -661,6 +1069,7 @@ function build(found: Found, opts: SessionOptions): Session {
     case "acp": return new AcpSession(found, opts)
     case "pi": return new PiSession(found, opts)
     case "oneshot": return new OneShotSession(found, opts)
+    case "claude-app": return new ClaudeAppSession(found, opts)
   }
 }
 
@@ -707,7 +1116,7 @@ export async function openSession(found: Found, options: SessionOptions): Promis
       // Ending the agent and all it started blocks this process for a moment. The caller hears first that it failed, and
       // closes it when it has dealt with that. This is for a caller that does not.
       setTimeout(() => session.close(), 1000).unref()
-      throw new Error(lead + why)
+      throw error instanceof SignedOut || error instanceof NeedsPerson ? error : new Error(lead + why)
     }
     session.close()
     const fallback = track(new OneShotSession(found, opts))

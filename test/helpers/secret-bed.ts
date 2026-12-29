@@ -3,6 +3,7 @@
 import { createConnection, createServer } from "node:net"
 // Not the global one: a test file that ran before may have put a DOM emulator's in its place.
 import { WebSocket } from "ws"
+import { browserProof } from "../../daemon/lifecycle"
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -44,22 +45,23 @@ export async function secretBed() {
   // The login keychain is the daemon's second vault; here it is always empty.
   const boot = `process.argv.push("--standalone");Object.defineProperty(Bun,"secrets",{value:{set:async()=>{},get:async()=>null,delete:async()=>false}});await import(${JSON.stringify(DAEMON)})`
   const daemon = Bun.spawn([process.execPath, "-e", boot], { stdin: "ignore", stdout: "ignore", stderr: "ignore", env: { ...process.env, HOME: root, INTERCEPTOR_TEMP: root, INTERCEPTOR_BRIDGE_RUNTIME_DIR: root, INTERCEPTOR_WS_PORT: String(port), INTERCEPTOR_IPC_PORT: String(freePort()), INTERCEPTOR_DATA_DIR: root, INTERCEPTOR_CONFIG: join(root, "config.json"), INTERCEPTOR_SECRETS_META: join(root, "secrets.json"), INTERCEPTOR_EVENTS_PATH: join(root, "events.jsonl") } })
+  const token = (): string => JSON.parse(readFileSync(join(root, "interceptor.lock"), "utf8")).shutdownToken
   for (const end = Date.now() + 15_000; !existsSync(join(root, "interceptor.sock")); await Bun.sleep(20)) if (daemon.exitCode !== null || Date.now() > end) throw new Error("the daemon did not start")
 
   return {
     root, vault, play,
-    /** A browser profile under this name. `got` is every action it was sent; `also` answers before the page does. */
-    async browser(contextId: string, also: (a: Json) => Json | undefined = () => undefined) {
+    /** A browser profile under this name, which has proven itself unless the test says no. `got` is every action it was sent. */
+    async browser(contextId: string, proven = true) {
       const got: Json[] = [], ws = new WebSocket(`ws://127.0.0.1:${port}`)
       await new Promise<void>((resolve, reject) => {
         ws.onerror = () => reject(new Error("the browser could not connect"))
-        ws.onopen = () => ws.send(JSON.stringify({ type: "extension", contextId, version: "0.0.0-test" }))
+        ws.onopen = () => ws.send(JSON.stringify({ type: "extension", contextId, version: "0.0.0-test", ...(proven ? { proof: browserProof(token()) } : {}) }))
         ws.onmessage = (event: { data: unknown }) => {
           const m = JSON.parse(String(event.data))
           if (m.type === "context_registered") resolve()
           if (!m.id || !m.action) return
           got.push(m.action)
-          ws.send(JSON.stringify({ id: m.id, result: also(m.action) ?? { success: true, data: m.action.type === "page_info" ? { url: play.url } : {} } }))
+          ws.send(JSON.stringify({ id: m.id, result: { success: true, data: m.action.type === "page_info" ? { url: play.url } : {} } }))
         }
       })
       return { got, ws, close: () => new Promise<void>(resolve => { ws.on("close", () => resolve()); ws.close() }) }
@@ -68,7 +70,7 @@ export async function secretBed() {
     send: (action: Json, contextId?: string) => new Promise<Json>((resolve, reject) => {
       const socket = createConnection(join(root, "interceptor.sock"))
       socket.on("error", reject)
-      socket.on("connect", () => socket.write(frame({ id: "t", action, contextId, vaultToken: JSON.parse(readFileSync(join(root, "interceptor.lock"), "utf8")).shutdownToken })))
+      socket.on("connect", () => socket.write(frame({ id: "t", action, contextId, vaultToken: token() })))
       socket.on("data", frames(message => { resolve(message.result); socket.destroy() }))
     }),
     /** What the daemon wrote about its secrets; nothing before it stored one. */

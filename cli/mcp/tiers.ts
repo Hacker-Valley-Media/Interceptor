@@ -165,9 +165,6 @@ function subVerbOf(args: string[]): string {
 
 export type Classification = { tier: Tier; surface: Surface; verb: string; sub: string }
 
-// Subcommands of `interceptor macro`; the tier follows the first one named.
-const MACRO_SUBCOMMANDS = new Set(["save", "list", "show", "set", "run", "pause", "resume", "stop", "status", "rename", "rm", "use", "record", "records", "verify", "export", "keep"])
-
 /**
  * Classify a call. `verb` is the top-level verb (for macos/ios this is args[0]
  * of the surface command, e.g. "vm"); `args` are the remaining tokens.
@@ -240,10 +237,11 @@ export function classify(surface: Surface, verb: string, args: string[]): Classi
   // gate (as run does), and macro record start records the person's screen.
   // macro rm deletes a saved file, macro save --force replaces one, macro set
   // changes what it does and asks, and macro record discard deletes a recording.
-  // The subcommand is the first argument that names one, so a
-  // macro called "run" or a flag's value cannot change the tier.
+  // The subcommand is the one the command itself would read, so a macro called
+  // "run" or a flag's value cannot change the tier. Words it would refuse fail closed.
   if ((surface === "browser" || surface === "local") && verb === "macro") {
-    const subcommand = args.find(a => MACRO_SUBCOMMANDS.has(a))
+    let subcommand: string | undefined
+    try { subcommand = normalizeArgsSplit(["macro", ...args]).argv[1] } catch { return mk("exec") }
     if (subcommand === "record") {
       // One of these words can be a flag's value (`--title status start`), so the strictest of them counts.
       const ops = args.slice(args.indexOf("record") + 1).filter(a => ["start", "pause", "resume", "stop", "discard", "status", "show"].includes(a))

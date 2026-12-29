@@ -17,6 +17,8 @@ import {
   writeSessionMeta,
 } from "../shared/monitor-artifacts"
 
+if (!EVENTS_PATH.includes("interceptor-test-log-")) throw new Error("these tests delete the event log: start them in the repository root, where bunfig.toml gives them one of their own")
+
 describe("monitor sparse format + renderer + plan generator", () => {
   // Each test rewrites EVENTS_PATH with a controlled fixture so we don't depend on
   // a running daemon or extension.

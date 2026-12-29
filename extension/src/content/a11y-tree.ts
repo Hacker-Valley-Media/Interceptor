@@ -205,12 +205,12 @@ function compactAttrClause(attrs: string[]): string {
  * hold either, so this one style read per element spares them the whole walk.
  * ponytail: a closed shadow root on a plain element in there is not looked for.
  */
-function showsInside(hidden: Element): boolean {
-  if (getShadowRoot(hidden)) return true
-  for (const el of Array.from(hidden.querySelectorAll("*"))) {
-    if (getComputedStyle(el).visibility === "visible" || (el.localName.includes("-") ? getShadowRoot(el) : el.shadowRoot)) return true
+function firstShowing(hidden: Element): Element | undefined {
+  const walker = document.createTreeWalker(hidden, NodeFilter.SHOW_ELEMENT)
+  for (let el = walker.nextNode() as Element | null; el; el = walker.nextNode() as Element | null) {
+    if (getComputedStyle(el).visibility === "visible" || (el.localName.includes("-") ? getShadowRoot(el) : el.shadowRoot)) return el
   }
-  return false
+  return undefined
 }
 
 export function buildA11yTree(
@@ -256,6 +256,19 @@ export function buildA11yTree(
       left: clipsX ? Math.max(clip.left, r.left) : clip.left,
       right: clipsX ? Math.min(clip.right, r.right) : clip.right,
     }
+  }
+
+  // What the last search found. The walk goes in document order, so a hidden element that comes before it holds it or
+  // holds nothing that shows, and a block is searched once however many hidden wrappers are nested in it.
+  let showing: Element | undefined
+  const showsInside = (hidden: Element): boolean => {
+    if (getShadowRoot(hidden)) return true
+    if (!hidden.firstElementChild) return false
+    const at = showing ? hidden.compareDocumentPosition(showing) : 0
+    if (at & Node.DOCUMENT_POSITION_FOLLOWING && !(at & Node.DOCUMENT_POSITION_DISCONNECTED)) return (at & Node.DOCUMENT_POSITION_CONTAINED_BY) !== 0
+    const found = firstShowing(hidden)
+    showing = found ?? showing
+    return !!found
   }
 
   // `absClip` is the clip at the nearest positioned ancestor: an absolutely

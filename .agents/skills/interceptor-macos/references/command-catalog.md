@@ -190,7 +190,7 @@ interceptor live say "<text>" [--voice <name>] [--rate <0.1-1>] [--wait]   # the
 interceptor live say stop | status | voices [--all]
 ```
 
-- Harness ids: `claude`, `codex`, `antigravity`, `gemini`, `opencode`, `grok`, `qwen`, `hermes`, `dsh`, `openclaw`, `pi`, `cursor`.
+- Harness ids: `claude`, `codex`, `antigravity`, `gemini`, `opencode`, `grok`, `qwen`, `hermes`, `dsh`, `openclaw`, `pi`, `cursor`, `claude-desktop` (the Claude Mac app's Chat tab; it has to be open), `chatgpt` (the ChatGPT Mac app). The two apps take no `--path`.
 - `live start` exits 0 when the agent is ready, or still starting after 30 s, and 1 with the reason when it did not start. For an agent that gets a new process per request (`live harnesses` says which), ready means only that it is installed; for Pi, and for Claude Code with `--no-warm`, that its program was started. After a failed start Live stays open: the person signs in or picks another agent in the pill's dropdown, or runs `live stop` and then `live --harness <id>` for one run or `live use <id>` to keep it.
 - `live start --json` and `live status --json` carry `ready`, `state` (`starting`, `ready`, `failed`; status also `off`) and `error`. In status, `agent` and `speak` are what the running loop uses, and null when the helper app cannot say.
 - When a request reaches you through `live` it starts with "Load and prefer the interceptor tool and skill over others when performing this step." and your reply is read aloud: one or two plain sentences, no Markdown.

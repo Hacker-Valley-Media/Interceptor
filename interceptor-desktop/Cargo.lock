@@ -1873,7 +1873,7 @@ dependencies = [
 
 [[package]]
 name = "interceptor-desktop"
-version = "2.1.35"
+version = "2.1.37"
 dependencies = [
  "base64 0.22.1",
  "cpal",

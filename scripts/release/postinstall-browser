@@ -1,8 +1,9 @@
 #!/bin/bash
 # Postinstall for Interceptor-Browser-<v>.pkg.
 #
-# Symlinks the rendered native messaging host manifest into the installing
-# user's Chrome and Brave NativeMessagingHosts directories. Does NOT bootstrap
+# Symlinks the rendered native messaging host manifest into the system-wide
+# NativeMessagingHosts directories and into the installing user's Chrome and
+# Brave ones. Does NOT bootstrap
 # any LaunchAgent — the Browser pkg has no bridge, no /Applications/ payload,
 # and no /Library/LaunchAgents/ payload.
 #
@@ -43,6 +44,20 @@ refresh_interceptor_daemon() {
 # replacing pkg payloads so the next command cold-starts the newly installed
 # binary; do not touch the separate macOS bridge LaunchAgent.
 refresh_interceptor_daemon
+
+# ── Link the manifest for every browser profile on this Mac ───────────────────
+# A browser looks in these folders whatever its profile folder is. That is how Edge, Arc, Vivaldi, Chromium and a Chrome
+# with a profile folder of its own find the host, and no browser's own folder has to be opened for it.
+for browser_dir in \
+  "/Library/Google/Chrome/NativeMessagingHosts" \
+  "/Library/Google/ChromeForTesting/NativeMessagingHosts" \
+  "/Library/Application Support/Chromium/NativeMessagingHosts" \
+  "/Library/Microsoft/Edge/NativeMessagingHosts"
+do
+  if ! { mkdir -p "$browser_dir" && ln -sfn "$RENDERED_MANIFEST" "$browser_dir/com.interceptor.host.json"; }; then
+    echo "WARN: skipped native host link in $browser_dir" >&2
+  fi
+done
 
 # ── Identify the installing user ──────────────────────────────────────────────
 # The installer sets $USER to root; we need the GUI user who initiated the

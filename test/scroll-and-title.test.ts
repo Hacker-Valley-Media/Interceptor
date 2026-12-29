@@ -52,6 +52,42 @@ describe("in view", () => {
     expect(inView(box("a", "", [150, 10, 100, 20], panel))).toBe(true)
     expect(inView(box("b", "", [900, 10, 100, 20], panel))).toBe(false)
   })
+  test("a box clips inside its border: what only touches the border is not in view", () => {
+    for (const overflow of ["hidden", "clip"]) {
+      // 100 to 300 on both axes; what shows starts and ends inside the border.
+      const edge = (id: string, border: string) => box(`${id}-${overflow}`, `overflow-x:${overflow};overflow-y:${overflow};${border}`, [100, 100, 200, 200])
+      const thin = edge("thin", "border:1px solid"), sides = edge("sides", "border-right:40px solid"), none = edge("none", "")
+      expect(inView(box(`above-${overflow}`, "", [81, 150, 50, 20], thin))).toBe(false)
+      expect(inView(box(`left-${overflow}`, "", [150, 51, 50, 20], thin))).toBe(false)
+      expect(inView(box(`below-${overflow}`, "", [299, 150, 50, 20], thin))).toBe(false)
+      expect(inView(box(`peeks-${overflow}`, "", [82, 150, 50, 20], thin))).toBe(true)
+      expect(inView(box(`right-${overflow}`, "", [150, 270, 50, 20], sides))).toBe(false)
+      expect(inView(box(`right-none-${overflow}`, "", [150, 270, 50, 20], none))).toBe(true)
+      // On a page zoomed to 125% the border is 0.8 px, and edges that only touch overlap by a rounding error.
+      const zoomed = edge("zoomed", "border:0.8px solid")
+      expect(inView(box(`touches-${overflow}`, "", [80.80005, 150, 50, 20], zoomed))).toBe(false)
+      expect(inView(box(`half-${overflow}`, "", [81.3, 150, 50, 20], zoomed))).toBe(true)
+    }
+    const open = box("open", "overflow:visible;border:60px solid", [100, 100, 200, 200])
+    expect(inView(box("under-open", "", [110, 150, 50, 20], open))).toBe(true)
+  })
+
+  test("clip edges use viewport pixels after nested, unequal scales", () => {
+    const outer = box("outer", "transform:scale(2)", [0, 0, 500, 500])
+    const panel = box("panel", "transform:scale(.75, .25);overflow-x:clip;overflow-y:clip;border:20px solid", [100, 100, 240, 60], outer)
+    expect(inView(box("touch", "", [100, 150, 20, 10], panel))).toBe(false)
+    expect(inView(box("peek", "", [104, 150, 20, 10], panel))).toBe(true)
+    expect(inView(box("right", "", [120, 310, 20, 10], panel))).toBe(false)
+    expect(inView(box("edge", "", [120, 306, 20, 10], panel))).toBe(true)
+  })
+  test("a clip margin extends the painted area but does not widen a hidden overflow box", () => {
+    const panel = box("panel", "overflow-y:clip;overflow-clip-margin:8px;border:20px solid;transform:scale(2)", [100, 100, 300, 300])
+    const target = box("t", "", [110, 200, 50, 20], panel)
+    expect(inView(target)).toBe(true)
+    panel.style.overflowY = "hidden"
+    expect(inView(target)).toBe(false)
+  })
+
   test("two clipping boxes with no area in common leave nothing visible, though the element overlaps each", () => {
     const outer = box("o", "overflow-x:hidden;overflow-y:hidden", [0, 0, 300, 100])
     const inner = box("i", "overflow-x:hidden;overflow-y:hidden", [200, 0, 300, 100], outer)
@@ -84,6 +120,22 @@ describe("in view", () => {
     expect(inView(box("g", "position:fixed", [10, 10, 50, 50], moved))).toBe(true)
     const plain = box("s", "", [0, 0, 100, 100], moved)
     expect(inView(box("a", "position:absolute", [300, 300, 20, 20], plain))).toBe(false)
+  })
+  test("so does a box moved, turned or scaled by a property of its own, or about to be", () => {
+    for (const css of ["translate:10px", "rotate:90deg", "scale:2", "will-change:translate", "will-change:rotate", "will-change:scale", "offset-path:path('M0 0 L1 1')", "transform-style:preserve-3d"]) {
+      const holder = box(css, `${css};overflow-x:hidden;overflow-y:hidden`, [0, 0, 100, 100])
+      expect([css, inView(box("f", "position:fixed", [300, 300, 50, 50], holder))]).toEqual([css, false])
+      expect([css, inView(box("g", "position:fixed", [10, 10, 50, 50], holder))]).toEqual([css, true])
+    }
+    const still = box("o", "will-change:opacity;overflow-x:hidden;overflow-y:hidden", [0, 0, 100, 100])
+    expect(inView(box("f", "position:fixed", [300, 300, 50, 50], still))).toBe(true)
+  })
+  test("a border counts as wide as CSS zoom draws it, where the browser says how much that is", () => {
+    const panel = box("p", "overflow-x:hidden;overflow-y:hidden;border:20px solid", [100, 100, 200, 200])
+    const peeks = box("t", "", [100, 150, 50, 15], panel)
+    expect(inView(peeks)).toBe(false)
+    Object.defineProperty(panel, "currentCSSZoom", { value: 0.5 })
+    expect(inView(peeks)).toBe(true)
   })
   test("paint containment clips on both axes with overflow left visible", () => {
     for (const contain of ["paint", "strict", "content", "layout paint"]) {

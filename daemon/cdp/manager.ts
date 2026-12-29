@@ -78,6 +78,8 @@ type ManagerDeps = {
   hasExtensionContext: (contextId: string) => boolean
   dropExtensionContext: (contextId: string) => void
   mv2ExtensionDir: () => string
+  /** What the copy registers with, since an app has no native messaging. */
+  browserProof: string
 }
 
 export class CdpManager {
@@ -112,10 +114,12 @@ export class CdpManager {
     mkdirSync(root, { recursive: true })
     rmSync(dest, { recursive: true, force: true })
     cpSync(sourceDir, dest, { recursive: true })
+    const config = join(dest, "electron-config.js")
+    rmSync(config, { force: true })
     writeFileSync(
-      join(dest, "electron-config.js"),
-      `globalThis.INTERCEPTOR_APP_CONTEXT_ID = ${JSON.stringify(contextId)};\n`,
-      "utf-8",
+      config,
+      `globalThis.INTERCEPTOR_APP_CONTEXT_ID = ${JSON.stringify(contextId)};\nglobalThis.INTERCEPTOR_BROWSER_PROOF = ${JSON.stringify(this.deps.browserProof)};\n`,
+      { encoding: "utf-8", mode: 0o600 },
     )
     return dest
   }

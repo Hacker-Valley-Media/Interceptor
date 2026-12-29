@@ -1,13 +1,23 @@
 /**
  * daemon/redact.ts — log-line redaction for the daemon (issue #244).
  *
- * The daemon logs the first 100 characters of every request action. Actions
- * that carry a credential (a vault write, a resolved delivery, the Apple ID
- * login) must never reach that line with the value in them. Kept in its own
- * module so the rule is unit-testable without importing the daemon entry.
+ * The daemon logs the start of every request, forwarded message and answer.
+ * What a caller typed must never reach those lines, whether or not it is known
+ * to be a credential, so they show the fields named here and nothing else.
+ * Kept in its own module so the rule is unit-testable without importing the
+ * daemon entry.
  */
 
-const VALUE_FIELDS = ["value", "text", "inputText", "password", "pw", "passcode", "token", "secretLease", "bindingToken"]
+import { maskUrl } from "../shared/mask"
+
+const HIDDEN = "<redacted>"
+/** Hidden whatever they hold: a passcode can be a number, and a list of keys shows how many there are. */
+const VALUE_FIELDS = ["value", "text", "inputText", "password", "pw", "passcode", "token", "secretLease", "bindingToken", "vaultToken", "keys"]
+/** The only fields whose text is shown. A new field is hidden until it is named here. */
+const SHOWN_FIELDS = ["type", "sub", "op", "kind", "phase", "id", "requestId", "sid", "sessionId", "runId", "taskId", "ref", "role", "name", "context", "contextId", "group", "bundleId", "udid", "on", "button", "direction", "method"]
+
+/** What a ref and a subcommand look like. Where one was forgotten, the text itself stands in its place. */
+const SHAPES: Record<string, RegExp> = { ref: /^e\d+(?:_\d+)?$/, sub: /^[a-z][a-z_-]*$/ }
 
 export function isSecretBearing(action: unknown): boolean {
   if (!action || typeof action !== "object" || Array.isArray(action)) return false
@@ -23,14 +33,30 @@ export function isSecretBearing(action: unknown): boolean {
   return false
 }
 
-/** The action with every value-carrying field replaced by a marker. */
-export function redactAction(action: unknown): unknown {
-  if (!isSecretBearing(action)) return action
-  const out: Record<string, unknown> = {}
-  for (const [k, v] of Object.entries(action as Record<string, unknown>)) {
-    out[k] = VALUE_FIELDS.includes(k) && v !== undefined ? "<redacted>" : v
-  }
-  return out
+/** An address without its query; anything else in its place is text like any other. */
+function address(url: string): string {
+  return /^[a-z][\w+.-]*:\/\//i.test(url) && URL.canParse(url) ? maskUrl(url.split(/[?#]/)[0]) : HIDDEN
+}
+
+/**
+ * A copy of an action or of the message around it that is safe to log. Names count only on those two (`ours`):
+ * further down a name can be the caller's own, as in `override … name=<text>` or `--env id=<text>`.
+ */
+export function redactAction(value: unknown, key = "action", ours = true): unknown {
+  if (value === undefined) return value
+  if (VALUE_FIELDS.includes(key)) return HIDDEN
+  if (typeof value === "string") return ours && SHOWN_FIELDS.includes(key) && (SHAPES[key]?.test(value) ?? true) ? value : key === "url" ? address(value) : HIDDEN
+  if (value === null || typeof value !== "object") return value
+  const inner = ours && (key === "action" || key === "actions")
+  if (Array.isArray(value)) return value.map(v => redactAction(v, key, inner))
+  // Nothing to type: what was given as the field may be the text, as in `type <password>` or `type user:<password>`.
+  const it = value as Record<string, unknown>, noText = ours && (it.text === "" || it.inputText === "")
+  return Object.fromEntries(Object.entries(it).map(([k, v]) => [k, noText && ["index", "role", "name"].includes(k) ? HIDDEN : redactAction(v, k, inner)]))
+}
+
+/** One part of a key press: a key that has a name or a modifier. A character is what somebody types. */
+export function keyForLog(key: unknown): string {
+  return typeof key === "string" && /^(?:enter|tab|escape|backspace|delete|home|end|page(?:up|down)|arrow(?:up|down|left|right)|f\d{1,2}|shift|control|ctrl|alt|option|meta|command|cmd)$/i.test(key) ? key : HIDDEN
 }
 
 export function actionLogSummary(action: unknown): string {
@@ -45,26 +71,6 @@ export function actionLogSummary(action: unknown): string {
   return JSON.stringify(redactAction(action)).slice(0, 100)
 }
 
-/**
- * A request/response envelope (`{ id, action, … }` or `{ id, result, … }`) with a
- * secret-bearing action, or a vault read's `{ name, value }` result, redacted.
- */
-export function redactMessage(msg: unknown): unknown {
-  if (msg && typeof msg === "object" && !Array.isArray(msg)) {
-    const original = msg as Record<string, unknown>
-    const m = original.vaultToken !== undefined ? {...original,vaultToken:"<redacted>"} : original
-    if (isSecretBearing(m.action)) return { ...m, action: redactAction(m.action) }
-    const result = m.result as { data?: unknown } | undefined
-    const data = result?.data as Record<string, unknown> | undefined
-    if(data&&typeof data==='object'&&(data.secretLease!==undefined||data.bindingToken!==undefined))return {...m,result:{...result,data:{...data,...(data.secretLease!==undefined?{secretLease:'<redacted>'}:{}),...(data.bindingToken!==undefined?{bindingToken:'<redacted>'}:{})}}}
-    if (data && typeof data === "object" && typeof data.name === "string" && typeof data.value === "string") {
-      return { ...m, result: { ...result, data: { ...data, value: "<redacted>" } } }
-    }
-    return m
-  }
-  return msg
-}
-
 /** Inbound native-messaging frames: responses and events. Only the shape is logged when a value could be inside. */
 export function inboundLogSummary(msg: unknown): string {
   const it = msg as Record<string, unknown> | undefined
@@ -72,10 +78,10 @@ export function inboundLogSummary(msg: unknown): string {
   if (it?.type === "event" && typeof it.sid === "string") return JSON.stringify({ type: it.type, event: it.event, sid: it.sid, s: it.s })
   // The token is what lets the extension ask for a signature.
   if (it?.type === "event" && it.event === "passkey_request") return JSON.stringify({ type: it.type, event: it.event, kind: it.kind, requestId: it.requestId })
-  return JSON.stringify(redactMessage(msg)).slice(0, 200)
+  return JSON.stringify(redactAction(msg)).slice(0, 200)
 }
 
 /** Outbound frames (daemon → extension / relay / runtime agent), same rule. */
 export function outboundLogSummary(msg: unknown): string {
-  return JSON.stringify(redactMessage(msg)).slice(0, 200)
+  return JSON.stringify(redactAction(msg)).slice(0, 200)
 }

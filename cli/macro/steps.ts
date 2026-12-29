@@ -5,9 +5,10 @@
  * tried each target (extension/src/content/monitor-replay.ts): `q` is a role:name that led back to the same control,
  * `sel` and `nth` a selector where no name did.
  */
+import { MAX_PRESSES } from "../commands/actions"
 import { isTypedCharacter } from "../commands/monitor"
 import { maskSecrets, maskUrl } from "../../shared/mask"
-import { askRule, commandLine, labelFor, type AskRule } from "./macro-file"
+import { askRule, commandLine, labelFor, NAMELESS, type AskRule } from "./macro-file"
 import type { Box } from "./pictures"
 import type { NetLine } from "./sealed-records"
 
@@ -44,6 +45,7 @@ const DOUBLE_MS = 700
 const MASKED = /^\*\*\*.*\*\*\*$/s
 /** Keys that only move or edit text: the field's own value already says the result. */
 const EDITING = /^(?:(?:Shift|Alt|Meta|Control)\+)*(?:Backspace|Delete|Home|End|Arrow\w+|[acvxz])$/i
+const ARROW = /(?:^|\+)Arrow(?:Up|Down|Left|Right)$/
 const MODIFIER = /(?:^|\+)(?:Shift|Control|Alt|AltGraph|Meta|CapsLock|Fn|Dead|Process|Unidentified)$/
 
 /** An address a page was at, without the values that let someone in. */
@@ -64,7 +66,9 @@ function boxOf(ev: RecEvent): Pick<RecStep, "at"> {
 }
 
 const targetId = (ev: RecEvent): string => str(ev.q) || str(ev.sel) + (ev.nth ?? "") || `${str(ev.r)}:${str(ev.n)}:${str(ev.ref)}`
-const fieldId = (ev: RecEvent): string => `${str(ev.doc)} ${targetId(ev)}`
+/** The same control in one tab, frame and document. A document that is loading has no id yet. */
+const fieldId = (ev: RecEvent): string => `${ev.tid ?? ""}:${ev.fid ?? ""}:${str(ev.doc)} ${targetId(ev)}`
+const eventId = (ev: RecEvent, seq: unknown): string => `${str(ev.sid)}:${ev.tid ?? ""}:${ev.fid ?? ""}:${str(ev.doc)}:${seq}`
 
 /** The steps of one browser recording. `skipSynthetic` is off when the person did nothing: then an agent's own clicks are the recording. */
 export function browserSteps(events: RecEvent[]): RecStep[] {
@@ -75,8 +79,22 @@ export function browserSteps(events: RecEvent[]): RecStep[] {
   /** The value each field was left with. */
   const values = new Map<string, string>()
   const lists = new Set(list.filter(e => e.event === "change" && e.kind === "select").map(fieldId))
+  const enters = new Map<string, RecEvent>()
+  const submits = new Set<RecEvent>(), refused = new Set<RecEvent>()
+  const enterOf = (ev: RecEvent): RecEvent | undefined => typeof ev.enter === "number" ? enters.get(eventId(ev, ev.enter)) : undefined
+  for (const ev of list) {
+    if (ev.event === "key" && ev.kc === "Enter") enters.set(eventId(ev, ev.s), ev)
+    const key = ev.event === "submit" || ev.event === "invalid" ? enterOf(ev) : undefined
+    if (key) (ev.event === "submit" ? submits : refused).add(key)
+  }
+  /** An Enter that the form refused, in a field without a name. */
+  const unchecked = new Set<RecStep>()
   let url = str(list.find(e => e.event === "mon_start")?.url)
   let typing: { id: string; step: RecStep } | undefined
+  /** The list or the field an arrow key was pressed in last, with nothing else done since, and the one step for all of them. */
+  let arrows: { id: string; step?: RecStep } | undefined
+  /** The text field a replay has the cursor in after the steps so far. */
+  let cursor: string | undefined
 
   const add = (ev: RecEvent, argv: string[], more: Partial<RecStep> = {}): RecStep => {
     const step: RecStep = {
@@ -85,6 +103,7 @@ export function browserSteps(events: RecEvent[]): RecStep[] {
     }
     steps.push(step)
     typing = undefined
+    if (argv[0] !== "keys") cursor = TEXT_ROLES.has(str(ev.r)) ? fieldId(ev) : undefined
     return step
   }
   const nameless = (ev: RecEvent): string => str(ev.n) || str(ev.r) || "something"
@@ -93,16 +112,19 @@ export function browserSteps(events: RecEvent[]): RecStep[] {
   const press = (ev: RecEvent, verb: "click" | "dblclick" | "rightclick"): RecStep => {
     if (ev.q) return add(ev, [verb, str(ev.q)])
     // The selector does not say "Delete", and the person saw that it does.
-    const asks = ev.n ? askRule(["click", `${str(ev.r) || "button"}:${str(ev.n)}`]) : undefined
+    const asks = ev.n ? askRule(["click", `${str(ev.r) || "button"}:${str(ev.n)}`]) : NAMELESS
     if (ev.sel && verb === "click") return add(ev, ["click", "--selector", str(ev.sel), ...(ev.nth ? ["--nth", String(ev.nth)] : [])], { ...(asks ? { asks } : {}), label: ev.n ? labelFor(["click", `${str(ev.r)}:${str(ev.n)}`]) : `Choose the ${str(ev.r) || "control"} without a name` })
     return add(ev, [], { todo: `enter this click by hand: ${nameless(ev)} has no name that finds it again`, label: `${verb === "click" ? "Choose" : verb === "dblclick" ? "Double-click" : "Right-click"} ${nameless(ev)}` })
   }
 
   for (let i = 0; i < list.length; i++) {
     const ev = list[i], t = ev.t ?? 0, last = steps.at(-1)
+    if (["click", "dblclick", "rclick", "submit", "nav"].includes(str(ev.event)) || ev.event === "key" && !ARROW.test(str(ev.kc))) arrows = undefined
     switch (ev.event) {
       case "click": {
         if (ev.ni) break
+        // The browser pressed the form's button for an Enter that the form then refused. Pressed again, it could send.
+        if (refused.has(enterOf(ev)!)) break
         const next = list.slice(i + 1).find(e => e.event === "change" || e.event === "input" || e.event === "click")
         // A click into a field, on a list that then gets a value, or on a box that then is ticked: the value says it.
         if (TEXT_ROLES.has(str(ev.r))) break
@@ -147,31 +169,62 @@ export function browserSteps(events: RecEvent[]): RecStep[] {
           break
         }
         const target = str(ev.q)
+        // `many` is said of a list that takes several. An older recording holds one value, which is right for one choice.
+        const several = kind === "select" && ev.many !== undefined, many = Number(ev.many), vals = Array.isArray(ev.vals) ? ev.vals.map(String) : [value].slice(0, many === 1 ? 1 : 0)
         const cut = value.length > 2000
-        const argv = kind === "select" ? ["select", target, value] : ["type", target, ...(value.startsWith("-") ? ["--"] : []), value]
+        const words = several ? vals : [value]
+        const argv = kind === "select" ? ["select", target, ...(words.some(w => w.startsWith("-")) ? ["--"] : []), ...words] : ["type", target, ...(value.startsWith("-") ? ["--"] : []), value]
         const label = kind === "select" && ev.opt ? labelFor(["select", target, str(ev.opt)]) : labelFor(argv)
-        const sure = target && !cut ? { argv, label, todo: undefined } : { argv: [], label: labelFor(["type", `${str(ev.r)}:${nameless(ev)}`, value]), todo: cut ? `enter the text for ${nameless(ev)}: it is longer than a recording keeps` : `enter the text for ${nameless(ev)}: it has no name that finds it again` }
+        // Never fewer or others than were chosen, without a word.
+        const sure = several && (!many || vals.length !== many) ? { argv: [], label: many ? labelFor(["select", `list:${nameless(ev)}`, str(ev.opt)]) : `Choose nothing in ${nameless(ev)}`, todo: `enter the choices in ${nameless(ev)} by hand${many ? `, since their values do not say which ones they were: ${str(ev.opt)}` : ": all of them were taken back"}` }
+          : target && !cut ? { argv, label, todo: undefined } : { argv: [], label: labelFor(["type", `${str(ev.r)}:${nameless(ev)}`, value]), todo: cut ? `enter the text for ${nameless(ev)}: it is longer than a recording keeps` : `enter the text for ${nameless(ev)}: it has no name that finds it again` }
         if (typing?.id === id) { Object.assign(typing.step, sure, { until: t }); break }
+        // Arrow keys in the browser's own list pass the entries on the way. The one they end on is the choice.
+        const moved = kind === "select" && arrows?.id === id ? arrows : undefined
+        if (moved?.step && moved.step === last) { Object.assign(moved.step, sure, { until: t }); break }
         const step = add(ev, sure.argv, { label: sure.label, todo: sure.todo })
-        if (kind !== "select") typing = { id, step }
+        if (moved) moved.step = step
+        if (kind !== "select" || ev.many) typing = { id, step }
         break
       }
       case "key": {
         const kc = str(ev.kc)
         if (!kc || MODIFIER.test(kc) || /(?:^|\+)Tab$/.test(kc)) break
+        const arrow = ARROW.test(kc), before = arrows?.id === fieldId(ev) ? arrows : undefined
+        if (arrow) arrows = before ?? { id: fieldId(ev) }
+        // There the list itself says what they chose.
+        if (arrow && lists.has(fieldId(ev))) break
         const field = TEXT_ROLES.has(str(ev.r)) || str(ev.r) === "combobox"
         const edits = list.slice(i + 1).find(e => e.event === "input" || e.event === "click" || e.event === "submit" || e.event === "key")
         const edited = edits?.event === "input" && (edits.t ?? 0) - t < 150
-        if (edited || (field && (isTypedCharacter(kc) || (EDITING.test(kc) && !/Arrow(?:Up|Down)$/.test(kc))))) break
+        // A refused Enter changed nothing: what comes right after it is the next thing the person does.
+        if (edited && !refused.has(ev) || (field && (isTypedCharacter(kc) || (EDITING.test(kc) && !/Arrow(?:Up|Down)$/.test(kc))))) break
         // Copying changes nothing on the page.
         if (/^(?:Meta|Control)\+c$/i.test(kc)) break
-        add(ev, ["keys", kc], { label: `Press ${keyWords(kc)}` })
+        // No name leads back to the field for a check, and a bare key could send by then. Left out below when nothing came of it.
+        if (refused.has(ev) && !ev.q) {
+          unchecked.add(add(ev, [], { label: "Press Enter", todo: `enter this by hand: press Enter in ${nameless(ev)}, which has no name that finds it again, so that the form says what is missing` }))
+          break
+        }
+        // A click into a field is no step of its own, but the Enter that sends what already stood there needs the cursor.
+        if (/(?:^|\+)Enter$/.test(kc) && TEXT_ROLES.has(str(ev.r)) && cursor !== fieldId(ev)) press(ev, "click").key += ":field"
+        const target = str(ev.q)
+        const implicit = submits.has(ev)
+        const argv = implicit && target ? ["act", target, "--keys", "Enter", "--submit"]
+          : refused.has(ev) ? ["act", target, "--keys", "Enter", "--validate"] : ["keys", kc]
+        // A page that asked its server in between may only then have more entries: such a press waits, as before.
+        const times = arrow && before?.step && before.step === last && last.argv[1] === kc && !last.net.length ? Number(last.argv[3] ?? 1) + 1 : 1
+        if (times > 1 && times <= MAX_PRESSES) { Object.assign(last!, { argv: ["keys", kc, "--times", String(times)], label: `Press ${keyWords(kc)} ${times} times`, until: t }); break }
+        const step = add(ev, argv, { label: `Press ${keyWords(kc)}`, ...(implicit && !target ? { asks: NAMELESS } : {}) })
+        if (arrow) arrows!.step = step
         break
       }
       case "nav": {
         const typ = str(ev.typ), to = str(ev.u)
         if (to) url = to
         if (typ !== "hard" && typ !== "reload") { if (last) last.settle = true; break }
+        // On a new page the cursor is in no field yet.
+        cursor = undefined
         const caused = last && t - last.until < CAUSED_MS && typ === "hard" && !["typed", "generated", "keyword", "auto_bookmark"].includes(str(ev.tt))
         const redirect = Array.isArray(ev.tq) && ev.tq.some(q => /redirect/.test(String(q)))
         if (caused || (redirect && last)) { last!.settle = true; break }
@@ -198,7 +251,7 @@ export function browserSteps(events: RecEvent[]): RecStep[] {
     }
   }
   // A letter typed where there is no field is a page's own shortcut, or nothing at all: then nothing on the page changed.
-  return steps.filter(s => s.settle || s.argv[0] !== "keys" || !isTypedCharacter(s.argv[1]))
+  return steps.filter(s => s.settle || !unchecked.has(s) && (s.argv[0] !== "keys" || !isTypedCharacter(s.argv[1])))
 }
 
 /** Sentences said while recording, each with the step nearest to it in time. */

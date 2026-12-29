@@ -17,7 +17,7 @@ export type Scope = { tab?: number; context?: string; group?: string; /** The pe
 
 const NATIVE = new Set(["macos", "desktop", "ios"])
 /** Commands that say or check something and touch no page. */
-const NO_PAGE = new Set(["help", "tabs", "status", "contexts", "manifest", "verify", "expect", "skills", "research", "extensions", "diagnose", "daemon", "upgrade", "update", "init", "session", "sessions", "group", "delegate", "idle", "keepawake"])
+const NO_PAGE = new Set(["help", "tabs", "status", "contexts", "manifest", "verify", "expect", "skills", "setup", "research", "extensions", "diagnose", "daemon", "upgrade", "update", "init", "session", "sessions", "group", "delegate", "idle", "keepawake"])
 
 /** Where a step acts: on a page, in an app, or nowhere a picture could show. */
 export function placeOf(argv: string[]): { page: true } | { app: string } | undefined {
@@ -181,12 +181,14 @@ export async function appControls(app: string, role: string): Promise<string[]> 
   })
 }
 
+// A name can have quotes in it, and the tree writes them as they are: it ends at the quote with nothing, or a word of the tree's own, behind it.
+const CONTROL = /^\s*\[e\d+(?:_\d+)?\] ([\w-]+) "(.*?)"(?=\s*$| [\w-]+=| (?:checked|disabled|selected|required|invalid|aria-hidden)(?: |$))/
+
 export function readControls(tree: string): string[] {
   const out = new Set<string>()
   for (const line of tree.split("\n")) {
-    const m = /^\s*\[e\d+(?:_\d+)?\] ([\w-]+) ("(?:[^"\\]|\\.)*"|"[^"]*")/.exec(line)
-    if (!m || m[2] === '""') continue
-    out.add(`${m[1]}:${m[2].slice(1, -1)}`)
+    const m = CONTROL.exec(line)
+    if (m?.[2]) out.add(`${m[1]}:${m[2]}`)
   }
   return [...out]
 }

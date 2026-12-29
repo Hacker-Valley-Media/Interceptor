@@ -1,5 +1,5 @@
 import { handlePasskeyActions } from "./capabilities/passkey"
-import { sendToContentScript, waitStable, waitCondition } from "./content-bridge"
+import { sendToContentScript, sendToContentScriptOnce, waitStable, waitCondition } from "./content-bridge"
 import { extensionOsInputSupport } from "./os-input-support"
 import { handleOsInputActions } from "./capabilities/os-input"
 import { handleScreenshotActions } from "./capabilities/screenshot"
@@ -109,6 +109,8 @@ const SCENE_ACTIONS = new Set([
   "scene_notes", "scene_render", "scene_zoom", "scene_profile"
 ])
 
+const LATE_TIMERS_MAX_MS = 1_200
+
 export async function routeAction(
   action: { type: string; [key: string]: unknown },
   tabId: number
@@ -118,6 +120,8 @@ export async function routeAction(
   if (action.type === "wait_stable") {
     return waitStable(tabId, (action.ms as number) || undefined, (action.timeout as number) || undefined, action.frameId as number | undefined)
   }
+  // Timed here as well: nothing holds this clock back.
+  if (action.type === "late_timers") return Promise.race([sendToContentScriptOnce(tabId, action, action.frameId as number | undefined), new Promise<ActionResult>(done => setTimeout(done, LATE_TIMERS_MAX_MS, { success: true }))])
   if (PASSKEY_ACTIONS.has(action.type)) return handlePasskeyActions(action, tabId)
   if (SCREENSHOT_ACTIONS.has(action.type)) return handleScreenshotActions(action, tabId)
   if (CAPTURE_STREAM_ACTIONS.has(action.type)) return handleCaptureStreamActions(action, tabId)

@@ -412,6 +412,43 @@ final class LiveDomainTests: XCTestCase {
         }
     }
 
+    /// Live says why an agent cannot be used, and beside it is the one button that helps. Nothing is opened here.
+    @MainActor func testTheButtonForWhatOnlyThePersonCanDoOpensItAndTellsTheLoopOnceItIsDone() throws {
+        let live = LiveDomain(speak: SpeakDomain()), real = (LiveDomain.open, LiveDomain.met)
+        defer { (LiveDomain.open, LiveDomain.met) = real }
+        var opened: [LiveNeed] = [], done = false
+        LiveDomain.open = { opened.append($0) }
+        LiveDomain.met = { _ in done }
+        _ = live.register(loop: getpid(), selected: "claude-desktop", speak: true)
+        let pill = LivePill(onPick: { _ in }, onClose: {}, onVoice: { _ in })
+        pill.set(harnesses: [("claude-desktop", "Claude")], selected: "claude-desktop")
+        pill.live = true
+        pill.onNeed = { live.needed($0) }
+        func button(_ label: String) -> PillChip? {
+            func find(_ view: NSView) -> PillChip? {
+                if let chip = view as? PillChip, chip.accessibilityLabel() == label, !chip.isHidden { return chip }
+                return view.subviews.lazy.compactMap(find).first
+            }
+            return pill.content.flatMap(find)
+        }
+        let queued = { (self.call(live, "live", [:])["data"] as? [String: Any])?["queued"] as? Int }
+        for (need, label, text) in [(LiveNeed.claude, "Open Claude", "Claude isn't open"), (.accessibility, "Open Settings", "To use Claude, turn on interceptor-bridge")] {
+            pill.set(state: "error", text: text, need: need)
+            try XCTUnwrap(button(label)).performClick(nil)
+        }
+        XCTAssertNil(button("Open Claude"), "one at a time")
+        XCTAssertEqual(opened, [.claude, .accessibility])
+        // Anything else Live says takes the button away.
+        pill.set(state: "thinking", text: "Starting Claude…")
+        XCTAssertNil(button("Open Settings"))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertEqual(queued(), 0, "not done yet")
+        done = true
+        RunLoop.main.run(until: Date().addingTimeInterval(1.5))
+        XCTAssertEqual(queued(), 1, "once, for the last one pressed")
+        XCTAssertEqual((call(live, "live", ["sub": "next", "timeoutMs": 100])["data"] as? [String: Any])?["event"] as? String, "button")
+    }
+
     func testBadKeyStateAndFeedAreRefusedWithTheFix() {
         let live = LiveDomain(speak: SpeakDomain())
         XCTAssertEqual(call(live, "live", ["sub": "start", "key": "space"])["error"] as? String, "space is not a key combination; use one such as ctrl+option+space, ctrl+shift+space or f6")

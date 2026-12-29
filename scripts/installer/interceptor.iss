@@ -130,8 +130,11 @@ Source: "{#StageDir}\skills\interceptor-research\*"; DestDir: "{app}\skills\inte
 ; The native-app skill ships only with the provider it describes.
 Source: "{#StageDir}\skills\interceptor-desktop\*"; DestDir: "{app}\skills\interceptor-desktop"; Excludes: "._*"; Flags: ignoreversion recursesubdirs createallsubdirs
 #endif
-#ifdef FullInstall
 [InstallDelete]
+; The extension's worker file is named after its version, so the one of the version before would stay beside it.
+Type: files; Name: "{app}\extension\background*.js"
+Type: files; Name: "{app}\extension-legacy\background*.js"
+#ifdef FullInstall
 ; Replace the engine bundle whole: a file the new bundle no longer ships fails --engines-check.
 ; Inno runs this after PrepareToInstall, which stops on a foreign or modified bundle
 ; (EngineBundleOwned), so only the bundle this installer recorded is removed.

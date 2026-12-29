@@ -169,6 +169,18 @@ final class MacroDomainTests: XCTestCase {
         return it
     }
 
+    /// The file is the message that `macro record` sends after a stop: test/macro-record.test.ts holds what is sent to its fields and types.
+    func testTheStepNamesTheCommandSendsAreReadWhole() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../test/fixtures/macro-draft.json")
+        let it = try XCTUnwrap(MacroDomain.decode(MacroDraft.self, JSONSerialization.jsonObject(with: Data(contentsOf: file))))
+        XCTAssertEqual([it.id, it.title, it.name, it.by, it.doneWhen], ["r00000001", "File a meal", "file-a-meal", "Claude Code", "New expense"])
+        XCTAssertEqual(it.steps.map(\.label), ["Type the shop", "Choose Meals"])
+        XCTAssertEqual(it.steps[0].input?.value, "Harbor Cafe")
+        XCTAssertEqual(it.steps.map(\.suggest), [["input"], ["ask", "drop"]])
+        XCTAssertEqual(it.steps.map { $0.shot?.across }, [1000, 1000])
+        XCTAssertTrue(it.steps.allSatisfy { $0.ask == false && $0.command != nil && $0.picture != nil })
+    }
+
     func testTheAgentsWordsFillInOnlyWhatThePersonHasNotTouched() {
         var review = MacroReview(draft())
         review.title = "My expenses"

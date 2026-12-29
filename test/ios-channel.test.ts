@@ -1,7 +1,7 @@
-import { describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, test } from "bun:test"
 import { RunnerChannel } from "../daemon/ios/channel"
 import { callerExpired, withIosCaller } from "../daemon/ios/deadline"
-import { parseIosPoint } from "../daemon/ios/manager"
+import { IosManager, parseIosPoint } from "../daemon/ios/manager"
 import { IosRefRegistry, formatWdaTree, frameCenter, type WdaSourceNode } from "../daemon/ios/tree"
 
 test.skipIf(process.platform !== "darwin")("Swift accepts a live quit, refuses expired quit on its own socket and keeps receiving", async () => {
@@ -39,8 +39,8 @@ helper.frame([:])
   expect(r.stdout.toString()).toBe("expired before it ran; nothing was done\nreceive\n".repeat(2) + "quit\nquit\n")
 }, 35000)
 
-// The helper's own connection code against a Mac whose handshake takes 4 s. XCTest is a stand-in.
-test.skipIf(process.platform !== "darwin")("a slow dial does not shorten later ops", async () => {
+// The helper's own connection code, with XCTest stand-ins.
+test.skipIf(process.platform !== "darwin")("slow dial and registration leave the later operation budget intact", async () => {
   const src = await Bun.file("ios/InterceptorRunner/Sources/InterceptorRunnerUITests.swift").text()
   const agent = src.slice(src.indexOf("struct RunnerConnection {"), src.indexOf("// MARK: - Verb dispatch"))
   const script = `
@@ -57,17 +57,17 @@ let agent = WSAgent(connection: RunnerConnection.resolve()!)
 agent.start()
 while !agent.finished { RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.1)) }
 `
-  const dialMs = 4000, budgetMs = 3000
-  let registered!: (channel: RunnerChannel) => void
-  const connected = new Promise<RunnerChannel>((resolve) => { registered = resolve })
-  let channel: RunnerChannel
+  const dialMs = 4000, registrationMs = 600, budgetMs = 400
+  const manager = new IosManager({ emit() {}, wsPort: 0 })
+  const connected = (manager as any).awaitRunner("U1", "token", 30_000) as Promise<RunnerChannel>
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     async fetch(req, s) { await Bun.sleep(dialMs); s.upgrade(req); return undefined },
     websocket: { message(ws, raw) {
       const m = JSON.parse(String(raw))
-      if (m.type === "ios") { channel = new RunnerChannel(ws); ws.send(JSON.stringify({ type: "ios", ok: true })); registered(channel) }
-      else channel.handleResponse(m.id, m.result)
+      if (m.type === "ios") {
+        setTimeout(() => ws.send(JSON.stringify({ type: "ios", ...manager.registerRunner(ws, m) })), registrationMs)
+      } else manager.handleRunnerMessage(ws, m)
     } },
   })
   const helper = Bun.spawn(["xcrun", "swift", "-"], { stdin: Buffer.from(script), stdout: "ignore", stderr: "inherit", env: { ...process.env,
@@ -93,7 +93,125 @@ function fakeSocket() {
   return { sent, ws: { send: (d: string) => { sent.push(JSON.parse(d)) } } }
 }
 
+// A phone with a clock of its own. Both of its first two messages took `lateMs`, so the Mac thinks that clock began later than it did.
+describe("an op the phone refuses as too late", () => {
+  const TOO_LATE = "expired before it ran; nothing was done"
+  const realNow = performance.now
+  let slept = 0
+  const phone = async (lateMs: number, how: { proof?: string; clockReady?: boolean; answers?: boolean } = {}) => {
+    slept = 0
+    performance.now = () => realNow.call(performance) + slept
+    const manager = new IosManager({ emit() {}, wsPort: 0 })
+    const connected = (manager as any).awaitRunner("U1", "token", 30_000) as Promise<RunnerChannel>
+    const began = performance.now() - lateMs, asked: any[] = [], ops: any[] = [], ran: string[] = []
+    const ws = { send(frame: string) {
+      const m = JSON.parse(frame)
+      if (m.type === "ios") { asked.push(m); if (how.answers !== false) setTimeout(() => manager.handleRunnerMessage(ws, { type: "ios-clock-ready", elapsedMs: performance.now() - began }), 5); return }
+      ops.push(m)
+      setTimeout(() => {
+        const late = m.budgetMs <= 0 || performance.now() - began >= m.expiresAfterRegistrationMs
+        if (!late) ran.push(m.op)
+        manager.handleRunnerMessage(ws, { id: m.id, result: late ? { success: false, error: TOO_LATE } : { success: true, data: m.op } })
+      }, 5)
+    } }
+    const ack = manager.registerRunner(ws, { udid: "U1", token: "token", clockReady: how.clockReady !== false })
+    if (how.clockReady !== false) manager.handleRunnerMessage(ws, { type: "ios-clock-ready", elapsedMs: 0 })
+    const channel = await connected
+    const run = (op: string, budgetMs: number) => withIosCaller(Date.now() + budgetMs, undefined, () => channel.rawOp(op)).then(String, (e: Error) => e.message)
+    return { manager, channel, ws, ack, asked, ops, ran, run }
+  }
+  afterEach(() => { performance.now = realNow })
+
+  test("is sent again once when a new clock sample shows the registration was slow, and runs once", async () => {
+    const it = await phone(670)
+    expect(await it.run("tap", 310)).toBe("tap")
+    expect(it.ran).toEqual(["tap"])
+    // The very ack of the registration: a phone that was opened by hand checks the proof in it.
+    expect(it.asked).toEqual([{ type: "ios", ...it.ack }])
+    expect(await it.run("source", 310)).toBe("source")
+    expect(it.asked).toHaveLength(1)
+    expect(it.ops).toHaveLength(3)
+  })
+
+  test("the same on a connection that is ten minutes old", async () => {
+    const it = await phone(670)
+    slept = 600_000
+    expect(await it.run("tap", 310)).toBe("tap")
+    expect(it.ran).toEqual(["tap"])
+  })
+
+  test("stays refused when the clock was right, when the phone does not answer, and when no time is left", async () => {
+    const right = await phone(0)
+    right.channel.rawOp("probe").catch(() => {})
+    await Bun.sleep(20)
+    const { ws } = right, send = ws.send
+    // The op itself is held up for longer than its caller waits.
+    ws.send = frame => { if (JSON.parse(frame).op === "tap") setTimeout(() => send(frame), 150); else send(frame) }
+    expect(await right.run("tap", 100)).toBe(TOO_LATE)
+    expect(right.ran).toEqual(["probe"])
+    expect(right.asked).toHaveLength(0)
+
+    const silent = await phone(670, { answers: false }), began = performance.now()
+    expect(await silent.run("tap", 200)).toBe(TOO_LATE)
+    expect(performance.now() - began).toBeLessThan(400)
+    expect(silent.asked).toHaveLength(1)
+    expect(silent.ops).toHaveLength(1)
+  })
+
+  test("a helper that does not confirm its clock is never asked, and the probe for an older helper asks nothing", async () => {
+    const old = await phone(670, { clockReady: false })
+    expect(await old.run("tap", 310)).toBe(TOO_LATE)
+    expect(old.asked).toHaveLength(0)
+    const current = await phone(0)
+    expect(await current.channel.checksTargets()).toBe(true)
+    expect(current.asked).toHaveLength(0)
+    expect(current.ops).toHaveLength(1)
+  })
+
+  test("a connection that ends meanwhile ends the wait, and its late sample changes nothing after a new dial", async () => {
+    const it = await phone(6_000, { answers: false })
+    const lost = it.run("tap", 5_000)
+    for (let i = 0; i < 100 && !it.asked.length; i++) await Bun.sleep(5)
+    it.channel.failInflight()
+    expect(await lost).toBe(TOO_LATE)
+    const next = { sent: [] as any[], send(frame: string) { next.sent.push(JSON.parse(frame)) } }
+    it.channel.rebind(next)
+    ;(it.manager as any).runnerByWs.delete(it.ws)
+    it.manager.handleRunnerMessage(it.ws, { type: "ios-clock-ready", elapsedMs: 900_000 })
+    it.channel.rawOp("tap").catch(() => {})
+    expect(next.sent[0].expiresAfterRegistrationMs).toBeLessThan(61_000)
+    it.channel.teardown()
+  })
+})
+
 describe("RunnerChannel WS protocol", () => {
+  test("the clock sample can only tighten the bound before the original deadline", async () => {
+    const realNow = performance.now
+    let now = 1000
+    performance.now = () => now
+    try {
+      const { sent, ws } = fakeSocket()
+      const dispatched = Promise.withResolvers<void>()
+      const socket = { send(frame: string) { ws.send(frame); dispatched.resolve() } }
+      const channel = new RunnerChannel(socket, 1000, 1600)
+      const pending = channel.status()
+      expect(sent).toHaveLength(0)
+      channel.confirmClock(-1)
+      expect(sent).toHaveLength(0)
+      now = 1250
+      channel.confirmClock(850)
+      await dispatched.promise
+      expect(sent[0]).toMatchObject({ op: "ping", expiresAfterRegistrationMs: 1850 })
+      channel.handleResponse(sent[0].id, { success: true })
+      await pending
+      now = 1600
+      channel.rebind(socket, 1600)
+      channel.confirmClock(600)
+      await expect(channel.status()).rejects.toThrow("did not finish clock registration")
+      expect(sent).toHaveLength(1)
+    } finally { performance.now = realNow }
+  })
+
   test("a caller lost during frame encoding prevents the send", async () => {
     const { sent, ws } = fakeSocket()
     const channel = new RunnerChannel(ws, 100)

@@ -260,8 +260,8 @@ final class WSAgent: NSObject, URLSessionWebSocketDelegate {
         receive()
     }
 
-    /// Start the clock after the dial, just before registration goes out, so a slow dial
-    /// does not count against every later op. The Mac's clock starts when this frame arrives.
+    /// Start the clock after the dial. A Mac that supports clock confirmation
+    /// gets a second elapsed-time sample after registration.
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
         guard webSocketTask === task else { return }
         locked { _registeredAt = clock_gettime_nsec_np(CLOCK_MONOTONIC) }
@@ -270,7 +270,7 @@ final class WSAgent: NSObject, URLSessionWebSocketDelegate {
 
     private func register() {
         let url = locked { _currentURL }
-        var msg: [String: Any] = ["type": "ios", "udid": conn.udid, "contextId": conn.contextId, "url": url, "kind": Self.kind]
+        var msg: [String: Any] = ["type": "ios", "udid": conn.udid, "contextId": conn.contextId, "url": url, "kind": Self.kind, "clockReady": true]
         if conn.deviceStarted {
             let ts = Int64(Date().timeIntervalSince1970 * 1000)
             let nonce = UUID().uuidString
@@ -313,7 +313,15 @@ final class WSAgent: NSObject, URLSessionWebSocketDelegate {
                     let data = text?.data(using: .utf8),
                     let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
                 else { self.receive(); return }
-                if obj["type"] as? String == "ios" { self.handleAck(obj); self.receive(); return }
+                if obj["type"] as? String == "ios" {
+                    self.handleAck(obj)
+                    if obj["ok"] as? Bool == true, obj["clockReady"] as? Bool == true, self.locked({ self._authenticated }) {
+                        let elapsedMs = Double(clock_gettime_nsec_np(CLOCK_MONOTONIC) - registeredAt) / 1e6
+                        self.send(["type": "ios-clock-ready", "elapsedMs": elapsedMs], on: socket)
+                    }
+                    self.receive()
+                    return
+                }
                 // A device-started runner drops every op, quit included, until the Mac has proved itself.
                 if !self.locked({ self._authenticated }) { self.receive(); return }
                 if obj["op"] as? String == "quit" {

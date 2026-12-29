@@ -1,9 +1,10 @@
 // \`macro record\` through the real CLI and daemon: whose tab, what is refused, what is left behind.
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test"
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test"
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { filmLeft } from "../cli/macro/native"
-import { moveFile } from "../cli/macro/record"
+import { deleteDraft, writeDraft, type Draft } from "../cli/macro/draft"
+import { discardRecording, moveFile, recordingState } from "../cli/macro/record"
 import { targetGone } from "../cli/macro/repair"
 import { readRecord } from "../cli/macro/sealed-records"
 import { macroBed } from "./helpers/macro-bed"
@@ -49,6 +50,38 @@ test("a film on another disk is copied and the first one goes; any other failure
   expect(() => moveFile(from, to, refuse("EACCES"))).toThrow("EACCES")
   moveFile(from, to, refuse("EXDEV"))
   expect([existsSync(from), readFileSync(to, "utf8")]).toEqual([false, "film"])
+})
+
+describe("what is thrown away stays away", () => {
+  const saved = process.env.INTERCEPTOR_DATA_DIR, id = "r0a1b2c3d", at = (name: string) => join(bed.TEMP, "own", name)
+  beforeEach(() => { process.env.INTERCEPTOR_DATA_DIR = join(bed.TEMP, "own"); mkdirSync(at("active"), { recursive: true }) })
+  afterEach(() => { if (saved === undefined) delete process.env.INTERCEPTOR_DATA_DIR; else process.env.INTERCEPTOR_DATA_DIR = saved; rmSync(at(""), { recursive: true, force: true }) })
+
+  test("better step names that arrive while the recording is thrown away do not bring it back", () => {
+    const draft = { id, title: "Task", steps: [], text: "" } as unknown as Draft
+    expect([writeDraft(draft), writeDraft(draft, true), existsSync(at(`drafts/${id}.json`))]).toEqual([true, true, true])
+    // It goes after the folder was looked through, and before the new words are in place.
+    const late = Object.defineProperty({ ...draft }, "title", { enumerable: true, get: () => { deleteDraft(id); return "Renamed" } })
+    expect(writeDraft(late, true)).toBe(false)
+    expect(readdirSync(at("drafts"))).toEqual([])
+  })
+
+  // As Windows writes it: no start time. The number belongs to a program that is no recorder.
+  test("a recording whose process gives no answer and has no start time can be thrown away", async () => {
+    const entry = (more: object): void => { writeFileSync(at(`active/${id}.control`), ""); writeFileSync(at(`active/${id}.json`), JSON.stringify({ id, kind: "recording", phase: "recording", line: "", what: "Task", steps: 0, pid: process.pid, born: "", heard: [], ...more })) }
+    entry({ phase: "finishing" }) // it took an order, so it is there
+    await expect(discardRecording(id, 100)).rejects.toThrow("has not ended yet")
+    if (process.platform !== "win32") {
+      const born = Bun.spawnSync(["ps", "-o", "lstart=", "-p", String(process.pid)], { env: { ...process.env, LC_ALL: "C" } }).stdout.toString().trim()
+      entry({ born })
+      await expect(discardRecording(id, 100)).rejects.toThrow("has not ended yet")
+    }
+    entry({}); mkdirSync(at(`active/${id}-pictures`))
+    expect(await discardRecording(id, 100)).toBe(id)
+    expect(recordingState()).toEqual({ active: false })
+    // The order stays for a recorder that was only held up.
+    expect([readdirSync(at("active")), readFileSync(at(`active/${id}.control`), "utf8")]).toEqual([[`${id}.control`], '{"do":"discard"}\n'])
+  })
 })
 
 test("only a command that acts on one control is taken for not done by what it says", () => {
@@ -126,13 +159,14 @@ describe.skipIf(process.platform !== "darwin")("recording the tab in front", () 
 
   test("the macro says which browser it was recorded in, also when nobody had to name it, and runs there with no flag", async () => {
     let meanwhile = async (stop: () => Promise<unknown>): Promise<unknown> => stop()
+    let saved: string[] = []
     const recorded = async (...how: string[]): Promise<string> => {
       sid = crypto.randomUUID()
       const { id } = data((await bed.cli(["macro", "record", "start", "--tab", "7", "--any-tab", "--json", ...how])).out)
       did("click", field("Meals", "button"))
       expect(await bed.until(() => bed.pill.last()?.id === id && bed.pill.last()?.steps === 1)).toBe(true)
       await meanwhile(() => bed.cli(["macro", "record", "stop"]))
-      return data((await bed.cli(["macro", "save", id, "--json"])).out).name
+      return data((await bed.cli(["macro", "save", id, "--json", ...saved])).out).name
     }
     expect(bed.read(`${await recorded()}.plan`)).toContain("\n# Browser: macro-bed\n")
     await bed.with("work", async () => {
@@ -147,6 +181,29 @@ describe.skipIf(process.platform !== "darwin")("recording the tab in front", () 
     const number = crypto.randomUUID()
     let kept = ""
     await bed.alone(number, async () => { kept = await recorded(); expect(bed.read(`${kept}.plan`)).not.toContain("# Browser:") })
+    // Another one can be signed in as somebody else, so the person says yes to it, once.
+    const other = crypto.randomUUID(), pressed = () => bed.page.log.filter(e => e.kind === "click").length, before = pressed()
+    await bed.alone(other, async () => {
+      const go = (...how: string[]) => bed.cli(["macro", "run", kept, ...how], { INTERCEPTOR_MACRO_PILL: "0" })
+      const nobody = await go("--yes")
+      expect([nobody.code, pressed() - before], nobody.all).toEqual([3, 0])
+      expect(nobody.out).toMatch(new RegExp(`recorded in another browser .* --context "?${other}`))
+      expect((await go("--context", other)).code).toBe(0)
+      expect((await go()).code).toBe(3)
+      if (process.platform === "darwin") {
+        bed.pill.click = () => ({ do: "answer", answer: "yes" })
+        expect((await bed.cli(["macro", "run", kept])).code).toBe(0)
+        expect(bed.pill.shows.findLast(s => s.ask?.kind === "start")!.ask!.line).toContain("was recorded in another browser. Run it in this one?")
+        expect((await go()).code).toBe(0)
+      }
+    })
+    // Taken off by the person, it runs anywhere.
+    expect((await bed.cli(["macro", "set", kept, "--no-browser"])).code).toBe(0)
+    await bed.alone(crypto.randomUUID(), async () => { const r = await bed.cli(["macro", "run", kept], { INTERCEPTOR_MACRO_PILL: "0" }); expect(r.code, r.all).toBe(0) })
+    // The same when it is said at the save.
+    saved = ["--no-browser"]
+    await bed.alone(number, async () => { kept = await recorded() })
+    saved = []
     await bed.alone(crypto.randomUUID(), async () => { const r = await bed.cli(["macro", "run", kept], { INTERCEPTOR_MACRO_PILL: "0" }); expect(r.code, r.all).toBe(0) })
     // Right after a restart of the daemon it can look like the only one: the others come back while it records.
     meanwhile = stop => bed.with("back late", async () => { await stop() })
@@ -225,7 +282,7 @@ describe.skipIf(process.platform !== "darwin")("recording the tab in front", () 
     bed.page.also = (a, tab) => {
       if (a.type === "monitor_start") { on.push({ sessionId: sid, tabId: 9 }); return page(a) } // a link has moved it to tab 9
       if (a.type === "monitor_status") return { success: true, data: { active: true, sessions: on } }
-      if (a.type === "monitor_stop") { ended.push({ tab }); on = on.filter(s => s.tabId !== tab) }
+      if (a.type === "monitor_stop") { expect(a.sessionId).toBe(sid); ended.push({ tab }); on = on.filter(s => s.tabId !== tab) }
       return page(a)
     }
     bed.pill.also = a => {
@@ -257,6 +314,16 @@ describe.skipIf(process.platform !== "darwin")("recording the tab in front", () 
     expect(ended.map(a => a.sid ?? a.tab).sort()).toEqual([9, "ears", "eyes"])
   }, 60_000)
 
+  test("pause, resume and stop go to the page's recorder by its own id", async () => {
+    const { id } = data((await start()).out), sent = () => site.asked.filter(a => /^monitor_(pause|resume|stop)$/.test(a.type) && a.sessionId === sid).map(a => a.type)
+    for (const verb of ["pause", "resume"]) { await bed.cli(["macro", "record", verb]); expect(await bed.until(() => sent().at(-1) === `monitor_${verb}`)).toBe(true) }
+    // --tab means nothing here: it is said, and the recording ends all the same.
+    const stop = await bed.cli(["macro", "record", "stop", id, "--tab", "5"])
+    expect(stop.err).toContain("--tab is for macro record start")
+    expect(sent()).toEqual(["monitor_pause", "monitor_resume", "monitor_stop"])
+    expect([stop.code, bed.active()]).toEqual([0, []])
+  }, 60_000)
+
   test("what is typed goes to the recording and nowhere else, and is gone after Discard", async () => {
     // "asked" is the stand-in agent's own note of what it was asked for better words.
     const holding = (dir: string): string[] => readdirSync(dir, { recursive: true, withFileTypes: true }).filter(e => e.isFile() && e.name !== "asked").map(e => join(e.parentPath, e.name)).filter(f => readFileSync(f, "utf8").includes("Zebra2Quill"))
@@ -285,14 +352,16 @@ describe.skipIf(process.platform !== "darwin")("recording the tab in front", () 
   test("the agent's better words reach the open review whole, and Discard after Stop takes the steps along", async () => {
     const words: Array<Record<string, any>> = [], base = bed.pill.also!
     bed.pill.also = a => { if (a.sub === "draft") words.push(a); return base(a) }
-    bed.agent(null, { title: "File a meal", labels: { 1: "Pick the category" } })
-    const { id } = data((await start()).out)
-    did("click", field("Meals", "button"))
+    bed.agent(null, { title: "File a meal", doneWhen: "New expense", labels: { 1: "Type the shop" }, inputs: [{ n: 1, label: "Shop" }], slips: [2], ask: [2] })
+    const { id } = data((await start()).out), box = [10, 20, 100, 30, 1000, 700, 0, 100, 100, 80]
+    for (const event of ["input", "change"]) did(event, { ...field("Merchant", "textbox"), v: "Harbor Cafe", box })
+    did("click", { ...field("Meals", "button"), box })
     expect(await bed.until(() => bed.pill.last()?.line === "Choose Meals")).toBe(true)
     expect((await bed.cli(["macro", "record", "stop", "--json"])).code).toBe(0)
     expect(await bed.until(() => words.length)).toBe(true)
-    // What the helper app's review cannot do without.
-    for (const key of ["id", "title", "name", "steps"]) expect(words[0].draft[key], key).toBeDefined()
+    // MacroDomainTests.swift reads this file with the helper app's own type, so what is sent has its fields and their types.
+    const kinds = (v: unknown): unknown => Array.isArray(v) ? v.map(kinds) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, of]) => [k, kinds(of)])) : typeof v
+    expect(kinds(words[0].draft)).toEqual(kinds(JSON.parse(readFileSync(join(import.meta.dir, "fixtures/macro-draft.json"), "utf8"))))
     bed.agent(null)
     expect((await bed.cli(["macro", "record", "discard", id])).code).toBe(0)
     expect(existsSync(join(bed.DATA, "drafts", `${id}.json`))).toBe(false)
@@ -410,9 +479,22 @@ describe.skipIf(process.platform !== "darwin")("recording the tab in front", () 
         const kept = await stopped()
         expect(kept.shows).toEqual(["window: window 55", "page: page"])
         expect(kept.said).toContain("Another tab was in front at times")
+        expect(kept.said).toContain("The video shows the whole browser window, other tabs included.")
         expect(kept.video!.covered.length).toBeGreaterThan(0)
       }
     }, 90_000)
+
+    test("a window's recording says when something was done in another window of the app", async () => {
+      inFront = NOTES
+      const click = (window: number[]): void => bed.tell({ event: "click", sid: "ears", s: seq++, t: Date.now(), app: "Notes", bundleId: NOTES.bundleId, r: "AXButton", n: "Save", box: [120, 90, 40, 20, ...window] })
+      const own = [BOUNDS.x, BOUNDS.y, BOUNDS.w, BOUNDS.h], said = "All of Notes was recorded, not only this window: something was done in another window"
+      for (const [windows, says] of [[[own], false], [[own, [300, 300, 320, 192]], true]] as const) {
+        expect((await bed.cli(["macro", "record", "start", "--window", "front", "--keep", "pictures"])).code).toBe(0)
+        for (const w of windows) click(w as number[])
+        expect(await bed.until(() => (bed.pill.last()?.steps ?? 0) >= windows.length)).toBe(true)
+        expect((await stopped()).said.includes(said)).toBe(says)
+      }
+    }, 40_000)
 
     test("a tab that is changed while its window is photographed leaves no picture of the other one, not even a file", async () => {
       const base = bed.pill.also!

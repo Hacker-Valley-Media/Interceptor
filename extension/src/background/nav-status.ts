@@ -79,7 +79,7 @@ export function createNavStatus() {
 
 const navStatus = createNavStatus()
 
-// ── What navigation events say about a tab that has no request record ──
+// ── What navigation events say about a tab with no request record, or only the last page's ──
 //
 // 2.1.30 took any loading tab with no request record for a navigation. A page a service worker
 // supplied, a page restored from the back/forward cache and every tab after a worker restart has no
@@ -228,7 +228,7 @@ type ActionResult = { success: boolean; error?: string; data?: unknown }
 
 /**
  * `nav_status`: the tab's last main-document load. With `wait` (ms), a load
- * still waiting on its server is waited for first and `navigated` is true, so
+ * still waiting on its server or parsing is waited for first, so
  * `act` prints the page the action led to and not the one it left.
  */
 export async function handleNavStatus(
@@ -243,7 +243,9 @@ export async function handleNavStatus(
   // on its way in: it counts as arriving during the question, as it does for 2.1.30, which waits for it.
   // Not when a newer navigation has already started: that navigation is what the question is about,
   // and the document in the tab arrived before it (a blob page still loading a picture, say).
-  const arrivedBefore = heard ? heard.arrivals(tabId) - (heard.arrivals(tabId) > 0 && !heard.parsed(tabId) && !heard.pending(tabId) ? 1 : 0) : undefined
+  const arrivals = heard?.arrivals(tabId) ?? 0
+  const arrivedUnparsed = arrivals > 0 && !heard?.parsed(tabId) && !heard?.pending(tabId)
+  const arrivedBefore = arrivals - Number(arrivedUnparsed)
   // Safari has no webRequest record. A worker restart can also lose it.
   // The old document can answer content messages until the new one commits.
   // Where navigations are heard, a loading tab is not a navigation when its document was heard
@@ -260,17 +262,19 @@ export async function handleNavStatus(
     if (heard.parsed(tabId)) return false
     return tab?.status === "loading"
   }
-  if (wait && (deps.state(tabId)?.inFlight ?? await loading())) {
+  // A response can have started for a document that is still being parsed.
+  const request = deps.state(tabId)
+  if (wait && (request?.inFlight || heard?.pending(tabId) || ((!request || arrivedUnparsed) && await loading()))) {
     // The response can arrive, and the new document finish, before the load
     // listeners attach; the poll ends the wait in that case.
     const load = await deps.waitForTabLoad(tabId, wait, undefined, async () => {
       if (deps.state(tabId)?.inFlight) return false
       // A navigation heard to start and not end is not loaded, whatever the tab's status says meanwhile.
-      if (!deps.state(tabId) && heard?.pending(tabId)) return false
+      if (heard?.pending(tabId)) return false
       const tab = await chrome.tabs.get(tabId).catch(() => null)
-      // With no request record, a document heard to be parsed is loaded, as it is for the
-      // wait's own DOMContentLoaded listener: a picture that never finishes does not hold it.
-      const parsed = !deps.state(tabId) && heard?.parsed(tabId) === true
+      // The wait's DOMContentLoaded listener can miss an earlier commit. Use the
+      // registered observer, without letting a previous document settle a request.
+      const parsed = heard?.parsed(tabId) === true && (!deps.state(tabId) || heard.arrivals(tabId) > arrivedBefore)
       return !tab || ((tab.status === "complete" || parsed) && !tab.pendingUrl)
     })
     timedOut = load.settledOn === "timeout"
@@ -291,7 +295,7 @@ export async function handleNavStatus(
   if (state !== beforeFrame || inFlight) { frameError = undefined; navigated = false }
   // A wait can end because the navigation was cancelled (a download, a 204): the page never
   // left. Where arrivals are heard, only a document heard to arrive while this question was open counts.
-  if (navigated && heard && !(heard.arrivals(tabId) > (arrivedBefore ?? 0))) navigated = false
+  if (navigated && heard && heard.arrivals(tabId) <= arrivedBefore) navigated = false
   const errorPage = !inFlight && (frameError ?? state?.errorPage)
   return {
     success: true,

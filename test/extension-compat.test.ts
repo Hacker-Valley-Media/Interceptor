@@ -16,8 +16,9 @@ describe("older extensions keep working against a newer daemon", () => {
     expect(claimContextId(map, v0242, "store-copy").status).toBe("registered")
     expect(claimContextId(map, ancient, "ancient").status).toBe("registered")
     expect(describeContexts(["store-copy", "ancient"], (c) => map.get(c), PREFIXES, "gomcpnagjjlhehnkoobkjgnkbleiooed")).toEqual([
-      { contextId: "store-copy", kind: "extension", version: "0.24.2" },
-      { contextId: "ancient", kind: "extension" },
+      // They work as before. That they cannot show which extension they are is said beside them.
+      { contextId: "store-copy", kind: "extension", version: "0.24.2", builtVersion: "", proven: false },
+      { contextId: "ancient", kind: "extension", builtVersion: "", proven: false },
     ])
   })
 

@@ -4,6 +4,7 @@ export type Action =
   | { type: "navigate"; url: string }
   | { type: "scroll"; direction: "up" | "down" | "top" | "bottom"; amount?: number }
   | { type: "select_option"; index?: number; ref?: string; value: string }
+  | { type: "select_options"; index?: number; ref?: string; values: string[] }
   | { type: "send_keys"; keys: string }
   | { type: "wait"; ms: number }
   | { type: "go_back" }
@@ -27,9 +28,9 @@ export type Action =
   | { type: "storage_set"; data: Record<string, unknown> }
   | { type: "headers_modify"; rules: HeaderRule[] }
   | { type: "headers_modify_scoped"; rules: HeaderRule[]; domain: string }
-  | { type: "focus"; index?: number; ref?: string }
-  | { type: "hover"; index?: number; ref?: string; fromX?: number; fromY?: number; steps?: number }
-  | { type: "drag"; index?: number; ref?: string; fromX: number; fromY: number; toX: number; toY: number; steps?: number; duration?: number }
+  | { type: "focus"; index?: number; ref?: string; semantic?: { role: string; name: string } }
+  | { type: "hover"; index?: number; ref?: string; semantic?: { role: string; name: string }; fromX?: number; fromY?: number; steps?: number }
+  | { type: "drag"; index?: number; ref?: string; semantic?: { role: string; name: string }; fromX: number; fromY: number; toX: number; toY: number; steps?: number; duration?: number }
   | { type: "file_upload"; index?: number; ref?: string; fileName?: string; mimeType?: string; dataBase64?: string; dropzone?: boolean; picker?: boolean; uploadId?: string }
   | { type: "file_upload_chunk"; uploadId: string; seq: number; total: number; chunk: string }
   | { type: "keepawake"; on: boolean; level?: "system" | "display" }

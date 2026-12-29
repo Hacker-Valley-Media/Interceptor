@@ -7,11 +7,11 @@
  */
 import { maskSecrets } from "../../shared/mask"
 import { quoteArg } from "../../shared/plan-words"
-import { macroPlanError, readMacro, recordedPageLoads, recordedPageWarning, assertMacroName, writeMacro } from "../../shared/macros"
+import { macroPlanError, parseMacroHeader, readMacro, recordedPageLoads, recordedPageWarning, assertMacroName, writeMacro } from "../../shared/macros"
 import { applyStart, daemon, failureReason, liveRuns, must } from "../commands/macro"
 import { executeSteps, globalFlags, type Step, type StepResult } from "../commands/run"
 import { checkPage, checkApp } from "../commands/verify"
-import { parseGroupColorFlag, parseTabFlag, resolveContextId, resolveGroupScope } from "../parse"
+import { parseContextFlag, parseGroupColorFlag, parseTabFlag, resolveContextId, resolveGroupScope } from "../parse"
 import { setGlobalGroup } from "../transport"
 import { Activity, helper, helperHere, type ActivityState, type Order } from "./activity"
 import { ask, ANSWER_LIMIT_MS, atTerminal, type Answer, type AskContext, type Question } from "./ask"
@@ -21,7 +21,7 @@ import { asksFirst, commandLine, editMacro, fillInputs, inputOf, LEVELS, nameOf,
 import { ask as askPage, closeOwnTab, drawPage, pageNow, placeOf, shootApp, shootBrowserWindow, spotOf, type Scope } from "./pictures"
 import { lookAgain, targetGone, targetWord } from "./repair"
 import { RunFilm } from "./run-film"
-import { goToItsBrowser } from "./target"
+import { contexts, goToItsBrowser } from "./target"
 import { RecordWriter, sealLeftovers, type Picture, type Spot, type StepEntry } from "./sealed-records"
 
 export type RunOptions = {
@@ -236,8 +236,21 @@ class Run {
 
   // ---- before the first step -----------------------------------------------
 
+  /** A macro whose own browser has no name does not say which one it is. When only another one is open, that can be signed in as somebody else. */
+  private async inThisBrowser(): Promise<boolean> {
+    const { recordedIn } = this.facts
+    if (!recordedIn || this.file.browser || parseContextFlag(this.o.rawArgs) !== undefined) return true
+    const open = await contexts()
+    if (open.length !== 1 || open[0] === recordedIn) return true
+    const { answer } = await this.question({ kind: "start", line: `${this.title} was recorded in another browser. Run it in this one?`, yes: "Run it here" })
+    if (answer === "nobody") this.needs = `it was recorded in another browser than the one that is open now, so a person has to agree once: in the pill, or in the terminal the run is started in. To run it in this one without the question, add --context ${quoteArg(open[0])}`
+    if (answer === "yes") this.remember({ recordedIn: open[0] })
+    return answer === "yes"
+  }
+
   /** The values, and the person's word when the run was asked for by voice. False: it does not start. */
   private async begin(): Promise<boolean> {
+    if (!await this.inThisBrowser()) return false
     // The helper app knows whether Live is working on something that was said. No flag and no setting passes that.
     // One that does not say counts as yes: it may be busy with just that.
     const said = helperHere() ? (await helper<{ liveAnswering?: boolean }>("status"))?.liveAnswering : false
@@ -458,9 +471,21 @@ class Run {
     const change = this.repair!
     this.repair = undefined
     try {
-      writeMacro(this.name, editMacro(readMacro(this.name), { retarget: change }), { force: true, backup: true })
+      if (readMacro(this.name) !== this.text) throw new Error("it was changed, or another macro got its name, while this ran")
+      const text = editMacro(this.text, { retarget: change })
+      writeMacro(this.name, text, { force: true, backup: true })
+      this.text = text
       this.notes.push(`updated line ${change.line} of '${this.name}'; the version before is ${this.name}.plan.bak`)
     } catch (err) { this.notes.push(`'${this.name}' was not updated: ${(err as Error).message}`) }
+  }
+
+  /** What came of the run goes to the macro it began with. Meanwhile another one can have got its name; one that was only changed is still the same. */
+  private remember(change: Partial<Facts>, picture?: string): void {
+    let now: ReturnType<typeof parseMacroHeader> | undefined
+    try { now = parseMacroHeader(readMacro(this.name)) } catch {}
+    if (now && now.session === this.file.session && now.saved === this.file.saved) return writeFacts(this.name, change, picture)
+    const note = `'${this.name}' is no longer the macro this run began with, so the run was not counted for it`
+    if (!this.notes.includes(note)) this.notes.push(note)
   }
 
   // ---- the end -------------------------------------------------------------
@@ -490,10 +515,15 @@ class Run {
   async go(): Promise<number> {
     const { json, rawArgs, keepGoing, full } = this.o
     // A pinned run still moves its group's auto-target with `tab new`, so it reserves the group as well as its tab.
-    const { tab, context } = this.scope
+    const { tab, context } = this.scope, left = this.facts.leftTab
+    if (Number(this.o.from) > 1 && tab === undefined && left) {
+      const { tabId: on, error } = await askPage({ type: "page_info" }, this.scope)
+      if (on !== left.tab) throw new Error(`the last run of '${this.name}' ended in tab ${left.tab}${left.group ? ` of the group ${left.group}` : ""}, and ${on === undefined ? `that tab does not answer now (${error})` : `tab ${on} is on now`}. Nothing was run. Name the tab to go on in: --tab <id>`)
+    }
     await liveRuns()
     const row = await must("register", { macro: this.name, total: this.total, group: this.scope.group ?? "", ...(tab === undefined ? {} : { tab }), ...(context ? { context } : {}) }) as { runId: string }
     this.runId = row.runId
+    process.env.INTERCEPTOR_MACRO_RUN = row.runId
     // Ctrl-C or a kill ends the step in flight, waits for its process to exit, then reports the run stopped,
     // so a run never shows as lost and no step keeps acting on the page after the run ended.
     const interrupted = (code: number) => () => {
@@ -585,11 +615,12 @@ class Run {
     const ranAt = new Date().toISOString()
     if (sealed) {
       // A stopped run says nothing about the macro, so what the list showed before stays.
-      writeFacts(this.name, {
+      this.remember({
         uses: this.facts.uses + 1, lastRun: ranAt, lastRecord: sealed.id, tried: this.facts.tried || e.result === "done", ...(e.result === "stopped" ? {} : { lastResult: e.result }),
         // A run that did not end done leaves its tab for the person to look at.
         ...(this.lastPicture && e.result !== "failed" && e.result !== "stopped" ? { shot: this.lastSpot } : {}),
         lastTab: e.result === "done" && this.at?.tab !== undefined && this.steps[0]?.argv[1] === "new" ? { tab: this.at.tab, url: this.at.url, group: this.scope.group, context: this.scope.context } : undefined,
+        leftTab: (e.result === "failed" || e.result === "stopped") && this.at?.tab !== undefined ? { tab: this.at.tab, group: this.scope.group } : undefined,
       }, e.result === "failed" || e.result === "stopped" ? undefined : this.lastPicture && this.lastPicture.replace(this.record!.dir, sealed.dir))
     }
     await daemon("finish", {
@@ -602,8 +633,8 @@ class Run {
     if (e.result === "finished" && !this.facts.tried && !this.o.yes && !this.stopping && (atTerminal() || ALONE)) {
       const a = await this.question({ kind: "judge", line: "Did that do what you wanted?", yes: "Yes, it worked" })
       right = a.answer === "right"
-      if (right) writeFacts(this.name, { tried: true, lastResult: "done" })
-      if (a.answer === "wrong") writeFacts(this.name, { lastResult: "not confirmed" })
+      if (right) this.remember({ tried: true, lastResult: "done" })
+      if (a.answer === "wrong") this.remember({ lastResult: "not confirmed" })
     }
 
     const secs = ((Date.now() - this.started) / 1000).toFixed(1)
@@ -623,7 +654,7 @@ class Run {
         : `macro '${this.name}': ${ok}/${lines} steps ok (${secs} s)`)
       if (e.result === "stopped" || e.result === "not confirmed" || e.result === "done") console.log(this.needs ? this.happened(cut) : e.result === "done" ? `confirmed: "${line}" is there` : line)
       for (const note of this.notes) console.log(note)
-      if (e.failed && !keepGoing && (failedStep?.step.n ?? 0) > 1) console.log(`to go on from there in the same tab: interceptor macro run ${this.name} --from ${failedStep!.step.n}${this.scope.context && this.scope.context !== this.file.browser ? ` --context ${quoteArg(this.scope.context)}` : ""}`)
+      if (e.failed && !keepGoing && (failedStep?.step.n ?? 0) > 1) console.log(`to go on from there in the same tab: interceptor macro run ${this.name} --from ${failedStep!.step.n}${this.scope.tab === undefined ? "" : ` --tab ${this.scope.tab}`}${this.scope.context && this.scope.context !== this.file.browser ? ` --context ${quoteArg(this.scope.context)}` : ""}`)
       if (sealed) console.log(`record ${sealed.id} (see: interceptor macro record show ${sealed.id})`)
     }
     await this.activity.end({

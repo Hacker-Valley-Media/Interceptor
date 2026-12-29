@@ -5,7 +5,7 @@
 import { IPC_PORT, IS_WIN, SOCKET_PATH, WS_PORT, LOCK_PATH, MAX_UPLOAD_FRAME_BYTES } from "../shared/platform"
 import { readDefaultContext } from "../shared/user-config"
 import { iosHostTimeMs } from "../shared/ios-clock"
-import {readLockFile} from '../daemon/lifecycle'
+import {readLockFile,wsCommandToken} from '../daemon/lifecycle'
 import {isSecretBearing} from '../daemon/redact'
 import { callDesktopProvider } from "../daemon/desktop-provider"
 import { isDesktopActionType } from "../shared/desktop-contract"
@@ -408,6 +408,18 @@ function withIosDeadline(action: Action, timeoutMs: number): Action {
     monotonicDeadlineMs: hostTime === undefined ? undefined : hostTime + timeoutMs }
 }
 
+// What a macro run says about itself: its row, its pill and its film. It says how it ended also after another run took its tab group.
+const OF_THE_RUN_ITSELF = new Set(["macro", "macos_macro", "macos_stream"])
+
+/**
+ * The macro run a request belongs to. The run puts its id in its environment, so its steps have it too, and so does
+ * whatever else it starts: that works for the run as well.
+ */
+function macroRunField(action: Action): { macroRun?: string } {
+  const run = process.env.INTERCEPTOR_MACRO_RUN
+  return run && !OF_THE_RUN_ITSELF.has(action.type) ? { macroRun: run } : {}
+}
+
 // The default context the person saved with
 // `contexts default <name>`, read once per process. The daemon uses it only
 // when this call names no context and several contexts are connected.
@@ -507,7 +519,7 @@ export async function sendCommand(rawAction: Action, tabId?: number, contextId?:
     const socketHandlers: Bun.SocketHandler<undefined> = {
       open(socket: Bun.Socket<undefined>) {
         socketRef = socket
-        const payload = JSON.stringify({ id, action: outbound, ...(vaultToken !== undefined && { vaultToken }), ...(tabId !== undefined && { tabId }), ...(contextId !== undefined && { contextId }), ...defaultContextField(contextId) })
+        const payload = JSON.stringify({ id, action: outbound, ...(vaultToken !== undefined && { vaultToken }), ...(tabId !== undefined && { tabId }), ...(contextId !== undefined && { contextId }), ...defaultContextField(contextId), ...macroRunField(action) })
         const encoded = Buffer.from(payload, "utf-8")
         const header = Buffer.alloc(4)
         header.writeUInt32LE(encoded.byteLength, 0)
@@ -590,10 +602,11 @@ export function sendCommandWs(rawAction: Action, tabId?: number, contextId?: str
       }
     }, timeoutMs)
 
+    const shutdownToken = readLockFile(LOCK_PATH)?.shutdownToken
     const ws = new WebSocket(`ws://localhost:${WS_PORT}`)
     ws.onopen = () => {
       if (expired) return
-      ws.send(JSON.stringify({ id, action: outbound, ...(tabId !== undefined && { tabId }), ...(contextId !== undefined && { contextId }), ...defaultContextField(contextId) }))
+      ws.send(JSON.stringify({ id, action: outbound, ...(shutdownToken && { token: wsCommandToken(shutdownToken) }), ...(tabId !== undefined && { tabId }), ...(contextId !== undefined && { contextId }), ...defaultContextField(contextId), ...macroRunField(action) }))
     }
     ws.onmessage = (event) => {
       clearTimeout(timer)

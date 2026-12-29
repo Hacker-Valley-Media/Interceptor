@@ -63,6 +63,19 @@ describe.skipIf(process.platform !== "darwin")("a loop registering with the help
     expect(JSON.parse((await bed.cli("live", "status", "--json").ended()).out)).toMatchObject({ state: "ready", agent: "claude", speak: false })
   }, LIMIT)
 
+  test("the helper app hears of a CODEX_HOME of this terminal, which it does not see itself", async () => {
+    await using bed = await liveBed()
+    for (const own of [undefined, true]) {
+      if (own) Object.assign(bed.env, { CODEX_HOME: join(bed.dir, "elsewhere") })
+      const before = bed.helper.count("start")
+      const loop = bed.cli("live", "--harness", "codex")
+      await until("the registration", () => bed.helper.count("start") > before, loop)
+      expect(bed.helper.calls.findLast(call => call.sub === "start")!.action.ownCodexHome).toBe(own)
+      await bed.cli("live", "stop").ended()
+      await loop.ended()
+    }
+  }, LIMIT)
+
   test("one pick after a lost answer starts the agent once, also when it fails", async () => {
     await using bed = await liveBed({ claude: "signed-out" })
     bed.helper.fault = (sub, nth) => sub === "start" && nth === 1 ? "answer lost" : undefined
@@ -355,7 +368,7 @@ describe.skipIf(process.platform !== "darwin")("a loop registering with the help
     await until("the reason", () => bed.helper.errors().length === 1 && bed.helper.count("next") === 1, loop)
     bed.helper.tap()
     await until("the reason again", () => bed.helper.errors().length === 2, loop)
-    expect(bed.helper.states().at(-1)).toEqual({ state: "error", text: "Not logged in · Please run /login" })
+    expect(bed.helper.states().at(-1)).toEqual({ state: "error", text: "Claude Code is signed out. Sign in or pick another." })
   }, LIMIT)
 
   test("with no agent running, the reason is on the pill again after the loop registered again", async () => {
@@ -363,7 +376,7 @@ describe.skipIf(process.platform !== "darwin")("a loop registering with the help
     bed.helper.fault = (sub, nth) => sub === "next" && nth === 1 ? "close" : undefined
     const loop = bed.cli("live", "--harness", "claude")
     await until("the second registration", () => bed.helper.count("start") >= 2, loop)
-    await until("the reason", () => bed.helper.calls.slice(bed.helper.calls.findLastIndex(call => call.sub === "start")).some(call => call.sub === "state" && call.action.state === "error" && call.action.text === "Not logged in · Please run /login"), loop)
+    await until("the reason", () => bed.helper.calls.slice(bed.helper.calls.findLastIndex(call => call.sub === "start")).some(call => call.sub === "state" && call.action.state === "error" && call.action.text === "Claude Code is signed out. Sign in or pick another."), loop)
   }, LIMIT)
 
   test("a helper app that is away for a few seconds is waited for", async () => {

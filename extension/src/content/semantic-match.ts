@@ -5,7 +5,7 @@ import { buttonText, getEffectiveRole, getAccessibleName, lineName } from "./a11
 
 type Match = { refId: string; role: string; name: string; score: number; element: Element }
 
-export function findBestMatch(name?: string, role?: string, text?: string): Match | { success: false; error: string; delivered: false } | null {
+export function findBestMatch(name?: string, role?: string, text?: string, requireUnique = false): Match | { success: false; error: string; delivered: false } | null {
   const query = lineName(name || text || "").toLowerCase()
   if ((name !== undefined || text !== undefined) && !query) return null
   const targetRole = (role || "").toLowerCase()
@@ -30,6 +30,9 @@ export function findBestMatch(name?: string, role?: string, text?: string): Matc
       const label = elName || lineName(el.getAttribute("placeholder") || "").toLowerCase()
       if (query && label !== query) continue
       score = query ? (elName ? 150 : 90) : 50
+      if (best && requireUnique) {
+        return { success: false, delivered: false, error: "Multiple controls match; nothing was sent. Read the page and use a specific ref." }
+      }
       if (best && targetRole === "button" && query && elName && best.score === score) {
         return { success: false, delivered: false, error: `Multiple buttons match; nothing was sent. Read the page and use a specific ref (matches include ${best.refId} and ${refId}).` }
       }
