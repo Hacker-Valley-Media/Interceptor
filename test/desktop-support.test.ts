@@ -156,6 +156,15 @@ describe("generated skills", () => {
     }
   })
 
+  test("the recipe for a sign-in popup promises only the click its OS has", () => {
+    const recipe = (os: Os) => String(renderSkill("interceptor-browser", os).get("references/credentials.md")).split("\n").filter(l => l.includes("popup window, Chrome blocks"))
+    for (const os of ["darwin", "win32", "linux"] as const) expect(recipe(os), os).toHaveLength(1)
+    expect(recipe("darwin")[0]).toMatch(/window new --tab.*click --trusted/)
+    expect(recipe("win32")[0]).toMatch(/click --trusted.*visible foreground window/)
+    expect(recipe("win32")[0]).not.toContain("window new")
+    expect(recipe("linux")[0]).not.toContain("--trusted")
+  })
+
   test("the desktop skill lists only its own OS's gaps", () => {
     const win = text("win32", "interceptor-desktop"), linux = text("linux", "interceptor-desktop")
     for (const t of [win, linux]) {
