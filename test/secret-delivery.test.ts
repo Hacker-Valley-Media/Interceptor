@@ -3,7 +3,10 @@
  * played vault, approval window, registration box and browser.
  */
 
+import { Database } from "bun:sqlite"
 import { afterAll, beforeAll, expect, test } from "bun:test"
+import { mkdirSync } from "node:fs"
+import { join } from "node:path"
 import { secretBed } from "./helpers/secret-bed"
 
 const mac = process.platform === "darwin"
@@ -50,4 +53,32 @@ test.skipIf(!mac)("an authenticator secret is stored for any only when the comma
   expect(await register(key, one, { totp: true, targets: ["browser:elsewhere.example"] })).toMatchObject({ success: true, data: { kind: "totp", targets: one } })
   // A password keeps the box's answer, as before.
   for (const box of [["any"], ["browser:site.example", "any"]]) expect(await register("invented-value", box, { targets: one })).toMatchObject({ success: true, data: { targets: box } })
+})
+
+test.skipIf(!mac)("a login saved in a browser is not filled into a page that changed after the question or during the read", async () => {
+  // A saved login in the home folder of this daemon. Its user name needs no keychain.
+  const profile = join(bed.root, "Library/Application Support/Google/Chrome/Default")
+  mkdirSync(profile, { recursive: true })
+  const db = new Database(join(profile, "Login Data"))
+  db.run("CREATE TABLE logins (origin_url TEXT, username_value TEXT, password_value BLOB, blank_password INTEGER DEFAULT 0)")
+  db.run("INSERT INTO logins VALUES ('https://site.example/', 'invented-user', x'763130', 0)")
+  db.close()
+  const fill = { type: "input_text", ref: "e1", browserLogin: { host: "site.example", field: "user" } }
+  const typed = (browser: Awaited<ReturnType<typeof bed.browser>>) => browser.got.filter(a => a.type === "input_text").map(a => a.text)
+  bed.play.url = "https://site.example/login"
+  const gate = bed.play.gate
+  for (const proven of [false, true]) {
+    const browser = await bed.browser("fill", proven)
+    let looks = 0
+    if (proven) Object.defineProperty(bed.play, "url", { configurable: true, get: () => looks++ ? "https://other.example/" : "https://site.example/login" })
+    else bed.play.gate = async () => { bed.play.url = "https://other.example/"; return { ok: true } }
+    const refused = await bed.send(fill, "fill")
+    Object.defineProperty(bed.play, "url", { configurable: true, writable: true, value: "https://site.example/login" })
+    bed.play.gate = gate
+    expect(refused, `proven ${proven}`).toMatchObject({ success: false, code: "target_denied" })
+    expect(typed(browser)).toEqual([])
+    expect(await bed.send(fill, "fill")).toMatchObject({ success: true })
+    expect(typed(browser)).toEqual(["invented-user"])
+    await browser.close()
+  }
 })

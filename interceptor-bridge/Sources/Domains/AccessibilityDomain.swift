@@ -115,6 +115,7 @@ final class AccessibilityDomain: DomainHandler, @unchecked Sendable {
     }
 
     private func handleTree(action: [String: Any], completion: @escaping @Sendable ([String: Any]) -> Void) {
+        if action["nodes"] as? Bool == true { handleNodes(action, completion: completion); return }
         guard let app = getTargetApp(action: action) else {
             completion(WireFormat.error("no target app found"))
             return
@@ -189,6 +190,81 @@ final class AccessibilityDomain: DomainHandler, @unchecked Sendable {
         completion(result)
     }
 
+    // MARK: one app's windows, for a program that acts on what it reads
+
+    /// For Interceptor Live in the Claude app. Unlike the lines of `tree`, each element is a record of its own, so a text in the
+    /// window can never pass for a button. With `press` one element is pressed first, by accessibility alone and never with the
+    /// pointer; `unlessFront` leaves that out while the person is in the app. With `menu` it reads the menu commands that have a
+    /// key, in place of the windows. `cut`: the budget ended before all was read.
+    private func handleNodes(_ action: [String: Any], completion: @escaping @Sendable ([String: Any]) -> Void) {
+        guard let app = getTargetApp(action: action) else {
+            completion(WireFormat.failure("target_gone", "no target app found"))
+            return
+        }
+        let pid = app.processIdentifier, front = app.isActive
+        let press = front && action["unlessFront"] as? Bool == true ? nil : action["press"] as? String
+        let menu = action["menu"] as? Bool ?? false
+        let maxNodes = AXBudget.clamp(action["maxNodes"] as? Int, def: AXBudget.defaultMaxNodes, hard: AXBudget.hardMaxNodes)
+        // Off the main thread, where the app's own notifications arrive that say when it has settled. The observer that `tree`
+        // keeps on the app an agent works in is left there.
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            let didPress = press.map { pressed($0, pid: pid) } ?? false
+            if didPress { _ = AXSettle.wait(pid: pid, transport: transport, quietMs: 60, capMs: 300) }
+            let read = nodes(pid: pid, menu: menu, budget: AXBudget(maxMs: AXBudget.defaultMaxMs, maxNodes: maxNodes, maxCalls: AXBudget.hardMaxCalls))
+            completion(WireFormat.success(["pid": Int(pid), "front": front, "pressed": didPress, "nodes": read.nodes, "cut": read.cut]))
+        }
+    }
+
+    /// Whether `ref` was pressed: an element of this app that is still there and not switched off.
+    func pressed(_ ref: String, pid: pid_t) -> Bool {
+        guard refRegistry.resolvePID(ref) == pid, let element = refRegistry.resolve(ref), !axElementDisabled(element, transport: transport) else { return false }
+        return transport.performAction(element, kAXPressAction as String) == .success
+    }
+
+    func nodes(pid: pid_t, menu: Bool, budget: AXBudget) -> (nodes: [[String: Any]], cut: Bool) {
+        let app = transport.createApplication(pid: pid)
+        _ = transport.setMessagingTimeout(app, seconds: AXBudget.scanMessagingTimeoutSeconds)
+        wakeAXTree(app: app)
+        budget.countCalls(1)
+        let (_, value) = transport.copyAttributeValue(app, (menu ? kAXMenuBarAttribute : kAXWindowsAttribute) as String)
+        let roots = menu ? AXValueCodec.asElement(value).map { [$0] } ?? [] : value as? [AXUIElement] ?? []
+        var out: [[String: Any]] = []
+        for root in roots { collect(root, pid: pid, depth: 0, menu: menu, budget: budget, into: &out) }
+        return (out, budget.limitHit != nil)
+    }
+
+    private func collect(_ element: AXUIElement, pid: pid_t, depth: Int, menu: Bool, budget: AXBudget, into out: inout [[String: Any]]) {
+        guard !budget.shouldStop() else { return }
+        budget.countNode()
+        budget.countCalls(1)
+        guard depth < 100, let node = readTreeNode(element) else {
+            // Said, so that nobody takes what is left for the whole.
+            out.append(["d": depth, "role": "unreadable"])
+            return
+        }
+        let role = node.role.replacingOccurrences(of: "AX", with: "").lowercased()
+        var record: [String: Any] = ["d": depth, "role": role]
+        if let name = [node.title, node.desc].compactMap({ $0 }).first(where: { !$0.isEmpty }) { record["name"] = name }
+        // An empty box says so. One without a value was not read.
+        if let value = node.value { record["value"] = value }
+        if menu {
+            budget.countCalls(1)
+            if let key = AXValueCodec.displayString(transport.copyAttributeValue(element, kAXMenuItemCmdCharAttribute as String).1), !key.isEmpty {
+                budget.countCalls(1)
+                record["key"] = key
+                record["modifiers"] = (transport.copyAttributeValue(element, kAXMenuItemCmdModifiersAttribute as String).1 as? NSNumber)?.intValue ?? -1
+                record["ref"] = refRegistry.register(element, pid: pid)
+                out.append(record)
+            }
+        } else {
+            if depth == 0, let id = cgsWindowID(of: element) { record["window"] = Int(id) }
+            // Only what can be pressed or typed into: the texts of a long chat would push the references of other agents out.
+            if ["button", "textarea", "textfield", "radiobutton", "popupbutton"].contains(role) { record["ref"] = refRegistry.register(element, pid: pid) }
+            out.append(record)
+        }
+        for child in node.children ?? [] { collect(child, pid: pid, depth: depth + 1, menu: menu, budget: budget, into: &out) }
+    }
+
     /// signal AX interest to Electron/Chromium apps so they expose
     /// their full AX tree. Idempotent — safe to call repeatedly.
     ///
@@ -202,7 +278,15 @@ final class AccessibilityDomain: DomainHandler, @unchecked Sendable {
     /// foregrounding AppKit apps even after the CompoundDomain activation
     /// removal. AppKit apps don't need either flag — their AX tree is
     /// always populated. Chromium needs only AXManualAccessibility.
-    func wakeAXTree(app: AXUIElement) {
+    ///
+    /// Not again within 5 s for one app. Chromium builds the full tree about 2 s
+    /// after the last request, so a reader that asked at every look kept it in
+    /// its basic mode for good, where a press is answered with success and does
+    /// nothing (measured on the Claude app, 2026-12-27).
+    func wakeAXTree(app: AXUIElement, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        let (pidResult, pid) = transport.pid(app)
+        let key = pidResult == .success ? pid ?? -1 : -1
+        if let last = Self.wokenPids.last(key), now - last < 5 { return }
         let accepted = transport.setAttributeValue(app, "AXManualAccessibility", kCFBooleanTrue) == .success
         // Tiny grace so Chromium's BrowserAccessibilityManager has a chance
         // to assemble the tree before we walk it. ~30 ms is enough on M-series
@@ -211,13 +295,11 @@ final class AccessibilityDomain: DomainHandler, @unchecked Sendable {
         // woken Chromium tree stays built (it used to cost 30 ms
         // on every tree, find, focused and windows call).
         guard accepted else { return }
-        let (pidResult, pid) = transport.pid(app)
-        let key = pidResult == .success ? pid ?? -1 : -1
-        if key != -1, !Self.wokenPids.insert(key) { return }
+        if key != -1, !Self.wokenPids.insert(key, at: now) { return }
         usleep(30_000)
     }
 
-    /// pids whose AX tree was already woken (first-wake sleep only).
+    /// pids whose AX tree was already woken, and when that was asked for last.
     static let wokenPids = WokenPidSet()
 
     /// The attributes one tree line needs, read in a single AX message.
@@ -360,12 +442,12 @@ final class AccessibilityDomain: DomainHandler, @unchecked Sendable {
         let searchRoot = searchRootElement(for: axApp) ?? axApp
 
         var matches: [[String: Any]] = []
-        findElements(element: searchRoot, pid: pid, query: query.lowercased(), roleFilter: roleFilter?.lowercased(), depth: 0, maxDepth: 15, maxMatches: 25, matches: &matches, budget: budget)
+        findElements(element: searchRoot, pid: pid, query: query.lowercased(), roleFilter: roleFilter?.lowercased(), exactName: action["exact"] as? Bool == true ? query : nil, depth: 0, maxDepth: 15, maxMatches: 25, matches: &matches, budget: budget)
 
         completion(WireFormat.success(matches))
     }
 
-    private func findElements(element: AXUIElement, pid: pid_t, query: String, roleFilter: String?, depth: Int, maxDepth: Int, maxMatches: Int, matches: inout [[String: Any]], budget: AXBudget) {
+    func findElements(element: AXUIElement, pid: pid_t, query: String, roleFilter: String?, exactName: String?, depth: Int, maxDepth: Int, maxMatches: Int, matches: inout [[String: Any]], budget: AXBudget) {
         guard depth < maxDepth, matches.count < maxMatches, !budget.shouldStop() else { return }
         budget.countNode()
         budget.countCalls(9)   // 6 attributes, 2 secure-classification reads, 1 children read
@@ -387,13 +469,16 @@ final class AccessibilityDomain: DomainHandler, @unchecked Sendable {
             displayRole: displayRole
         )
 
-        if searchable.contains(query) {
-            if roleFilter == nil || displayRole.contains(roleFilter!) {
+        let name = title.isEmpty ? desc : title
+
+        // Exact: others whose names only contain this one do not use up the limit.
+        if exactName.map({ $0 == name }) ?? searchable.contains(query) {
+            if roleFilter == nil || (exactName == nil ? displayRole.contains(roleFilter!) : displayRole == roleFilter!) {
                 let ref = refRegistry.register(element, pid: pid)
                 var match: [String: Any] = [
                     "ref": ref,
                     "role": displayRole,
-                    "name": title.isEmpty ? desc : title
+                    "name": name
                 ]
                 if !value.isEmpty { match["value"] = value }
                 if !identifier.isEmpty { match["identifier"] = identifier }
@@ -408,7 +493,7 @@ final class AccessibilityDomain: DomainHandler, @unchecked Sendable {
         let (childResult, children) = transport.copyAttributeValue(element, kAXChildrenAttribute as String)
         guard childResult == .success, let childArray = children as? [AXUIElement] else { return }
         for child in childArray {
-            findElements(element: child, pid: pid, query: query, roleFilter: roleFilter, depth: depth + 1, maxDepth: maxDepth, maxMatches: maxMatches, matches: &matches, budget: budget)
+            findElements(element: child, pid: pid, query: query, roleFilter: roleFilter, exactName: exactName, depth: depth + 1, maxDepth: maxDepth, maxMatches: maxMatches, matches: &matches, budget: budget)
         }
     }
 
@@ -811,13 +896,14 @@ final class AccessibilityDomain: DomainHandler, @unchecked Sendable {
 
 /// Thread-safe set of pids (the bridge serves requests on several queues).
 final class WokenPidSet: @unchecked Sendable {
-    private var pids = Set<pid_t>()
+    private var pids: [pid_t: TimeInterval] = [:]
     private let lock = NSLock()
     /// True when the pid was not in the set yet.
-    func insert(_ pid: pid_t) -> Bool {
+    func insert(_ pid: pid_t, at time: TimeInterval) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        return pids.insert(pid).inserted
+        return pids.updateValue(time, forKey: pid) == nil
     }
+    func last(_ pid: pid_t) -> TimeInterval? { lock.lock(); defer { lock.unlock() }; return pids[pid] }
     func removeAll() { lock.lock(); pids.removeAll(); lock.unlock() }
 }
 

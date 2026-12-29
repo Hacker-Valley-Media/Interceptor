@@ -5,7 +5,7 @@
 ```bash
 interceptor monitor start --instruction "search for bun docs and open the first result"
 # user works
-interceptor monitor stop
+interceptor monitor stop <session-id>       # the sessionId that start printed
 interceptor monitor export <session-id> --plan
 ```
 

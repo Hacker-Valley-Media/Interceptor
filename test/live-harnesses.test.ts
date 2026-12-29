@@ -5,7 +5,7 @@ import { chmodSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from
 import { tmpdir } from "node:os"
 import { join, relative } from "node:path"
 import {
-  HARNESSES, PREFER_LINE, VOICE_CARD, allowRequest, buildPrompt, chooseHarness, findHarness, harnessById, installedHarnesses,
+  HARNESSES, PREFER_LINE, VOICE_CARD, allowRequest, buildPrompt, chooseHarness, findHarness, harnessById, installedHarnesses, nextHarness,
   isInterceptorOnly, modelFor, readLiveConfig, saveLiveConfig, speakable, splitArgs, unwrapShell,
 } from "../cli/live/harnesses"
 import { liveUnavailable, parseLiveArgs, runLiveCommand, statusReport } from "../cli/commands/live"
@@ -15,13 +15,13 @@ import { cleanWhisper, resolveStt, whisperArgs } from "../cli/live/stt"
 const which = (installed: string[]) => (bin: string) => installed.includes(bin) ? `/opt/bin/${bin}` : null
 
 describe("the table", () => {
-  test("lists the twelve harnesses in the order they are preferred", () => {
-    expect(HARNESSES.map(h => h.id)).toEqual(["claude", "codex", "antigravity", "gemini", "opencode", "grok", "qwen", "hermes", "dsh", "openclaw", "pi", "cursor"])
+  test("lists the harnesses in the order they are preferred, the desktop apps last", () => {
+    expect(HARNESSES.map(h => h.id)).toEqual(["claude", "codex", "antigravity", "gemini", "opencode", "grok", "qwen", "hermes", "dsh", "openclaw", "pi", "cursor", ...(process.platform === "darwin" ? ["claude-desktop", "chatgpt"] : [])])
   })
 
   test("default models exist only for vendor harnesses with a benchmark score", () => {
     const defaults = Object.fromEntries(HARNESSES.filter(h => h.defaultModel).map(h => [h.id, h.defaultModel]))
-    expect(defaults).toEqual({ claude: "sonnet", codex: "gpt-6.1-terra", antigravity: "gemini-helium-high", grok: "grok-4.7" })
+    expect(defaults).toEqual({ claude: "sonnet", codex: "gpt-6.1-terra", antigravity: "gemini-helium-high", grok: "grok-4.7", ...(process.platform === "darwin" && { chatgpt: "gpt-6.1-terra" }) })
     for (const harness of HARNESSES) if (harness.defaultModel) expect(harness.modelWhy, harness.id).toBeTruthy()
   })
 
@@ -57,6 +57,41 @@ describe("detection", () => {
     expect(chooseHarness(undefined, {}, which(["pi", "hermes"])).harness.id).toBe("hermes")
     expect(chooseHarness("pi", {}, which(["pi", "hermes"])).harness.id).toBe("pi")
     expect(chooseHarness(undefined, { harness: "pi" }, which(["pi"])).harness.id).toBe("pi")
+  })
+
+  test.skipIf(!(process.platform === "darwin"))("ChatGPT is the program inside the app, and nobody who has another agent gets it by itself", () => {
+    const engine = harnessById("chatgpt")!.bins[0]
+    expect(engine).toStartWith("/Applications/ChatGPT.app/")
+    const app = (...others: string[]) => (bin: string) => bin === engine ? bin : which(others)(bin)
+    expect(chooseHarness(undefined, {}, app())).toMatchObject({ harness: { id: "chatgpt" }, path: engine })
+    expect(chooseHarness(undefined, {}, app("cursor-agent")).harness.id).toBe("cursor")
+    // A program called codex or chatgpt on PATH is not the app, and the app is not Codex.
+    expect(() => chooseHarness("chatgpt", {}, which(["codex", "chatgpt"]))).toThrow("ChatGPT is not installed (looked for the app in the Applications folder)")
+    expect(() => chooseHarness("codex", {}, app())).toThrow("Codex is not installed")
+    // A path saved for it is not used, so no other program can start under its name.
+    const saved = { harnesses: { chatgpt: { path: process.execPath, model: "mine" } } }
+    expect(chooseHarness("chatgpt", saved, app())).toMatchObject({ path: engine, saved: { model: "mine" } })
+    expect(() => chooseHarness("chatgpt", saved, which([]))).toThrow("ChatGPT is not installed")
+  })
+
+  test("off a Mac there is no ChatGPT row", () => {
+    const list = Bun.spawnSync([process.execPath, "-e", 'Object.defineProperty(process, "platform", { value: "linux" }); console.log((await import("./cli/live/harnesses")).HARNESSES.map(h => h.id).join(), (await import("./cli/commands/setup")).SETUP_APPS.map(a => a.id).join())'], { cwd: join(import.meta.dir, "..") })
+    expect(list.stdout.toString()).toContain("cursor")
+    expect(list.stdout.toString()).not.toContain("chatgpt")
+  })
+
+  test.skipIf(!(process.platform === "darwin"))("after one that is signed out: its own desktop app, then the others in order, never one that has to be named", () => {
+    const [claude, codex, chatgpt] = ["claude", "codex", "chatgpt"].map(id => harnessById(id)!)
+    const here = (...bins: string[]) => (bin: string) => bins.includes(bin) ? bin : null
+    const all = here("claude", "codex", "agy", "pi", chatgpt.bins[0])
+    expect(nextHarness(claude, [claude], {}, all)?.harness.id).toBe("codex")
+    expect(nextHarness(codex, [claude, codex], {}, all)?.harness.id).toBe("chatgpt")
+    expect(nextHarness(chatgpt, [claude, codex, chatgpt], {}, all)?.harness.id).toBe("antigravity")
+    expect(nextHarness(claude, [claude], {}, here("claude", "pi"))).toBeUndefined()
+    const app = harnessById("claude-desktop")!
+    expect(nextHarness(claude, [claude], {}, here("claude", "codex", app.bins[0]))?.harness.id).toBe("claude-desktop")
+    expect(chooseHarness(undefined, {}, here(app.bins[0], chatgpt.bins[0])).harness.id).toBe("claude-desktop")
+    expect(chooseHarness(undefined, {}, here("cursor-agent", app.bins[0])).harness.id).toBe("cursor")
   })
 
   test("a named harness wins over the saved one, and the saved one over detection", () => {
@@ -366,6 +401,24 @@ async function use(start: object, ...args: string[]) {
     else process.env.INTERCEPTOR_CONFIG = before
   }
 }
+
+test.skipIf(process.platform !== "darwin")("live use chatgpt takes no --path, and one that was saved can still be cleared", async () => {
+  const start = { live: { harness: "claude", harnesses: { chatgpt: { path: "/old/codex" } } } }
+  const refused = await use(start, "chatgpt", "--path", process.execPath)
+  expect(refused.code).toBe(1)
+  expect(refused.errors.join()).toContain("ChatGPT is always the app in the Applications folder")
+  expect(refused.saved).toEqual(start)
+  expect((await use(start, "chatgpt", "--path", "")).saved.live.harnesses.chatgpt).toEqual({})
+})
+
+test.skipIf(process.platform !== "darwin")("live use chatgpt without the app says so, and does not send anyone to a --path it refuses", () => {
+  const home = mkdtempSync(join(tmpdir(), "live-no-app-"))
+  const run = 'const { runLiveCommand } = await import("./cli/commands/live"); process.exit(await runLiveCommand(["live", "use", "chatgpt"], { jsonMode: false }, () => null))'
+  const said = Bun.spawnSync([process.execPath, "--preload", join(import.meta.dir, "helpers/no-apps.ts"), "-e", run], { cwd: join(import.meta.dir, ".."), env: { ...process.env, HOME: home, INTERCEPTOR_CONFIG: join(home, "config.json") } })
+  expect(said.exitCode).toBe(1)
+  expect(said.stderr.toString()).toContain("ChatGPT is not installed")
+  expect(said.stderr.toString()).not.toContain("--path")
+})
 
 describe("settings saved with live use", () => {
   test("--no-speak turns spoken replies off, --speak turns them back on, other settings are kept", async () => {

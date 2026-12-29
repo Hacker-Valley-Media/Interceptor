@@ -8,6 +8,7 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 // Not the global: page tests in the same run replace that one with their own.
 import { WebSocket as WsClient } from "ws"
+import { readLockFile, wsCommandToken } from "../daemon/lifecycle"
 
 type Conn = { socket: Bun.Socket<Conn>; open: boolean; buffer: Buffer }
 type Request = { id: string; action: { type: string; sub?: string }; conn: Conn }
@@ -114,7 +115,7 @@ class Rig {
   log = () => existsSync(join(this.dir, "t/interceptor.log")) ? readFileSync(join(this.dir, "t/interceptor.log"), "utf8") : ""
 
   /** One request over the CLI's socket. */
-  async cli(sub: string): Promise<Result> {
+  async cli(sub: string, request: object = {}): Promise<Result> {
     const reply = Promise.withResolvers<Result>()
     let buffer = Buffer.alloc(0)
     const socket = await Bun.connect({
@@ -127,18 +128,42 @@ class Rig {
         close() { reply.reject(new Error("the daemon closed the connection")) },
       },
     })
-    socket.write(frame({ id: crypto.randomUUID(), action: { type: "macos_live", sub } }))
+    socket.write(frame({ id: crypto.randomUUID(), action: { type: "macos_live", sub }, ...request }))
     try { return await reply.promise } finally { socket.end() }
   }
 
-  /** One request over the WebSocket: as a client, or as a runtime agent that delegates to the helper. */
-  async ws(sub: string, message: object = {}): Promise<Result> {
+  /** One request over the WebSocket, as the CLI sends it. */
+  async ws(sub: string): Promise<Result> {
     const reply = Promise.withResolvers<Result>()
+    const token = wsCommandToken(readLockFile(join(this.dir, "t/interceptor.lock"))!.shutdownToken!)
     const socket = new WsClient(`ws://127.0.0.1:${this.port}`)
-    socket.onopen = () => socket.send(JSON.stringify({ id: "one", action: { type: "macos_live", sub }, ...message }))
+    socket.onopen = () => socket.send(JSON.stringify({ id: "one", action: { type: "macos_live", sub }, token }))
     socket.onmessage = event => { const got = JSON.parse(String(event.data)); if (got.id === "one") reply.resolve(got.result) }
     socket.onerror = () => reply.reject(new Error("WebSocket error"))
     try { return await reply.promise } finally { socket.close() }
+  }
+
+  /** One request that a command has a runtime agent delegate to the helper. */
+  async delegate(sub: string): Promise<Result> {
+    const contextId = "runtime:fixture", ready = Promise.withResolvers<void>()
+    const agent = new WsClient(`ws://127.0.0.1:${this.port}`)
+    let asked = ""
+    agent.onopen = () => agent.send(JSON.stringify({ type: "native", contextId }))
+    agent.onmessage = event => {
+      const got = JSON.parse(String(event.data))
+      if (got.type === "context_registered") ready.resolve()
+      else if (got.action?.type === "native_delegate") { asked = got.id; agent.send(JSON.stringify({ type: "delegate", id: "two", action: got.action.action })) }
+      else if (got.id === "two") agent.send(JSON.stringify({ id: asked, result: got.result }))
+    }
+    agent.onerror = () => ready.reject(new Error("WebSocket error"))
+    try {
+      await ready.promise
+      return await this.cli(sub, { action: { type: "native_delegate", action: { type: "macos_live", sub } }, contextId })
+    } finally {
+      const closed = new Promise(resolve => { agent.onclose = resolve })
+      agent.close()
+      await closed
+    }
   }
 
   async stop() {
@@ -226,7 +251,7 @@ describe.skipIf(process.platform !== "darwin")("daemon connection to the helper"
   // The CLI, a WebSocket client and a runtime agent each get their answer from different code.
   test("a refusal, a lost request and an unreachable helper are told apart on every route", async () => {
     await setup()
-    const routes: ((sub: string) => Promise<Result>)[] = [sub => rig.cli(sub), sub => rig.ws(sub), sub => rig.ws(sub, { type: "delegate" })]
+    const routes: ((sub: string) => Promise<Result>)[] = [sub => rig.cli(sub), sub => rig.ws(sub), sub => rig.delegate(sub)]
     rig.onRequest = request => {
       if (request.action.sub === "status") request.conn.socket.write(ok(request))
       else if (request.action.sub === "refuse") request.conn.socket.write(frame({ id: request.id, result: { success: false, error: "bad key" } }))
@@ -256,7 +281,7 @@ describe.skipIf(process.platform !== "darwin")("daemon connection to the helper"
     await setup()
     expect((await rig.cli("status")).success).toBe(true)
     writeFileSync(join(rig.dir, "dead"), "")
-    for (const send of [() => rig.cli("start"), () => rig.ws("start"), () => rig.ws("start", { type: "delegate" })]) {
+    for (const send of [() => rig.cli("start"), () => rig.ws("start"), () => rig.delegate("start")]) {
       expect(await send()).toEqual({ success: false, code: "bridge_lost", error: "bridge connection lost" })
     }
   }, 40_000)

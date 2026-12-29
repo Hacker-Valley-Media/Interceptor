@@ -1,4 +1,5 @@
 import type { ConnectionSnapshot } from "./background/transport"
+import type { AppStatus, SetupAnswer } from "../../shared/setup-apps"
 
 const DOWNLOAD_URL = "https://github.com/Hacker-Valley-Media/Interceptor/releases/latest"
 
@@ -33,20 +34,181 @@ export function renderConnectionHealth(health: HTMLElement, snapshot: Connection
   const hostMissing = snapshot.nativeError?.toLowerCase().includes("specified native messaging host not found")
   title.textContent = hostMissing
     ? "Interceptor may not be installed"
-    : "Interceptor daemon is not healthy"
+    : "Interceptor is not answering"
   const detail = document.createElement("p")
   detail.className = "connection-detail"
   detail.textContent = hostMissing
     ? "Install or repair the desktop package, then reopen this popup."
-    : "Start Interceptor by running any interceptor command, then reopen this popup."
+    // Chrome and Brave start it through the extension. Safari has no way to.
+    : location.protocol === "safari-web-extension:"
+    ? "Safari cannot start it. Open Chrome or Brave with the Interceptor extension once, then come back here."
+    : "It starts together with your browser. Quit the browser and open it again, then come back here. If this message stays, install Interceptor again."
   health.append(title, detail)
   if (!hostMissing) return
+  health.appendChild(downloadLink())
+}
+
+function downloadLink(): HTMLAnchorElement {
   const link = document.createElement("a")
   link.href = DOWNLOAD_URL
   link.target = "_blank"
   link.rel = "noopener noreferrer"
   link.textContent = "Download latest Interceptor"
-  health.appendChild(link)
+  return link
+}
+
+// --- the AI apps on this computer, and one button for what an app is missing ---
+
+function element<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text = ""): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag)
+  if (className) el.className = className
+  el.textContent = text
+  return el
+}
+
+const names = (list: string[]): string => list.length > 1 ? `${list.slice(0, -1).join(", ")} and ${list.at(-1)}` : list.join("")
+
+/** Skills of the person's own stay theirs; when others of ours are beside them, those are there. */
+const skillsAreThere = (app: AppStatus): boolean => app.skills?.state === "there" || (app.skills?.state === "yours" && app.skills.there > 0)
+
+export type PartView = { name: string; mark: "ready" | "missing" | "own" | "stuck"; text: string }
+
+/** The two parts of an app, each with its own state. Only what is really there is called ready. */
+export function partsOf(app: AppStatus): PartView[] {
+  const parts: PartView[] = [], own = app.skills?.yours.length ?? 0
+  if (app.mcp) {
+    const [mark, text] = ({ there: ["ready", "Ready"], missing: ["missing", "Missing"], yours: ["own", "Your own"], unreadable: ["stuck", "Cannot be read"] } as const)[app.mcp.state]
+    parts.push({ name: "Tools (MCP)", mark, text })
+  }
+  if (app.skills) {
+    const [mark, text] = skillsAreThere(app) ? ["ready", own ? `Ready, ${own} your own` : "Ready"] as const
+      : ({ there: ["ready", "Ready"], missing: ["missing", "Missing"], yours: ["own", "Your own"], unavailable: ["stuck", "Not in this copy"] } as const)[app.skills.state]
+    parts.push({ name: app.skills.onlyIn ? `Skills (${app.skills.onlyIn})` : "Skills", mark, text })
+  }
+  return parts
+}
+
+export type Pressed = { before: AppStatus; result: SetupAnswer["result"] }
+
+/** What a press came to, app by app: what was missing before, and what is really there now. An answer alone proves nothing. */
+export function outcome(pressed: Pressed[], now: AppStatus[] | undefined): string[] {
+  const reopen: string[] = []
+  const lines = pressed.map(({ before, result }) => {
+    // With no list: how the command itself found the app right after its install.
+    const app = now?.find((other) => other.id === before.id) ?? result?.app, said: string[] = []
+    if (!app) {
+      if (result?.added?.length) reopen.push(before.label)
+      return `${before.label}: It is not known whether that worked.`
+    }
+    const there = { tools: app.mcp?.state === "there", skills: skillsAreThere(app) }
+    // One skill of the person's own does not make the missing ones theirs.
+    const own = { tools: app.mcp?.state === "yours", skills: app.skills?.state === "yours" }
+    const wanted = (["tools", "skills"] as const).filter((part) => (part === "tools" ? before.mcp : before.skills)?.state === "missing")
+    const added = wanted.filter((part) => there[part]), left = wanted.filter((part) => !there[part] && !own[part])
+    const kept = (["tools", "skills"] as const).filter((part) => own[part] || (part === "skills" && app.skills?.yours.length))
+    const someSkills = left.includes("skills") && !!app.skills?.there, none = left.filter((part) => part !== "skills" || !someSkills)
+    if (added.length) said.push(`${added[0] === "tools" ? "Tools" : "Skills"}${added[1] ? " and skills" : ""} added.`)
+    if (none.length) said.push(`The ${names(none)} could not be added${app.mcp?.state === "unreadable" ? ", because its settings file could not be read" : ""}.`)
+    if (someSkills) said.push("Not all skills could be added.")
+    if (added.length || (app.skills?.there ?? 0) > (before.skills?.there ?? 0)) reopen.push(before.label)
+    if (kept.length) said.push(`Your own ${names(kept)} stay.`)
+    return `${before.label}: ${said.join(" ") || "Nothing had to be added."}`
+  })
+  // "ChatGPT and Codex" is one row and two apps.
+  const apps = reopen.flatMap((label) => label.split(" and "))
+  if (apps.length) lines.push(`Now quit ${names(apps)} and open ${apps.length > 1 ? "them" : "it"} again.`)
+  else if (!now) lines.push("Close this window, open it again and look at the list.")
+  return lines
+}
+
+/** The next answer that is not "connecting". A connection that was lost is made again by itself, and nothing but the question is repeated. */
+async function settled(ask: () => Promise<SetupAnswer>, tries = 20, wait = 500): Promise<SetupAnswer> {
+  for (let left = tries; ; left -= 1) {
+    const answer = await ask()
+    if (answer.state !== "connecting" || left <= 1) return answer
+    await new Promise((resolve) => setTimeout(resolve, wait))
+  }
+}
+
+const askBackground = async (install?: string): Promise<SetupAnswer> => {
+  try { return await chrome.runtime.sendMessage({ type: "interceptor_setup", install }) as SetupAnswer ?? { state: "none" } } catch { return { state: "none" } }
+}
+
+/** `notes`: what the last press came to. They are shown whatever became of the list, for they say what to quit and reopen. */
+export function renderSetup(box: HTMLElement, answer: SetupAnswer, notes: string[] = [], ask = askBackground, wait = 500): void {
+  box.replaceChildren()
+  box.hidden = answer.state === "none" && !notes.length
+  if (box.hidden) return
+  box.append(element("h2", "", "Your AI apps"))
+  renderList(box, answer, ask, wait)
+  const done = element("div", "setup-done")
+  done.setAttribute("role", "status")
+  done.append(...notes.map((note) => element("p", "", note)))
+  box.append(done)
+}
+
+function renderList(box: HTMLElement, answer: SetupAnswer, ask: typeof askBackground, wait: number): void {
+  const say = (text: string) => box.append(element("p", "setup-note", text))
+  if (answer.state === "connecting" || answer.state === "none") return say("The list is not here yet. Close this window, wait a moment and open it again.")
+  if (answer.state === "old") {
+    say("Interceptor on this computer is older than this extension. Update it, then you can add it to your AI apps here.")
+    box.append(downloadLink())
+    return
+  }
+  if (answer.state === "unconfirmed") return say("Interceptor could not make sure yet that this is your own browser. Quit the browser and open it again, then come back here.")
+  if (answer.state === "unavailable") return say("This copy of Interceptor is not complete, so it cannot be added to your AI apps. Install Interceptor again.")
+  const apps = answer.result?.apps
+  if (!apps) return say("Your AI apps could not be read. Close this window and open it again.")
+  if (!apps.length) return say("No AI app was found. Open Claude, ChatGPT or another one once, then come back here.")
+  say("An AI app needs two things to work with Interceptor: its tools (MCP) and its skills.")
+  for (const app of apps) {
+    const row = element("div", "app")
+    row.append(element("strong", "", app.label))
+    for (const { name, mark, text } of partsOf(app)) {
+      const part = element("div", "part")
+      part.dataset.mark = mark
+      part.append(element("span", "", name), element("span", "part-state", text))
+      row.append(part)
+    }
+    box.append(row)
+  }
+  const lacking = apps.filter((app) => app.missing)
+  if (!lacking.length) return
+  const add = element("button", "add", "Add what is missing")
+  add.addEventListener("click", (event) => { if (event.isTrusted && !add.disabled) void press() })
+  box.append(add)
+
+  async function press(): Promise<void> {
+    add.disabled = true
+    const pressed: Pressed[] = []
+    // One app at a time, and each is sent once. After an answer that was lost the connection has to be there again first.
+    for (const before of lacking) {
+      add.textContent = `Adding to ${before.label}…`
+      if (pressed.length && !pressed.at(-1)!.result) await settled(() => ask(), 20, wait)
+      pressed.push({ before, result: (await ask(before.id)).result })
+    }
+    const after = await settled(() => ask(), 20, wait)
+    renderSetup(box, after, outcome(pressed, after.result?.apps), ask, wait)
+  }
+}
+
+const setupEl = document.getElementById("setup") ?? document.createElement("section")
+
+/** After the look at the connection, not beside it: one that comes late still gets its list, or a word why there is none. */
+async function refreshSetup(): Promise<void> {
+  let answer = await settled(askBackground)
+  // A browser that has just started is confirmed a moment after it is connected.
+  for (let left = 6; answer.state === "unconfirmed" && left > 0; left -= 1) {
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    answer = await askBackground()
+  }
+  if (healthEl.dataset.state !== "connected") {
+    // Not connected at all: the box above this one says so, and what helps.
+    if (answer.state === "connecting") return
+    // It came after that box had given up.
+    if (answer.state !== "none") await refreshConnectionHealth()
+  }
+  renderSetup(setupEl, answer)
 }
 
 export function terminalConnectionSnapshot(snapshot: ConnectionSnapshot, finalAttempt: boolean): ConnectionSnapshot {
@@ -82,7 +244,7 @@ async function refreshConnectionHealth(): Promise<void> {
   }
 }
 
-void refreshConnectionHealth()
+void refreshConnectionHealth().then(refreshSetup)
 
 const input = document.getElementById("contextId") as HTMLInputElement
 const saveBtn = document.getElementById("save") as HTMLButtonElement
@@ -139,7 +301,7 @@ if (hasTabGroups) {
   const colorSelect = document.createElement("select")
   colorSelect.id = "brandColor"
   colorSelect.style.cssText =
-    "width:100%;margin-top:6px;padding:6px 8px;border:1px solid #ccc;border-radius:6px;font-size:13px;"
+    "width:100%;margin-top:6px;padding:6px 8px;border:1px solid var(--edge);border-radius:6px;font-size:13px;"
   for (const c of COLORS) {
     const opt = document.createElement("option")
     opt.value = c
@@ -154,7 +316,7 @@ if (hasTabGroups) {
   const brandSave = document.createElement("button")
   brandSave.id = "brandSave"
   brandSave.textContent = "Save label"
-  brandSave.style.cssText = "background:#0071e3;color:#fff;"
+  brandSave.style.cssText = "background:var(--blue);color:#fff;"
   brandRow.appendChild(brandSave)
   wrap.appendChild(brandRow)
 
@@ -249,7 +411,7 @@ if (hasTabGroups) {
   lcWrap.appendChild(purgeRow)
 
   const purgeHint = document.createElement("div")
-  purgeHint.style.cssText = "margin-top:4px;font-size:11px;color:#888;line-height:1.35;"
+  purgeHint.style.cssText = "margin-top:4px;font-size:11px;color:var(--muted);line-height:1.35;"
   purgeHint.textContent =
     "Closes every tab in an idle Interceptor group, including tabs with unsaved form input and a window's last tab, so the group disappears from the tab strip. Waits while you are looking at one of its tabs or one is playing sound. Needs an idle window above 0."
   lcWrap.appendChild(purgeHint)
@@ -259,7 +421,7 @@ if (hasTabGroups) {
   const lcSave = document.createElement("button")
   lcSave.id = "lcSave"
   lcSave.textContent = "Save lifecycle"
-  lcSave.style.cssText = "background:#0071e3;color:#fff;"
+  lcSave.style.cssText = "background:var(--blue);color:#fff;"
   lcRow.appendChild(lcSave)
   lcWrap.appendChild(lcRow)
 

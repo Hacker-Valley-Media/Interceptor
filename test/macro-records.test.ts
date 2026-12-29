@@ -184,6 +184,9 @@ describe("masking", () => {
     ]) expect(maskUrl(same)).toBe(same)
   })
 
+  /** JSON packed as text inside JSON, `depth` levels in all. */
+  const packed = (o: object, depth: number): string => depth === 1 ? JSON.stringify(o) : JSON.stringify({ body: packed(o, depth - 1) })
+
   test("text: fields, JSON, cookie lines, bearer values and known keys; ordinary words stay", () => {
     for (const [text, want] of [
       ["password: hunter22, next", "password: [masked], next"],
@@ -192,6 +195,11 @@ describe("masking", () => {
       // JSON in a JSON string, with a quote and with a backslash in the value.
       [JSON.stringify(JSON.stringify({ token: 'pre"suffix-stays-hidden', page: 2 })), '"{\\"token\\":\\"[masked]\\",\\"page\\":2}"'],
       [JSON.stringify(JSON.stringify({ token: "ends\\", page: 2 })), '"{\\"token\\":\\"[masked]\\",\\"page\\":2}"'],
+      // Three levels deep, and two levels in the output of a step with --json, which is a level of its own.
+      [packed({ row: 1, password: 'pre"suffix-stays-hidden', page: 2 }, 3), packed({ row: 1, password: "[masked]", page: 2 }, 3)],
+      [JSON.stringify({ success: true, data: packed({ api_key: "abc d", page: 2 }, 2) }), JSON.stringify({ success: true, data: packed({ api_key: "[masked]", page: 2 }, 2) })],
+      [packed({ cookie: "a=b; c=d", authorization: "Basic abc" }, 6), packed({ cookie: "[masked]", authorization: "[masked]" }, 6)],
+      ['{\\\"token\\\":\\\"cut sho', '{\\\"token\\\":\\\"[masked]\\\"'],
       ["Cookie: a=b; c=d\nHost: x", "Cookie: [masked]\nHost: x"],
       ["Authorization: Basic abc", "Authorization: [masked]"],
       ["sent Bearer abc123def456", "sent Bearer [masked]"],
@@ -208,7 +216,8 @@ describe("masking", () => {
 
   test("a page that wants to be slow is masked in time", () => {
     const start = performance.now()
-    for (const hostile of ["a.", "token", "a", "/", "\\\"", "eyJ", "'", "https://"]) maskSecrets(hostile.repeat(Math.ceil(20_000 / hostile.length)))
+    for (const hostile of ["a.", "token", "a", "/", "\\\"", "eyJ", "'", "https://", "\\", 'token\\\\\\":\\\\\\"x', 'token\\\\\\"']) maskSecrets(hostile.repeat(Math.ceil(20_000 / hostile.length)))
+    for (const before of ["", "token", 'token\\\\\\":', 'token\\\\\\":\\\\\\"']) maskSecrets(before + "\\".repeat(50_000) + '"x')
     expect(performance.now() - start).toBeLessThan(2000)
   })
 })

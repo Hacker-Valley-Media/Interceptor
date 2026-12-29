@@ -4,9 +4,11 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test"
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
 import { EVENTS_PATH } from "../shared/platform"
-import { buildPlan, readMonEvents, renderSession } from "../cli/commands/monitor"
+import { buildPlan, leftOutNote, readMonEvents, renderSession, withoutMaskedKeystrokes } from "../cli/commands/monitor"
 import { firstPlanProblem, planProblems } from "../shared/plan-safety"
 import { splitLine } from "../shared/plan-words"
+
+if (!EVENTS_PATH.includes("interceptor-test-log-")) throw new Error("these tests delete the event log: start them in the repository root, where bunfig.toml gives them one of their own")
 
 let backup: string | null = null
 beforeAll(() => { if (existsSync(EVENTS_PATH)) backup = readFileSync(EVENTS_PATH, "utf-8") })
@@ -63,6 +65,33 @@ describe("steps a replay can act on", () => {
   })
 })
 
+describe("radio buttons and tick boxes", () => {
+  const box = (event: string, r: string, n: string, v?: string, more = {}) => ({ event, r, n, ...(v === undefined ? {} : { v }), ...more })
+  const after = (...events: Array<Record<string, unknown>>) => { fixture([start, ...events, stop]); return steps(buildPlan("pe")).slice(2) }
+
+  test("a click that set one is the whole step, also when the page changed in between", () => {
+    expect(after(
+      box("click", "radio", "Large"), box("input", "radio", "Large", "l"), box("change", "radio", "Large", "true"),
+      box("click", "checkbox", "Agree"), { event: "mut" }, box("input", "checkbox", "Agree", "yes"), box("change", "checkbox", "Agree", "true"),
+      box("click", "switch", "Wifi"), box("input", "switch", "Wifi", "on"), box("change", "switch", "Wifi", "false"),
+    )).toEqual(['interceptor click "radio:Large"', 'interceptor click "checkbox:Agree"', "interceptor wait-stable", 'interceptor click "switch:Wifi"'])
+  })
+
+  test("with no click on that control before it, the state is set with check", () => {
+    const click = { tr: false }
+    expect(after(
+      box("click", "checkbox", "Agree", undefined, click), box("input", "checkbox", "Agree", "yes"), box("change", "checkbox", "Agree", "true"),
+      box("click", "checkbox", "News"), box("change", "checkbox", "Terms", "false"),
+      { event: "change", r: "checkbox", n: "", ref: "e7", v: "true" },
+    )).toEqual(['interceptor check "checkbox:Agree" true', 'interceptor click "checkbox:News"', 'interceptor check "checkbox:Terms" false', 'interceptor check "e7" true'])
+  })
+
+  test("a text field that holds the word true is still typed into", () => {
+    expect(after(box("click", "textbox", "Answer"), box("input", "textbox", "Answer", "true"), box("change", "textbox", "Answer", "true")))
+      .toEqual(['interceptor click "textbox:Answer"', 'interceptor type "textbox:Answer" "true"'])
+  })
+})
+
 describe("what a replay refuses to guess", () => {
   test("a masked field becomes a manual-input line that stops the replay, and its value and keystrokes are not in the plan or the listing", () => {
     // An older recording: the typed characters were recorded as key events.
@@ -78,6 +107,30 @@ describe("what a replay refuses to guess", () => {
     expect(renderSession("pe")).not.toContain("hunter2")
     expect(firstPlanProblem(plan, "macro", "macro 'x'")).toContain("line")
     expect(planProblems(plan, "recorded").map(p => p.kind)).toEqual(["manual"])
+  })
+
+  test("a page's one-key shortcut beside a hidden field without a name stays, and an older recording says how many keys it left out", () => {
+    // The recorder writes nothing of the key in the hidden field, and says so with every key.
+    const pressed = (kc: string | undefined, more = {}) => ({ event: "key", r: "textbox", ref: "e9", ...(kc ? { kc } : {}), ...more }), hidden = { event: "input", r: "textbox", ref: "e4", v: "***1***" }
+    fixture([start, pressed("j", { safe: true }), pressed(undefined, { ref: "e4", safe: true }), hidden, pressed("/", { safe: true }), stop])
+    expect(steps(buildPlan("pe")).filter(l => l.includes("keys"))).toEqual(['interceptor keys "j"', 'interceptor keys "/"'])
+    expect(buildPlan("pe") + renderSession("pe")).not.toContain("left out")
+    // Without that word it could be the hidden value: h is.
+    fixture([start, pressed("j"), pressed("h", { ref: "e4" }), hidden, pressed("Control+s"), stop])
+    const plan = buildPlan("pe")
+    expect(steps(plan).filter(l => l.includes("keys"))).toEqual(['interceptor keys "Control+s"'])
+    for (const text of [plan, renderSession("pe")]) expect(text).toContain("2 typed keys left out: this recording does not tell whether they were part of a hidden value")
+    expect(planProblems(plan, "recorded").map(p => p.kind)).toEqual(["manual"])
+    // One key that says it is safe does not vouch for the next.
+    fixture([start, pressed("j", { safe: true }), pressed("h", { ref: "e4" }), hidden, stop])
+    expect(readMonEvents("pe").filter(e => e.event === "key").map(e => e.kc)).toEqual(["j", undefined])
+  })
+
+  test("a hidden field in one recording takes nothing out of another", () => {
+    const key = { event: "key", r: "textbox", kc: "j" }, hidden = { event: "input", r: "textbox", v: "***1***" }
+    const read = withoutMaskedKeystrokes([{ ...hidden, sid: "a" }, { ...key, sid: "a" }, { ...key, sid: "b" }])
+    expect(read.map(e => e.kc)).toEqual([undefined, undefined, "j"])
+    expect([leftOutNote(read)?.slice(0, 20), leftOutNote(read.slice(2))]).toEqual(["1 typed key left out:", undefined].map(s => s?.slice(0, 20)))
   })
 
   test("a value that starts with a dash is typed after --, which the runner reads as text even when it spells a flag", () => {

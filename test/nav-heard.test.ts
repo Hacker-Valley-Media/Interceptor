@@ -5,7 +5,7 @@
 // tab's document has arrived and been parsed. test/nav-status.test.ts
 // is 2.1.30's own test file, unchanged, and covers everything else about the handler.
 import { describe, expect, test } from "bun:test"
-import { createNavHeard, handleNavStatus, registerNavStatus } from "../extension/src/background/nav-status"
+import { createNavHeard, createNavStatus, handleNavStatus, registerNavStatus } from "../extension/src/background/nav-status"
 
 const NONE = "00000000000000000000000000000000"
 const frame = (url: string, documentId?: string, tabId = 7) => ({ tabId, frameId: 0, url, ...(documentId ? { documentId } : {}) })
@@ -268,6 +268,50 @@ describe("nav_status with no request record", () => {
   })
 })
 
+describe("nav_status with the finished request record of the page before", () => {
+  /** Tab 7 holds a page that came from the network: its request was answered, it arrived and was parsed. */
+  const ask = async (then: (h: ReturnType<typeof createNavHeard>) => void, during: (h: ReturnType<typeof createNavHeard>) => void, settledOn: "dom" | "timeout" = "dom") => {
+    const previous = (globalThis as any).chrome
+    ;(globalThis as any).chrome = { tabs: { get: async () => ({ status: "complete" }) }, webNavigation: { getFrame: async () => ({ errorOccurred: false }) } }
+    const nav = createNavStatus(), h = createNavHeard()
+    nav.requestStarted({ tabId: 7, requestId: "1", url: "http://a.test/" }); h.navigationStarted(frame("http://a.test/"))
+    nav.responseStarted({ tabId: 7, requestId: "1", url: "http://a.test/", statusCode: 200 })
+    h.navigationCommitted(frame("http://a.test/", "D1")); h.documentParsed(frame("http://a.test/", "D1"))
+    then(h)
+    const polled: (boolean | undefined)[] = []
+    try {
+      const { data } = await handleNavStatus({ type: "nav_status", wait: 5000 }, 7, { state: nav.get, heard: h,
+        waitForTabLoad: (async (_tab: number, _ms?: number, _nav?: unknown, poll?: () => Promise<boolean>) => {
+          polled.push(await poll?.()); during(h); polled.push(await poll?.())
+          return { ready: true, elapsed: 5, settledOn }
+        }) as never })
+      return { data: data as { inFlight: boolean; navigated: boolean; timedOut?: boolean }, polled }
+    } finally { (globalThis as any).chrome = previous }
+  }
+
+  test("a page a service worker supplies makes no request: the navigation heard to start is waited for", async () => {
+    const answer = await ask((h) => h.navigationStarted(frame("http://a.test/orders")),
+      (h) => { h.navigationCommitted(frame("http://a.test/orders", "D2")); h.documentParsed(frame("http://a.test/orders", "D2")) })
+    expect(answer.polled).toEqual([false, true])
+    expect(answer.data).toMatchObject({ inFlight: false, navigated: true })
+  })
+
+  test("one that is still under way when the wait ends is said to have timed out", async () => {
+    const answer = await ask((h) => h.navigationStarted(frame("http://a.test/orders")), () => {}, "timeout")
+    expect(answer.polled).toEqual([false, false])
+    expect(answer.data).toMatchObject({ navigated: false, timedOut: true })
+  })
+
+  test("one that ended with a download or a 204, before the question or during it, is not a navigation", async () => {
+    const before = await ask((h) => { h.navigationStarted(frame("http://a.test/file")); h.navigationFailed(abort("http://a.test/file")) }, () => {})
+    expect(before.polled).toEqual([])
+    expect(before.data).toMatchObject({ inFlight: false, navigated: false })
+    const during = await ask((h) => h.navigationStarted(frame("http://a.test/file")), (h) => h.navigationFailed(abort("http://a.test/file")))
+    expect(during.polled).toEqual([false, true])
+    expect(during.data).toMatchObject({ inFlight: false, navigated: false })
+  })
+})
+
 describe("registerNavStatus, and the registered handler", () => {
   const event = () => {
     const fns: ((...args: any[]) => void)[] = []
@@ -308,6 +352,30 @@ describe("registerNavStatus, and the registered handler", () => {
       expect((await handleNavStatus({ type: "nav_status", wait: 5000 }, tabId)).data).toEqual({ inFlight: false, navigated: false })
       expect(waitsEntered()).toBe(0)
       expect(Date.now() - started).toBeLessThan(80)
+    })
+  })
+
+  test("Chromium: a response and commit heard before the wait still need parsing", async () => {
+    await withBrowser({ webRequest: true, navigation: "all" }, async ({ wn, wr, waitsEntered }) => {
+      const tabId = 90227, url = "https://x.test/stream"
+      const page = frame(url, "STREAM", tabId), request = { tabId, requestId: "stream", url }
+      wn.onBeforeNavigate.fire(page)
+      wr.onBeforeRequest.fire(request)
+      wr.onResponseStarted.fire({ ...request, statusCode: 200 })
+      wn.onCommitted.fire(page)
+
+      const action = { type: "nav_status", wait: 40 }
+      const response = { inFlight: false, url, status: 200 }
+      expect((await handleNavStatus(action, tabId)).data)
+        .toEqual({ ...response, navigated: false, timedOut: true })
+
+      // Only the parsing event arrives during this wait. The tab keeps loading a resource.
+      later(20, () => wn.onDOMContentLoaded.fire(page))
+      expect((await handleNavStatus({ ...action, wait: 1000 }, tabId)).data)
+        .toEqual({ ...response, navigated: true })
+      expect((await handleNavStatus(action, tabId)).data)
+        .toEqual({ ...response, navigated: false })
+      expect(waitsEntered()).toBe(2)
     })
   })
 

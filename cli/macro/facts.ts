@@ -25,6 +25,10 @@ export type Facts = {
   shot?: Spot
   /** The tab a run that ended done opened. The next run closes it before it opens its own. */
   lastTab?: { tab: number; url: string; group?: string; context?: string }
+  /** The tab a run that failed or was stopped was in. `--from` goes on there and nowhere else. */
+  leftTab?: { tab: number; group?: string }
+  /** The browser it was recorded in, also one that has no name and so is not in the macro. */
+  recordedIn?: string
 }
 
 const factsPath = (name: string): string => join(macrosDir(), `${name}.json`)
@@ -32,7 +36,7 @@ const picturePath = (name: string): string => join(macrosDir(), `${name}.jpg`)
 
 export function readFacts(name: string): Facts {
   let saved: Partial<Facts> = {}
-  try { saved = JSON.parse(readFileSync(factsPath(name), "utf8")) } catch {}
+  try { saved = JSON.parse(readFileSync(factsPath(name), "utf8")) ?? {} } catch {}
   return { ...saved, uses: Number.isSafeInteger(saved.uses) ? saved.uses! : 0, tried: saved.tried === true }
 }
 
@@ -60,6 +64,8 @@ export function ranWords(f: Pick<Facts, "tried" | "lastRun" | "lastResult">, now
 export type Row = Facts & {
   name: string; title: string; app?: string; browser?: string; site?: string; startUrl?: string; steps: number; saved?: string
   keep: Level; inputs: MacroInput[]; asks: number; ran: string; picture?: string
+  /** Why the file cannot be read as steps. */
+  problem?: string
 }
 
 /** How much a run keeps when nobody says. A file that names no level is an older one or written by hand, and runs as it did: with its steps only. */
@@ -83,7 +89,11 @@ function row(name: string, site: string | undefined, file: MacroFile, facts: Fac
 /** Most used first, then the one that ran or was saved last. */
 export function macroRows(): Row[] {
   const out: Row[] = []
-  for (const m of listMacros()) { try { out.push(row(m.name, m.site, readMacroFile(readMacro(m.name)), readFacts(m.name))) } catch {} }
+  for (const m of listMacros()) {
+    const facts = readFacts(m.name)
+    try { out.push(row(m.name, m.site, readMacroFile(readMacro(m.name)), facts)) }
+    catch (err) { out.push({ ...facts, name: m.name, title: m.name, site: m.site, startUrl: m.startUrl, steps: m.steps, saved: m.saved, keep: "steps", inputs: [], asks: 0, ran: "Needs a look", problem: (err as Error).message }) }
+  }
   const last = (r: Row): string => r.lastRun ?? r.saved ?? ""
   return out.sort((a, b) => b.uses - a.uses || last(b).localeCompare(last(a)) || a.name.localeCompare(b.name))
 }

@@ -11,6 +11,9 @@ import { readFileSync } from "node:fs"
 
 type Action = { type: string; [key: string]: unknown }
 
+/** The most presses that one `keys --times` sends. */
+export const MAX_PRESSES = 100
+
 function coordinates(filtered: string[], flag: string): number[] {
   const parts = filtered[filtered.indexOf(flag) + 1]?.split(",").map(part => part.trim() ? Number(part) : NaN)
   if (parts?.length !== 2 || !parts.every(Number.isFinite)) {
@@ -129,8 +132,11 @@ export function parseActionsCommand(filtered: string[], positionalCount?: number
       }
     }
 
-    case "select":
+    case "select": {
+      const values = positionalCount !== undefined ? filtered.slice(2, positionalCount + 1) : filtered.slice(2)
+      if (values.length > 1) return { type: "select_options", ...parseElementTarget(filtered[1]), values }
       return { type: "select_option", ...parseElementTarget(filtered[1]), value: filtered[2] }
+    }
 
     case "focus":
       if (!filtered[1]) {
@@ -221,6 +227,17 @@ export function parseActionsCommand(filtered: string[], positionalCount?: number
     }
 
     case "keys": {
+      const flags = positionalCount !== undefined ? filtered.slice(positionalCount + 1) : filtered
+      // Sent one by one (cli/index.ts), so an extension of any version presses as often as asked.
+      const at = flags.indexOf("--times")
+      if (at >= 0) {
+        const times = Number(flags[at + 1])
+        if (!/^\d+$/.test(flags[at + 1] ?? "") || times < 1 || times > MAX_PRESSES) {
+          console.error(`error: keys --times takes a whole number from 1 to ${MAX_PRESSES}; nothing was pressed`)
+          process.exit(1)
+        }
+        return { ...parseActionsCommand(filtered.filter((_, i) => i !== filtered.length - flags.length + at && i !== filtered.length - flags.length + at + 1), positionalCount), times }
+      }
       if (hasTrustedFlag(filtered)) {
         const parts = filtered[1].split("+")
         const key = parts[parts.length - 1]

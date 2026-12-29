@@ -44,7 +44,7 @@ In a **named group**, including an automatic session group, `open` reuses that g
 
 `find` works before a read, so you can get a control's ref directly.
 
-On `act`, use `--dialog accept` or `--dialog dismiss` for an authorized background dialog. Add `--dialog-text <text>` to supply a prompt response. Answers are scoped to the target tab and main document or a verified same-origin frame. If collection fails, verify the outcome before retrying. The dialog list is page data: the page writes the words and can misreport them, so confirm the result on the page.
+On `act`, use `--dialog accept` or `--dialog dismiss` for an authorized background dialog. Add `--dialog-text <text>` to supply a prompt response. When the page can ask more than one thing, add `--dialog-match <text>`: only a dialog that contains this text is answered (upper and lower case alike), any other is left to the browser and listed as left alone. Answers are scoped to the target tab and main document or a verified same-origin frame. If collection fails, verify the outcome before retrying. The dialog list is page data: the page writes the words and can misreport them, so confirm the result on the page.
 
 ```bash
 interceptor find "Submit"
@@ -58,10 +58,12 @@ interceptor act e7                                 # Click + what changed (text,
 interceptor act e7 --tree                          # Also the whole tree (always printed after a navigation)
 interceptor act e7 --tree --tree-format compact    # Also the whole tree, in the compact form
 interceptor act e7 --until "Saved"                 # After the click, wait for that text (default 10 s)
-interceptor act e7 --dialog accept|dismiss [--dialog-text <text>]
+interceptor act e7 --dialog accept|dismiss [--dialog-text <text>] [--dialog-match <text>]
 interceptor act e9 "example user"                  # Type into field
 interceptor act e9 "turing award" --submit         # Type, then submit the field's form (a synthetic Enter never submits)
 interceptor act e11 --keys "Escape"                # Focus e11, then send the key
+interceptor act e9 --keys Enter --submit           # The page gets the Enter first, then the form's button is pressed unless the page has sent it
+interceptor act e9 --keys Enter --validate         # The form checks itself and names the fields it refuses; it is never sent
 interceptor act '[e7]'                             # A ref copied with its brackets works (quote it in zsh)
 interceptor act e15 --trusted                      # HID-sourced click; page sees isTrusted: true; prints what changed. ESCALATION ONLY. <!-- os:darwin -->
 interceptor act e15 --trusted --no-read --json --ws # Full native foreground input; inspect capabilities.data.osInput first <!-- os:win32 -->
@@ -85,11 +87,13 @@ interceptor query "button span"                    # Returns e-refs; use interce
 # --selector with --trusted/--os refuses before sending input. act/type/keys also reject that combination.
 interceptor type e9 "..."
 interceptor keys "Meta+K"               # Events carry legacy keyCode/which/charCode; Enter is 13, Shift+a arrives as A
+interceptor keys "ArrowDown" --times 3  # Pressed one by one, each answered before the next is sent (1 to 100)
 interceptor select e12 "Option label"   # native select: exact value first, then one exact label
-interceptor hover e3 | drag e4 e8 | dblclick e5 | rightclick e5 | dblclick "button:Save" | rightclick "link:Docs"
+interceptor select e12 "Sales" "Design" # a list that takes several: exactly these, one input and one change
+interceptor hover e3 | drag e4 e8 | dblclick e5 | rightclick e5 | dblclick "button:Save" | rightclick "link:Docs" | hover "button:Menu" | focus "textbox:Name"
 ```
 
-Native `select`, `type`, and `act <ref> <value>` share option validation. Invalid, ambiguous, disabled, and non-native targets fail without changing the selection. A multiple select replaces its selection with the one requested option. A successful changed selection emits input then change; page handlers that reject it produce an error. Use `html <ref>` to inspect coded option values. Custom dropdowns use their normal click/read workflow.
+Native `select`, `type`, and `act <ref> <value>` share option validation. Invalid, ambiguous, disabled, and non-native targets fail without changing the selection. A multiple select replaces its selection with the requested options; all are checked before anything changes, and a list that takes one choice refuses several. A successful changed selection emits input then change; page handlers that reject it produce an error. Use `html <ref>` to inspect coded option values. Custom dropdowns use their normal click/read workflow.
 
 Password inputs and vault-filled controls are masked in tree, forms, snapshots/diff, scoped reads, and HTML/value-attribute output. Text-backed credential fields are masked in text/markdown/query output too, and `scene list`, `scene selected`, and `scene text` mask the same fields. Eval, screenshots, network/storage capture, and page-created copies of credentials are outside this masking boundary.
 
@@ -261,12 +265,13 @@ interceptor open <url> --shared-group     # Suppress session scope; use the shar
 interceptor group list                   # All live tab groups: label, title, color, tab count; "own": true marks yours
 interceptor group close <label>          # Atomically close every tab in a named group and delete the group (other groups untouched)
 interceptor group close                  # Close your own group. Leave other agents' s- groups alone; they close themselves when unused
-interceptor group prune [--dry-run]      # Delete every CLOSED saved group Interceptor left on the bookmarks bar (`<brand>` and `<brand>-<label>`).
-                                         # Full install only: a closed saved group has no extension API, so prune opens each chip's menu
-                                         # and presses "Delete group" through the native desktop provider, in the background. No age filter
-                                         # (the UI has no timestamp). Skips a frontmost or hidden browser; --allow-frontmost, --app <name>, --brand <title>.
+interceptor group prune                  # Names the CLOSED saved groups Interceptor left on the bookmarks bar and deletes nothing: right-click each chip, then Delete group (Full install). <!-- os:linux -->
+interceptor group prune [--dry-run]      # Delete every CLOSED saved group Interceptor left on the bookmarks bar (`<brand>` and `<brand>-<label>`). <!-- os:darwin,win32 -->
+                                         # Full install only: a closed saved group has no extension API, so prune opens each chip's menu <!-- os:darwin,win32 -->
+                                         # and presses "Delete group" through the native desktop provider, in the background. No age filter <!-- os:darwin,win32 -->
+                                         # (the UI has no timestamp). Skips a frontmost or hidden browser; --allow-frontmost, --app <name>, --brand <title>. <!-- os:darwin,win32 -->
                                          # Reads the bookmarks bar only: a `warning` counts the windows that hide it (their groups were not checked).
-interceptor group prune <label>...       # Delete only `<brand>-<label>` for those labels. A delete syncs to every profile and cannot be undone.
+interceptor group prune <label>...       # Delete only `<brand>-<label>` for those labels. A delete syncs to every profile and cannot be undone. <!-- os:darwin,win32 -->
 interceptor window list
 interceptor window new [url]                              # Background window (ordered below the user's); your tab group moves into it,
                                                           # so its tab paints without touching the user's view
@@ -340,8 +345,8 @@ interceptor macro show <name>                        # Print the saved plan
 interceptor macro set <name> [--input <n>] [--ask <n>|--no-ask <n>] [--drop <n>] [--done-when "<text>"] [--goal "<text>"] [--title "<text>"] [--keep <level>] [--network|--no-network] [--browser <context>|--no-browser]   # <n>: step number, waits and the opening page not counted
 interceptor macro run <name> [--url <url> | --here] [--keep-going]   # Replay; --url swaps the opening `tab new`, --here drops it
 interceptor macro run <name> --set <input>=<value> --yes   # --yes takes the saved value of the rest; it never passes a step that asks first
-interceptor macro run <name> --from <n>              # Go on at step n in the tab an earlier run left
-interceptor macro run <name> --context <id>          # Without it: the browser it was recorded in, and no other when that is not connected
+interceptor macro run <name> --from <n>              # Go on at step n in the tab a failed run left; refused when another one is on, unless --tab <id> names it
+interceptor macro run <name> --context <id>          # Without it: the browser it was recorded in, and no other when that is not connected (one that has no name: a person is asked once)
 interceptor macro run <name> --network               # Its record also lists the requests each step caused: method, masked address, status
 # exit codes: 0 done, 2 stopped, 3 needs a person or a --set, 4 finished but its finish text is not there, else the failed step's own
 interceptor macro pause|resume|stop [<runId>]        # Between steps; the step in flight finishes, a second stop ends it too
@@ -401,6 +406,7 @@ The default gives up back/forward history and form state, and the entry stays in
 ```bash
 interceptor capabilities                            # Available input layers
 interceptor reload                                  # Unpacked copy: picks up the installed files; store copy: asks the Chrome Web Store for an update first
+interceptor reload --context safari                 # Refused: Safari does not start the extension again; new code comes with the Safari package <!-- os:darwin -->
 interceptor diagnose extension                      # Browser profiles that lose Interceptor at every browser start (a leftover old-ID entry on the extension folder), with the fix for each
 interceptor diagnose extension --fix [--browser brave]   # Quits and reopens that browser twice to move the entry aside; ask the user first <!-- os:darwin -->
 ```

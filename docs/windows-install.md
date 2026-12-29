@@ -29,7 +29,7 @@ To do it by hand:
 
 `status` reports `mode: full` or `mode: browser-only`, depending on the edition. The daemon starts only when a CLI or approved browser-extension request needs it.
 
-Optional AI skills are bundled but not linked automatically:
+Optional AI skills are bundled but not linked automatically. Click the Interceptor icon in Chrome or Brave and press **Add what is missing** to add the skills and the MCP server to the AI apps on this computer, or run:
 
 ```powershell
 interceptor skills adopt

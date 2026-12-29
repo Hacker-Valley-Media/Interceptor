@@ -421,14 +421,12 @@ final class StreamDomain: DomainHandler, @unchecked Sendable {
             if let admitted { completion(admitted); return }
             guard let native else { completion(WireFormat.failure("provider_failed", "native media admission was not reserved")); return }
             do {
-                // A smaller movie at fewer frames: the recording copies the settings and puts its copy in
-                // force. The stream's own stay what they were, for the next recording of it.
-                let own = (native.1.width, native.1.height, native.1.minimumFrameInterval)
-                defer { (native.1.width, native.1.height, native.1.minimumFrameInterval) = own }
-                (native.1.width, native.1.height) = Self.movieSize(native.1.width, native.1.height, maxLongEdge: action["maxLongEdge"] as? Int)
-                if let fps = action["fps"] as? Int { native.1.minimumFrameInterval = CMTime(value: 1, timescale: Int32(fps)) }
+                // A smaller movie at fewer frames: the recording puts a copy of the settings in force, and the stream's
+                // own again when it ends.
+                let size = Self.movieSize(native.1.width, native.1.height, maxLongEdge: action["maxLongEdge"] as? Int)
+                let interval = (action["fps"] as? Int).map { CMTime(value: 1, timescale: Int32($0)) } ?? native.1.minimumFrameInterval
                 let media = try StreamMediaRecording(sid: session.sid, audio: action["recordAudio"] as? String ?? "none",
-                    source: native.2, stream: native.0, configuration: native.1,
+                    source: native.2, stream: native.0, configuration: native.1, size: size, interval: interval,
                     isCurrent: { [weak session] in session?.lock.withLock { session?.recordGeneration == generation && session?.retiring == false } ?? false },
                     onResolved: { [weak session] in
                         session?.lock.withLock { if session?.recordGeneration == generation { session?.recording = false; session?.recordGeneration = nil; session?.recordingStartTime = nil } }

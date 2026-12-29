@@ -37,13 +37,16 @@ pinning test files whenever you touch this surface.
    the result carries `groupWarning` (`groupWarningFor`). Never downgrade
    that to a console.warn — per-agent isolation consumers key off it.
 
-6. **One gate exemption: `tab switch` back to the user's tab.** The
+6. **Two gate exemptions.** *`tab switch` back to the user's tab:* the
    `tab_switch` handler records the window's active tab and the switching lane's group before activating the
    target, only when that tab is unmanaged (`switch-back.ts`); the dispatcher
    lets a `tab_switch` from the same group whose target is that recorded tab through the
    managed-group gate once (`consumeSwitchBack`), and skips the auto-target
-   persist for that call. No other action type gets the exemption, and a
-   managed prior is never recorded (it would overwrite the way back).
+   persist for that call. A managed prior is never recorded (it would overwrite
+   the way back). *`dialog_collect` with the id of the arming it belongs to:* the
+   page may have closed its tab after the action, so the answers are handed back
+   anyway (`holdsDialogAction`). No id, another id or another action is refused,
+   and that tab is not kept as the next target.
 
 7. **`window new` moves the caller's named group, never the default one.** A
    tab group lives in one window, and adding a tab to a group that lives
@@ -55,6 +58,7 @@ pinning test files whenever you touch this surface.
    `test/window-new-background.test.ts`.
 
 Tests that pin this: `extension/src/background/resolve-tab.test.ts`, `test/tab-switch-back.test.ts`
-(resolution precedence) and `test/tab-id-args.test.ts` (CLI arg forms). A
+(resolution precedence), `test/dialog-policy.test.ts` (the `dialog_collect` exemption)
+and `test/tab-id-args.test.ts` (CLI arg forms). A
 change that flips any invariant above must update both the tests and the
 "Tab group isolation" section of `ARCHITECTURE.md`.

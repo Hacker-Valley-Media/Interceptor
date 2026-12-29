@@ -6,7 +6,10 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
+import type { ClaudeWindow } from "./claude-window"
 
+/** Agents are looked for in the Applications folder too. This Mac's own apps are not there for any process of a bed. */
+const NO_APPS = join(import.meta.dir, "../helpers/no-apps.ts")
 const REPO = fileURLToPath(new URL("../..", import.meta.url))
 const CLI = join(REPO, "cli/index.ts"), DAEMON = join(REPO, "daemon/index.ts"), AGENT = join(REPO, "test/fixtures/live-moody-agent.ts")
 
@@ -37,6 +40,8 @@ export class Helper {
   awayMs = 4_000
   fault?: (sub: string, nth: number) => Fault | undefined
   onDaemonGone = () => {}
+  /** What the helper app is asked about the Claude app goes to this window. */
+  claude?: ClaudeWindow
   closed = false
   /** The last tap or change of agent, by the clock requests carry. */
   stoppedAt = 0
@@ -53,7 +58,7 @@ export class Helper {
   }
   get path() { return join(this.dir, "interceptor-bridge.sock") }
   count(sub: string) { return this.calls.filter(call => call.sub === sub).length }
-  states() { return this.calls.filter(call => call.sub === "state").map(call => ({ state: call.action.state as string, text: (call.action.text ?? "") as string })) }
+  states() { return this.calls.filter(call => call.sub === "state").map(call => ({ state: call.action.state as string, text: (call.action.text ?? "") as string, ...(call.action.need && { need: call.action.need as string }) })) }
   errors() { return this.states().filter(s => s.state === "error").map(s => s.text) }
 
   up() {
@@ -84,6 +89,10 @@ export class Helper {
   }
 
   private request(socket: any, action: any, reply: (reply: Reply) => void) {
+    if (this.claude && ["macos_tree", "macos_value"].includes(action.type)) {
+      this.claude.helper(action).then(data => reply({ success: true, data }), error => reply({ success: false, code: error.code, error: error.message }))
+      return
+    }
     if (action.type !== "macos_live") { this.calls.push({ sub: action.type, action }); reply({ success: true, data: { spoke: true } }); return }
     this.calls.push({ sub: action.sub, action })
     const fault = this.fault?.(action.sub, this.count(action.sub))
@@ -138,6 +147,8 @@ export class Helper {
   voice(on: boolean) { this.speak = on; this.push({ event: "voice", enabled: on }) }
   /** The person taps the key: stop. */
   tap() { this.stoppedAt = performance.now(); this.push({ event: "tap" }) }
+  /** What the button beside Live's words was for is done. */
+  button() { this.push({ event: "button" }) }
   /** The person holds the key and says nothing. */
   silence() { this.push({ event: "silence", seconds: 1 }) }
   /** The person holds the key and says something. */
@@ -158,6 +169,7 @@ export async function liveBed(modes: Record<string, string> = {}) {
   const env = {
     HOME: join(dir, "home"), TMPDIR: join(dir, "run"), INTERCEPTOR_TEMP: join(dir, "run"), INTERCEPTOR_BRIDGE_RUNTIME_DIR: join(dir, "bridge"),
     INTERCEPTOR_WS_PORT: String(port), INTERCEPTOR_NO_SKILLS_HINT: "1", PATH: `${join(dir, "bin")}:/usr/bin:/bin`, LC_ALL: "en_US.UTF-8",
+    BUN_OPTIONS: `--preload=${NO_APPS}`,
   }
   const helper = new Helper(join(dir, "bridge"))
   const read = (path: string) => { try { return readFileSync(join(dir, path), "utf-8") } catch { return "" } }
@@ -183,6 +195,8 @@ export async function liveBed(modes: Record<string, string> = {}) {
   return {
     dir, env, helper, cli, mode, agents, preload,
     /** The person's saved live settings. */
+    /** The Claude app is on this Mac. Its program is never started. */
+    installClaude: () => { const folder = join(dir, "home/Applications/Claude.app/Contents/MacOS"); mkdirSync(folder, { recursive: true }); script(join(folder, "Claude"), `touch '${join(dir, "claude-was-started")}'`) },
     save: (live: object) => { mkdirSync(join(dir, "home/.interceptor"), { recursive: true }); writeFileSync(settings, JSON.stringify({ live })) },
     saved: () => JSON.parse(readFileSync(settings, "utf-8")).live,
     log: () => read("run/interceptor-live.log"),

@@ -1,6 +1,6 @@
 import { chmodSync, existsSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import { spawn, spawnSync } from "node:child_process"
-import { randomBytes, timingSafeEqual } from "node:crypto"
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 import { win32 } from "node:path"
 
 export type PidState =
@@ -59,6 +59,22 @@ export function generateShutdownToken(): string {
 export function constantTimeTokenEquals(actual: unknown, expected: string): boolean {
   if (typeof actual !== "string" || !/^[0-9a-f]{64}$/.test(actual) || !/^[0-9a-f]{64}$/.test(expected)) return false
   return timingSafeEqual(Buffer.from(actual, "hex"), Buffer.from(expected, "hex"))
+}
+
+/**
+ * What a command on the WebSocket carries to show that its sender can read this account's lock file. Not the shutdown
+ * token itself: somebody else can hold the port while no daemon runs, and that token also opens the vault.
+ */
+export function wsCommandToken(shutdownToken: string): string {
+  return createHmac("sha256", shutdownToken).update("interceptor websocket command").digest("hex")
+}
+
+/**
+ * What a browser registers with to show that it runs our extension. The daemon gives it out over native messaging only,
+ * which Chrome opens for no other extension. It opens nothing else.
+ */
+export function browserProof(shutdownToken: string): string {
+  return createHmac("sha256", shutdownToken).update("interceptor browser proof").digest("hex")
 }
 
 type SyncCommandResult = {

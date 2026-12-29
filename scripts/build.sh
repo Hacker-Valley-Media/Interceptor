@@ -142,10 +142,20 @@ build_extension() {
   bun build extension/src/offscreen.ts --outfile=extension/dist/offscreen.js --target=browser "$EXT_DEFINE"
   bun build extension/src/popup.ts --outfile=extension/dist/popup.js --target=browser --format=iife "$EXT_DEFINE"
   cp extension/manifest.json extension/dist/
+  # Chrome goes on running the worker it has stored for as long as the file keeps its name, also when an update has
+  # replaced the file, so the name carries the version. The version and not the build: another name under the same
+  # version leaves a --load-extension copy with no worker at all.
+  local worker
+  worker="background-$(sed -nE 's/.*"version": *"([^"]+)".*/\1/p' extension/dist/manifest.json | head -1).js"
+  mv extension/dist/background.js "extension/dist/$worker"
+  sed -i.bak -E 's|("service_worker":[[:space:]]*)"[^"]+"|\1"'"$worker"'"|' extension/dist/manifest.json
+  rm -f extension/dist/manifest.json.bak
   # The manifest names this file; a missing or invalid schema stops Chrome from loading the extension.
   cp extension/managed-schema.json extension/dist/
   cp extension/offscreen.html extension/dist/
   cp extension/popup.html extension/dist/
+  # The popup's fonts, the same files as in assets/brand. A desktop app's copy of the extension shows no popup and goes without.
+  cp -R extension/fonts extension/dist/fonts
   rm -rf extension/dist/icons
   cp -R extension/icons extension/dist/icons
   # Tesseract.js OCR assets — bundled for offline, cross-platform pixel OCR
@@ -167,7 +177,7 @@ build_extension() {
   # end of release.sh used to notice. Run `bun install`.
   bun scripts/check-extension-code.ts extension/dist
   chmod 644 extension/dist/* 2>/dev/null || true
-  chmod -R u+rwX,go+rX extension/dist/icons extension/dist/tesseract 2>/dev/null || true
+  chmod -R u+rwX,go+rX extension/dist/icons extension/dist/fonts extension/dist/tesseract 2>/dev/null || true
 }
 
 build_extension_mv2() {
@@ -229,6 +239,7 @@ build_extension_safari() {
   cp extension/dist/inject-canvas.js extension/dist-safari/inject-canvas.js
   cp extension/dist/popup.js extension/dist-safari/popup.js
   cp extension/popup.html extension/dist-safari/popup.html
+  cp -R extension/fonts extension/dist-safari/fonts
   rm -rf extension/dist-safari/icons
   cp -R extension/icons extension/dist-safari/icons
   bun -e '
@@ -277,7 +288,7 @@ const manifest = {
 fs.writeFileSync("extension/dist-safari/manifest.json", JSON.stringify(manifest, null, 2) + "\n");
 '
   chmod 644 extension/dist-safari/* 2>/dev/null || true
-  chmod -R u+rwX,go+rX extension/dist-safari/icons 2>/dev/null || true
+  chmod -R u+rwX,go+rX extension/dist-safari/icons extension/dist-safari/fonts 2>/dev/null || true
 }
 
 # On a Mac the CLI is built without the white space in its source: it is read whole at every start, and this saves 1 to 2 ms

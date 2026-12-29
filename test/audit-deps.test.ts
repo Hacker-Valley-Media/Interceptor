@@ -129,12 +129,12 @@ describe.skipIf(process.platform === "win32")("dependency audit: sources", () =>
   afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
   let runs = 0
-  const audit = (answers: Record<string, unknown>, cached?: string) => {
-    const temp = join(dir, `temp-${runs++}`)
-    mkdirSync(join(temp, "interceptor-audit-github"), { recursive: true })
-    if (cached) writeFileSync(join(temp, "interceptor-audit-github", new Bun.CryptoHasher("sha256").update(cached).digest("hex") + ".json"), "null")
+  const audit = (answers: Record<string, unknown>, cached?: string, where = ".cache") => {
+    const home = join(dir, `home-${runs++}`)
+    for (const at of ["tmp", join(where, "interceptor-audit-github")]) mkdirSync(join(home, at), { recursive: true })
+    if (cached) writeFileSync(join(home, where, "interceptor-audit-github", new Bun.CryptoHasher("sha256").update(cached).digest("hex") + ".json"), "null")
     const run = Bun.spawnSync([process.execPath, "--preload", join(root, "test/fixtures/audit-deps-sources.ts"), join(root, "scripts/audit-deps.ts"), join(dir, "tree")], {
-      env: { ...process.env, TMPDIR: temp, PATH: `${join(dir, "bin")}:${process.env.PATH}`, GITHUB_TOKEN: "unused", AUDIT_CASE: JSON.stringify(answers) }, stdout: "pipe", stderr: "pipe",
+      env: { ...process.env, HOME: home, TMPDIR: join(home, "tmp"), PATH: `${join(dir, "bin")}:${process.env.PATH}`, GITHUB_TOKEN: "unused", AUDIT_CASE: JSON.stringify(answers) }, stdout: "pipe", stderr: "pipe",
     })
     return { code: run.exitCode, text: run.stdout.toString() + run.stderr.toString() }
   }
@@ -184,6 +184,10 @@ describe.skipIf(process.platform === "win32")("dependency audit: sources", () =>
     const { code, text } = audit({}, "repos/pub/hono/security-advisories?per_page=100&state=published")
     expect(text).toContain("INCOMPLETE: GitHub has nothing at repos/pub/hono/")
     expect(code).toBe(2)
+  }, 60_000)
+
+  test("an answer that somebody left in the temp folder is not read", () => {
+    expect(audit({}, "repos/pub/hono/security-advisories?per_page=100&state=published", "tmp").code).toBe(0)
   }, 60_000)
 
   test.each([

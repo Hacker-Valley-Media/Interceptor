@@ -88,6 +88,10 @@ describe("MacroRuns", () => {
     runs.register({ macro: "b", total: 3, group: "g" })
     expect(runs.poll("run1").wanted).toBe("stop")
     expect(runs.poll("run2").wanted).toBe("run")
+    // The daemon refuses what the first one still sends, also after it has said how it ended.
+    runs.finish("run1", "stopped")
+    expect(runs.get("run1")?.replaced).toBe(true)
+    expect(runs.get("run2")?.replaced).toBeUndefined()
   })
 
   test("a run pinned to a tab reserves its group, and a tab is pinned by one run only", () => {
@@ -105,6 +109,15 @@ describe("MacroRuns", () => {
     expect(runs.register({ macro: "b", total: 2, group: "g", tab: 12, context: "c2" }).macro).toBe("b")
     expect(runs.poll("run1").wanted).toBe("run")
     expect(() => runs.register({ macro: "c", total: 2, group: "g", context: "c2" })).toThrow("already running")
+  })
+
+  test("a run that names no browser may be in the same one, so it clashes with one that names it, whichever came first", () => {
+    for (const [first, second] of [[{ context: "c1" }, {}], [{}, { context: "c1" }]]) {
+      const { runs } = registry()
+      runs.register({ macro: "a", total: 2, group: "g", ...first })
+      expect(() => runs.register({ macro: "b", total: 2, group: "g", ...second })).toThrow("already running")
+      expect(runs.register({ macro: "c", total: 2, group: "h", ...second }).macro).toBe("c")
+    }
   })
 
   test("a silent run in another group is not revoked by a new run", () => {

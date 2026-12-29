@@ -317,6 +317,8 @@ export type ResolveOptions = {
   metaPath?: string
   /** Force the OS prompt even for ungated secrets (used by reveal + unlock). */
   alwaysGate?: boolean
+  /** Why the receiver may not be what it says. The person is then asked whatever the secret's own gate says, and reads it. */
+  doubt?: string
   /** Revalidate a retained native target after approval, before any vault read. */
   beforeRead?: () => Promise<void>
   /** Revalidate the destination after waiting out an expiring authenticator code. */
@@ -350,14 +352,18 @@ export async function resolveSecret(vault: Vault, name: string, target: SecretTa
   const checked = policy(meta)
   let gated = false
   // reveal is always gated, whatever the secret's own gate says.
-  const needsGate = opts.alwaysGate || target.kind === "reveal" || (meta.gate !== "none" && !isUnlocked(name))
+  const needsGate = opts.alwaysGate || opts.doubt !== undefined || target.kind === "reveal" || (meta.gate !== "none" && !isUnlocked(name))
   if (needsGate) {
     const res = await opts.gate({
-      reason: gateReason(name, target, opts.session),
+      reason: gateReason(name, target, opts.session) + (opts.doubt ? `. ${opts.doubt}` : ""),
       policy: meta.gate === "biometry" ? "biometry" : "any",
-      reuseSeconds: meta.reuseSeconds,
+      // An answer to another question is none to this one.
+      reuseSeconds: opts.doubt ? 0 : meta.reuseSeconds,
     })
-    if (!res.ok) throw new SecretError("gate_denied", res.error || `release of '${name}' was not approved`)
+    if (!res.ok) {
+      const error = res.error || `release of '${name}' was not approved`
+      throw new SecretError("gate_denied", opts.doubt ? `${opts.doubt} The person has to approve it: ${error}` : error)
+    }
     gated = true
   }
   let value: string | null

@@ -3,6 +3,8 @@
   {"where":"desktop engine","package":"ggml-org/llama.cpp","version":"b13004","id":"GHSA-8wwf-w4qm-gpqr","reason":"Fixed in b5662, which is an ancestor of the pin."},
   {"where":"desktop engine","package":"ggml-org/llama.cpp","version":"b13004","id":"GHSA-g4cc-763q-h9h6","reason":"The fix commit c33fe8b8 is an ancestor of the pin."},
   {"where":"desktop engine","package":"ggml-org/llama.cpp","version":"b13004","id":"GHSA-vgg9-87g3-85w8","reason":"The fix commit 26a48ad is an ancestor of the pin."},
+  {"where":"desktop engine","package":"ggml-org/llama.cpp","version":"b13004","id":"CVE-2026-155920","reason":"It is in the RPC server (ggml-rpc). We ship llama-server with the CPU backends only, and it gets no --rpc option."},
+  {"where":"desktop engine","package":"ggml-org/llama.cpp","version":"b13004","id":"CVE-2026-158483","reason":"It is in the RPC server (ggml-rpc). We ship llama-server with the CPU backends only, and it gets no --rpc option."},
   {"where":"desktop engine","package":"ggml-org/whisper.cpp","version":"b5454","id":"CVE-2026-150756","reason":"It is in whisper-server. We ship and run whisper-cli only."},
   {"where":"desktop provider","package":"bit-vec","version":"0.8.0","id":"GHSA-h4f4-f333-vh4h","reason":"Comes in through wry 0.57. It needs deserialize together with unsafe get_unchecked, and we call neither."},
   {"where":"desktop provider","package":"block-buffer","version":"0.12.1","id":"GHSA-5pq6-3fh2-3h7f","reason":"No fixed release. It needs code that calls an internal function on purpose, and ours does not."},

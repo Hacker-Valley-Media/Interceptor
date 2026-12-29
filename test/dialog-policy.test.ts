@@ -4,7 +4,7 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator"
 
 try { GlobalRegistrator.register() } catch { /* shared test DOM already registered */ }
 
-import { armDialogsInPage, createDialogLog, disarmDialogsInPage, handleDialogActions, holdsDialogAction, registerDialogRelay, relayDialogsInPage } from "../extension/src/background/dialog-policy"
+import { armDialogsInPage, createDialogLog, disarmDialogsInPage, handleDialogActions, holdsDialogAction, makeDialogCodes, registerDialogRelay, relayDialogsInPage } from "../extension/src/background/dialog-policy"
 import { formatDialogs } from "../cli/commands/compound"
 import { normalizeArgsSplit } from "../cli/normalize"
 
@@ -62,20 +62,23 @@ describe("the page-world arming", () => {
     expect(calls).toBe(0)
   })
 
-  test("accept answers OK, fills a prompt, and reports each call", () => {
-    const stop = listen()
-    armDialogsInPage("accept", null, EVENT, OFF, 60_000)
+  test("accept answers OK, fills a prompt, and reports each call with the code for just that", () => {
+    const stop = listen(), codes = makeDialogCodes()
+    armDialogsInPage("accept", null, EVENT, OFF, 60_000, Infinity, null, codes)
     expect(window.confirm("Delete Row A?")).toBe(true)
     expect(window.prompt("Your name?", "anon")).toBe("anon")
     expect(window.prompt("No default")).toBe("")
     window.alert("Heads up")
+    disarmDialogsInPage(OFF)
     stop()
     expect(reports.map(r => JSON.parse(r))).toEqual([
-      { kind: "confirm", message: "Delete Row A?", answer: true },
-      { kind: "prompt", message: "Your name?", answer: "anon" },
-      { kind: "prompt", message: "No default", answer: "" },
-      { kind: "alert", message: "Heads up", answer: null },
+      { i: 0, code: codes[0].confirm, kind: "confirm", message: "Delete Row A?", answer: true },
+      { i: 1, code: codes[1].prompt, kind: "prompt", message: "Your name?", answer: "anon" },
+      { i: 2, code: codes[2].prompt, kind: "prompt", message: "No default", answer: "" },
+      { i: 3, code: codes[3].alert, kind: "alert", message: "Heads up", answer: null },
+      { total: 4, code: codes[4].end },
     ])
+    expect(new Set(codes.flatMap(c => Object.values(c))).size).toBe(codes.length * 7)
   })
 
   test("--dialog-text is what a prompt gets; dismiss answers Cancel", () => {
@@ -84,6 +87,31 @@ describe("the page-world arming", () => {
     armDialogsInPage("dismiss", null, EVENT, OFF, 60_000)
     expect(window.confirm("Really?")).toBe(false)
     expect(window.prompt("Your name?", "anon")).toBeNull()
+  })
+
+  test("with words to match, only a dialog that has them is answered; the browser gets the rest, and each is reported", () => {
+    const stop = listen(), asked: string[] = []
+    window.confirm = m => { asked.push(`confirm ${m}`); return false }
+    window.prompt = m => { asked.push(`prompt ${m}`); return null }
+    window.alert = m => { asked.push(`alert ${m}`) }
+    armDialogsInPage("accept", "Sam", EVENT, OFF, 60_000, Infinity, "delete ROW", makeDialogCodes())
+    expect(window.confirm("Close your whole account?")).toBe(false)
+    expect(window.confirm("Delete row A?")).toBe(true)
+    expect(window.prompt("Your name?", "anon")).toBeNull()
+    expect(window.prompt("Type a name to delete row A")).toBe("Sam")
+    window.alert("Heads up")
+    window.alert("Will delete row A")
+    expect(window.confirm()).toBe(false)
+    stop()
+    expect(asked).toEqual(["confirm Close your whole account?", "prompt Your name?", "alert Heads up", "confirm undefined"])
+    expect(reports.map(r => JSON.parse(r)).map(r => [r.message, r.answer, r.leftAlone])).toEqual([
+      ["Close your whole account?", null, true], ["Delete row A?", true, undefined], ["Your name?", null, true],
+      ["Type a name to delete row A", "Sam", undefined], ["Heads up", null, true], ["Will delete row A", null, undefined], ["", null, true],
+    ])
+    disarmDialogsInPage(OFF)
+    window.confirm = () => true
+    armDialogsInPage("dismiss", null, EVENT, OFF, 60_000, Infinity, "delete row")
+    expect([window.confirm("Close?"), window.confirm("Delete row A?")]).toEqual([true, false])
   })
 
   test("disarming gives the page its own dialogs back, also after arming twice", () => {
@@ -119,17 +147,21 @@ describe("the page-world arming", () => {
   test("the relay forwards reports until the arming is taken out", () => {
     const sent: unknown[] = []
     ;(globalThis as { chrome?: unknown }).chrome = { runtime: { sendMessage: (m: unknown) => { sent.push(m); return Promise.resolve() } } }
-    armDialogsInPage("accept", null, EVENT, OFF, 60_000)
+    const codes = makeDialogCodes()
+    armDialogsInPage("accept", null, EVENT, OFF, 60_000, Infinity, null, codes)
     relayDialogsInPage(EVENT, OFF)
     window.confirm("one")
     disarmDialogsInPage(OFF)
     document.dispatchEvent(new CustomEvent(EVENT, { detail: "{}" }))
-    expect(sent).toEqual([{ type: "interceptor_dialog", record: JSON.stringify({ kind: "confirm", message: "one", answer: true }) }])
+    expect(sent.slice(0, 1)).toEqual([{ type: "interceptor_dialog", record: JSON.stringify({ i: 0, code: codes[0].confirm, kind: "confirm", message: "one", answer: true }) }])
+    expect(sent.some((m: any) => m.record === "{}")).toBe(false)
   })
 })
 
 // The real handler against a fake browser: `doc` is the document the tab shows, `step` runs before each injection lands.
 describe("the arming and its report", () => {
+  /** The codes the page was given last, and how many dialogs it has asked since. */
+  let codes: ReturnType<typeof makeDialogCodes>, count: number
   let doc: string | undefined, now: number, calls: string[], step: (func: Function) => unknown, closeTab: (id: number) => void, relayed: (message: unknown, sender: unknown) => void
   const realNow = Date.now
   let tab = 100
@@ -139,12 +171,14 @@ describe("the arming and its report", () => {
     ;(globalThis as any).chrome = {
       runtime: { onMessage: { addListener: (f: typeof relayed) => { relayed = f } } }, tabs: { onRemoved: { addListener: (f: typeof closeTab) => { closeTab = f } } },
       webNavigation: { getFrame: async () => ({ url: "https://a.test/", documentId: doc }) },
-      scripting: { executeScript: async ({ target, func }: any) => {
+      scripting: { executeScript: async ({ target, func, args }: any) => {
         calls.push(func.name)
         await step(func)
         const wanted = target.documentIds?.[0]
         if (wanted && wanted !== doc) throw new Error("No document with id " + wanted)
-        return [{ frameId: 0, result: true, documentId: doc }]
+        if (func === armDialogsInPage) { codes = args.at(-1); count = 0 }
+        const result = func === disarmDialogsInPage ? { now, end: codes && JSON.stringify({ total: count, code: codes[Math.min(count, codes.length - 1)].end }) } : true
+        return [{ frameId: 0, result, documentId: doc }]
       } },
     }
     registerDialogRelay()
@@ -152,7 +186,8 @@ describe("the arming and its report", () => {
   afterEach(() => { Date.now = realNow })
   const arm = (more: object = {}) => handleDialogActions({ type: "dialog_arm", policy: "accept", ...more }, tab) as Promise<any>
   const collect = (arming?: any) => handleDialogActions({ type: "dialog_collect", ...(arming ? { id: arming.data.id } : {}) }, tab) as Promise<any>
-  const asked = (message: string) => relayed({ type: "interceptor_dialog", record: JSON.stringify({ kind: "confirm", message, answer: true }) }, { tab: { id: tab }, frameId: 0 })
+  const says = (what: object) => relayed({ type: "interceptor_dialog", record: JSON.stringify(what) }, { tab: { id: tab }, frameId: 0 })
+  const asked = (message: string) => says({ i: count, code: codes[count++].confirm, kind: "confirm", message, answer: true })
   const record = (message: string) => ({ kind: "confirm", message, answer: true })
 
   test("the relay is in place before the page gets its answers, so a dialog raised at once is reported", async () => {
@@ -165,12 +200,37 @@ describe("the arming and its report", () => {
     armDialogsInPage("dismiss", null, EVENT, OFF, 60_000)
     disarmDialogsInPage(OFF)
     relayDialogsInPage(EVENT, OFF)
-    armDialogsInPage("accept", null, EVENT, OFF, 60_000)
+    armDialogsInPage("accept", null, EVENT, OFF, 60_000, Infinity, null, makeDialogCodes())
     expect(window.confirm("at once")).toBe(true)
     expect(sent).toHaveLength(1)
     disarmDialogsInPage(OFF)
     expect(window.confirm).toBe(native.confirm)
   })
+
+  test("words to match reach the page and are confirmed, and none at all are refused", async () => {
+    for (const match of ["", "  ", 7]) expect(await arm({ match })).toEqual({ success: false, error: "dialog_arm needs words to match" })
+    expect(calls).toEqual([])
+    const given: unknown[][] = [], { executeScript } = (globalThis as any).chrome.scripting
+    ;(globalThis as any).chrome.scripting.executeScript = (it: any) => { if (it.func === armDialogsInPage) given.push(it.args); return executeScript(it) }
+    const plain = await arm()
+    expect(plain.data.match).toBeUndefined()
+    await collect(plain)
+    const mine = await arm({ match: "Delete row" })
+    expect(mine.data.match).toBe(true)
+    expect(given.map(args => args.at(-2))).toEqual([null, "Delete row"])
+    await collect(mine)
+  })
+
+  test("a dialog the browser still shows holds the cleanup, and is listed all the same", async () => {
+    const mine = await arm({ match: "Delete row" })
+    const leftAlone = { kind: "confirm", message: "Close your whole account?", answer: null, leftAlone: true }
+    says({ i: count, code: codes[count++].confirmLeft, ...leftAlone })
+    step = () => new Promise(() => {})
+    const { success, data } = await collect(mine)
+    expect(success).toBe(true)
+    expect(data.dialogs).toEqual([leftAlone])
+    expect(data.cleanup).toContain("may still be open in the browser")
+  }, 10_000)
 
   test("a late collect leaves a newer arming alone, and so does one that was already under way", async () => {
     const old = await arm()
@@ -450,31 +510,94 @@ describe("the arming and its report", () => {
     expect(await collect(expired)).toEqual({ success: true, data: { dialogs: [record("in time")], cleanup: "dialog policy expired" } })
   })
 
-  test("dialogs over 20 are counted", async () => {
+  test("dialogs over 20 are counted, and that is no incomplete list", async () => {
+    live()
+    for (const n of [25, 100, 130]) {
+      const mine = await arm()
+      for (let i = 0; i < n; i++) window.confirm("m" + i)
+      const { dialogs, more, questions, ...rest } = (await collect(mine)).data
+      // Counting ends at 100.
+      expect([dialogs.length, more, questions, rest]).toEqual([20, Math.min(n, 100) - 20, Math.min(n, 100), n > 100 ? { uncounted: true } : {}])
+      expect(formatDialogs(dialogs, more, false, { all: true, questions, ...rest }).split("\n").slice(-2)).toEqual(n > 100
+        ? ["… at least 80 more, not listed", 'at least 100 questions got this answer; with --dialog-match "<words>" only those that have the words get it']
+        : [`… ${n - 20} more, not listed`, `${n} questions got this answer; with --dialog-match "<words>" only those that have the words get it`])
+    }
+  })
+
+  test("questions after the listed dialogs count as questions", async () => {
+    live()
     const mine = await arm()
-    for (let i = 0; i < 25; i++) asked("m" + i)
-    const { dialogs, more } = (await collect(mine)).data
-    expect([dialogs.length, more]).toEqual([20, 5])
-    expect(formatDialogs(dialogs, more).endsWith("\n… 5 more, not listed")).toBe(true)
+    for (let i = 0; i < 20; i++) window.alert("m" + i)
+    expect([window.confirm("Continue?"), window.confirm("Continue again?")]).toEqual([true, true])
+    expect((await collect(mine)).data).toMatchObject({ more: 2, questions: 2 })
+  })
+
+  // What a page can do to the reports. It is asked one question, which gets OK, and tries to make something else of it.
+  const wire = (change: (detail: any, pass: (d: object) => void) => void) => {
+    const own = document.dispatchEvent.bind(document)
+    let changed = 0, passing = false
+    document.dispatchEvent = (event: Event) => {
+      // The DOM of this test calls itself on the way up.
+      if (passing || !(event instanceof CustomEvent) || typeof event.detail !== "string") return own(event)
+      changed++
+      change(JSON.parse(event.detail), d => { passing = true; own(new CustomEvent(event.type, { detail: JSON.stringify(d) })); passing = false })
+      return true
+    }
+    return () => { delete (document as any).dispatchEvent; expect(changed).toBe(2) }
+  }
+  const yes = { kind: "confirm", message: "Send 5,000 dollars?", answer: true }
+  for (const [name, change, data] of [
+    ["says Cancel where OK was given", (d: any, pass: any) => pass({ ...d, answer: false }), { dialogs: [yes] }],
+    ["says it was left alone", (d: any, pass: any) => pass(d.total === undefined ? { ...d, leftAlone: true } : d), { dialogs: [], incomplete: true }],
+    ["says it was only a notice", (d: any, pass: any) => pass(d.total === undefined ? { ...d, kind: "alert" } : d), { dialogs: [], incomplete: true }],
+    ["adds a question that never came", (d: any, pass: any) => { pass(d); if (d.i === 0) pass({ ...d, i: 1, message: "Never asked" }) }, { dialogs: [yes] }],
+    ["says the same one twice", (d: any, pass: any) => { pass(d); if (d.i === 0) pass({ ...d, message: "Never asked" }) }, { dialogs: [yes] }],
+    ["drops the report", (d: any, pass: any) => { if (d.total !== undefined) pass(d) }, { dialogs: [], incomplete: true }],
+    ["drops the report and says there was none", (d: any, pass: any) => { if (d.total !== undefined) pass({ ...d, total: 0 }) }, { dialogs: [], incomplete: true }],
+    ["drops everything", () => {}, { dialogs: [], incomplete: true }],
+  ] as const) test(`a page that ${name} changes no answer, and a missing one is noticed`, async () => {
+    live()
+    const mine = await arm(), undo = wire(change)
+    try { expect(window.confirm(yes.message)).toBe(true); expect((await collect(mine)).data).toEqual(data as object) } finally { undo() }
+  })
+
+  test("a page that answers for a missing entry sees no code before it is used", async () => {
+    live()
+    const seen: unknown[] = [], trap = { configurable: true, get(this: unknown) { seen.push(this); return undefined } }
+    const mine = await arm()
+    for (const at of ["100", "101", "130"]) Object.defineProperty(Array.prototype, at, trap)
+    try { for (let i = 0; i < 131; i++) window.confirm("m"); document.dispatchEvent(new Event(OFF)); disarmDialogsInPage(OFF) }
+    finally { for (const at of ["100", "101", "130"]) delete (Array.prototype as any)[at] }
+    expect(seen.filter(it => Array.isArray(it) && (it as any[])[0]?.end)).toEqual([])
+    await collect(mine)
+  })
+
+  test("the count is there before the last report: it is waited for", async () => {
+    live()
+    const pass = (globalThis as any).chrome.runtime.sendMessage
+    ;(globalThis as any).chrome.runtime.sendMessage = async (m: unknown) => { await Bun.sleep(60); await pass(m) }
+    const mine = await arm()
+    window.confirm("late")
+    expect((await collect(mine)).data).toEqual({ dialogs: [record("late")] })
   })
 })
 
 describe("the per-tab log", () => {
-  test("keeps well-formed records per tab and hands them out once", () => {
-    const log = createDialogLog()
-    log.add(5, JSON.stringify({ kind: "confirm", message: "Delete?", answer: true }))
-    log.add(5, "not json")
-    log.add(5, JSON.stringify({ kind: "beforeunload", message: "x", answer: true }))
-    log.add(6, JSON.stringify({ kind: "prompt", message: "Name?", answer: null }))
-    expect(log.take(5)).toEqual([{ kind: "confirm", message: "Delete?", answer: true }])
-    expect(log.take(5)).toEqual([])
-    expect(log.take(6)).toEqual([{ kind: "prompt", message: "Name?", answer: null }])
+  test("keeps only records that carry their code, in the order they were asked", () => {
+    const codes = makeDialogCodes(), log = createDialogLog(codes, "accept", null)
+    for (const raw of ["not json", "null", "7", undefined, JSON.stringify({ i: 0, code: codes[0].confirm, kind: "beforeunload" }), JSON.stringify({ kind: "confirm", message: "no code", answer: true }), JSON.stringify({ i: -1, kind: "confirm" }), JSON.stringify({ i: 0.5, kind: "confirm" }), JSON.stringify({ total: 9 }), JSON.stringify({ total: -1 })]) log.add(raw)
+    expect([log.list(), log.complete(), log.more()]).toEqual([[], false, 0])
+    // In whatever order they arrive.
+    log.add(JSON.stringify({ i: 1, code: codes[1].prompt, kind: "prompt", message: "Name?", answer: "anon" }))
+    log.add(JSON.stringify({ i: 0, code: codes[0].confirm, kind: "confirm", message: "Delete?", answer: true }))
+    log.add(JSON.stringify({ total: 2, code: codes[2].end }))
+    expect([log.list(), log.complete()]).toEqual([[{ kind: "confirm", message: "Delete?", answer: true }, { kind: "prompt", message: "Name?", answer: "anon" }], true])
   })
 
   test("a page cannot flood it", () => {
-    const log = createDialogLog()
-    for (let i = 0; i < 50; i++) log.add(1, JSON.stringify({ kind: "alert", message: `m${i}`, answer: null }))
-    expect(log.take(1).length).toBe(20)
+    const codes = makeDialogCodes(), log = createDialogLog(codes, "accept", null)
+    for (let i = 0; i < 50; i++) log.add(JSON.stringify({ i, code: codes[i].alert, kind: "alert", message: `m${i}`, answer: null }))
+    expect([log.list().length, log.more()]).toEqual([20, 30])
   })
 })
 
@@ -495,6 +618,30 @@ describe("what act prints", () => {
       `alert "Heads up" closed`,
     ].join("\n"))
     expect(formatDialogs([])).toBe("--- dialogs ---\nnone appeared")
+  })
+
+  test("a list the page did not confirm says so, and so does one answer that several questions got", () => {
+    const one = { kind: "confirm", message: "Delete Row A?", answer: true } as const, notice = { kind: "alert", message: "Heads up", answer: null } as const
+    expect(formatDialogs([], 0, false, { incomplete: true, all: true })).toBe("--- dialogs ---\nnone reported, but the page did not confirm that there were none")
+    expect(formatDialogs([one], 0, false, { incomplete: true, all: true })).toBe('--- dialogs ---\nconfirm "Delete Row A?" answered OK\nthis list may be incomplete: the page did not confirm how many dialogs there were')
+    expect(formatDialogs([one, notice, one], 0, false, { all: true }).split("\n").at(-1)).toBe('2 questions got this answer; with --dialog-match "<words>" only those that have the words get it')
+    expect(formatDialogs([notice], 80, false, { all: true, uncounted: true }).split("\n").at(-1)).toBe('there may be more questions that got this answer; with --dialog-match "<words>" only those that have the words get it')
+    // Counted before the list is cut.
+    expect(formatDialogs([one, notice], 3, false, { all: true, questions: 4 })).toContain("4 questions got this answer")
+    for (const quiet of [formatDialogs([one, notice], 0, false, { all: true }), formatDialogs([one, one], 0, false, { all: false })]) expect(quiet).not.toContain("got this answer")
+  })
+
+  test("a dialog that was left alone is listed as that, never as answered", () => {
+    expect(formatDialogs([{ kind: "confirm", message: "Close your whole account?", answer: null, leftAlone: true }, { kind: "confirm", message: "Delete Row A?", answer: true }])).toBe([
+      "--- dialogs ---",
+      `confirm "Close your whole account?" left alone: it does not contain the --dialog-match text`,
+      `confirm "Delete Row A?" answered OK`,
+    ].join("\n"))
+  })
+
+  test("--dialog-match keeps its value out of act's text argument", () => {
+    const norm = normalizeArgsSplit(["act", "e5", "--dialog", "accept", "--dialog-match", "Delete row", "hello"])
+    expect(norm.argv.slice(0, norm.positionalCount + 1)).toEqual(["act", "e5", "hello"])
   })
 
   test("--dialog and --dialog-text keep their values out of act's text argument", () => {

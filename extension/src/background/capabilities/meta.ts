@@ -1,4 +1,4 @@
-import { activeTransport, chromeCall, detectInstallType } from "../transport"
+import { activeTransport, chromeCall, detectInstallType, isSafariBuild } from "../transport"
 import { debuggerAttached, cdpAttachActDetach } from "../cdp"
 import { resolveTabLifecycle } from "../tab-lifecycle"
 import { extensionOsInputSupport } from "../os-input-support"
@@ -63,6 +63,10 @@ export async function handleMetaActions(
     }
 
     case "reload_extension": {
+      // Safari does not start the worker again after chrome.runtime.reload(), so the browser would be gone from Interceptor.
+      if (isSafariBuild()) {
+        return { success: false, error: "Safari does not start the extension again after a reload, so nothing was reloaded. New extension code comes with the Interceptor Safari package: install it, then quit and reopen Safari" }
+      }
       // An unpacked copy picks up new code from disk on reload. A store copy
       // only has what the Chrome Web Store published, so ask the store first
       // and give a downloaded update a moment to become installable.

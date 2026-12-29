@@ -88,7 +88,7 @@ communication needs to survive export:
 ```bash
 interceptor monitor start --capture page-comm --reload --instruction "Watch the login socket handshake"
 # user performs the flow
-interceptor monitor stop
+interceptor monitor stop <session-id>
 interceptor monitor export <session-id> --format json
 interceptor monitor export <session-id> --plan
 ```

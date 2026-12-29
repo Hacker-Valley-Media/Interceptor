@@ -1,6 +1,6 @@
 // A place to run macros for real: the real CLI and daemon in a folder of their own, with a page, a helper app with a
 // pill, and an agent that are played by the test. Nothing here can reach the installed helper app or ~/.interceptor.
-import { createServer, type Server } from "node:net"
+import { connect as connectTo, createServer, type Server } from "node:net"
 // Not the global one: a test file that ran before may have put a DOM emulator's in its place.
 import { WebSocket } from "ws"
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -14,7 +14,8 @@ const freePort = (): number => { const s = Bun.serve({ port: 0, fetch: () => new
 export type Show = { id: string; pid: number; control: string; phase: string; line: string; step: number; steps?: number; total: number; record?: string; ask?: { id: string; kind: string; line: string; yes: string; detail?: string; fields?: Array<{ id: string; label: string; value: string }>; now?: { picture?: string } } }
 export type Ran = { code: number; out: string; err: string; all: string }
 
-export async function macroBed() {
+/** `daemonArgs` are for the program that runs the daemon, before its file. */
+export async function macroBed(daemonArgs: string[] = []) {
   // Short: a Unix socket path has a limit of 104 characters.
   const TEMP = mkdtempSync(join(process.platform === "win32" ? tmpdir() : "/tmp", "ic-macro-"))
   const DATA = join(TEMP, "data"), MACROS = join(DATA, "macros"), BIN = join(TEMP, "bin")
@@ -114,10 +115,11 @@ export async function macroBed() {
           if (action.recordOp === "stop") writeFileSync(filePath, "not really a film")
           result = { success: true, data: action.recordOp === "stop" ? { sid: "s1", duration: 60, artifact: { filePath } } : { sid: "s1" } }
         }
-        result = pill.also?.(action) ?? result
-        const body = Buffer.from(JSON.stringify({ id, result })), header = Buffer.alloc(4)
-        header.writeUInt32LE(body.length)
-        socket.write(Buffer.concat([header, body]))
+        void Promise.resolve(pill.also?.(action) ?? result).then(answer => {
+          const body = Buffer.from(JSON.stringify({ id, result: answer })), header = Buffer.alloc(4)
+          header.writeUInt32LE(body.length)
+          socket.write(Buffer.concat([header, body]))
+        })
       }
     })
   })
@@ -134,16 +136,28 @@ export async function macroBed() {
   agent(null)
 
   // ---- the daemon, and the page's connection to it
-  const daemon = Bun.spawn(["bun", "run", "daemon/index.ts", "--", "--standalone"], { env, stdin: "ignore", stdout: "ignore", stderr: "ignore" })
+  const daemon = Bun.spawn(["bun", "run", ...daemonArgs, "daemon/index.ts", "--", "--standalone"], { env, stdin: "ignore", stdout: "ignore", stderr: "ignore" })
   const until = async (is: () => unknown, ms = 15_000): Promise<boolean> => { for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(20)) if (is()) return true; return !!is() }
   if (!await until(() => existsSync(join(TEMP, "interceptor.pid")) || daemon.exitCode !== null) || daemon.exitCode !== null) throw new Error("the daemon did not start")
-  /** A browser profile that is connected under this name. All of them show the one page. */
-  const browser = async (contextId: string): Promise<WebSocket> => {
+  /** What the daemon answers a ping that comes in over native messaging from this origin. */
+  const pong = async (origin?: string): Promise<Record<string, unknown>> => {
+    const host = process.platform === "win32" ? connectTo(Number(env.INTERCEPTOR_IPC_PORT), "127.0.0.1") : connectTo(join(TEMP, "interceptor.sock"))
+    const frame = (message: unknown): Buffer => { const body = Buffer.from(JSON.stringify(message)), header = Buffer.alloc(4); header.writeUInt32LE(body.length); return Buffer.concat([header, body]) }
+    try {
+      return await new Promise((resolve, reject) => {
+        host.on("error", reject)
+        host.on("data", (raw: Buffer) => resolve(JSON.parse(raw.subarray(4).toString())))
+        host.write(Buffer.concat([frame({ type: "native-relay", origin }), frame({ type: "ping" })]))
+      })
+    } finally { host.destroy() }
+  }
+  /** A browser profile that is connected under this name. All of them show the one page. It proves that it runs our extension only with `proof`. */
+  const browser = async (contextId: string, proof?: unknown): Promise<WebSocket> => {
     let ws: WebSocket, ready = false
     const connect = (): void => {
       ws = new WebSocket(`ws://127.0.0.1:${wsPort}`)
       ws.onclose = () => { if (!ready) setTimeout(connect, 100) }
-      ws.onopen = () => ws.send(JSON.stringify({ type: "extension", contextId, version: "0.0.0-test" }))
+      ws.onopen = () => ws.send(JSON.stringify({ type: "extension", contextId, version: "0.0.0-test", proof }))
       ws.onmessage = async (event: { data: unknown }) => {
         const m = JSON.parse(String(event.data))
         if (m.type === "context_registered") { ready = true; return }
@@ -166,10 +180,11 @@ export async function macroBed() {
   }
   return {
     TEMP, DATA, MACROS, env, page, pill, agent, order, daemon, until, start, ended,
+    pong, browser, gone,
     /** One more browser, for as long as `during` takes. */
-    async with(contextId: string, during: () => Promise<void>) { const other = await browser(contextId); try { await during() } finally { await gone(other) } },
+    async with(contextId: string, during: () => Promise<void>, proof?: unknown) { const other = await browser(contextId, proof); try { await during() } finally { await gone(other) } },
     /** Another browser in place of the usual one. */
-    async alone(contextId: string, during: () => Promise<void>) { await gone(ws); ws = await browser(contextId); try { await during() } finally { await gone(ws); ws = await browser("macro-bed") } },
+    async alone(contextId: string, during: () => Promise<void>, proof?: unknown) { await gone(ws); ws = await browser(contextId, proof); try { await during() } finally { await gone(ws); ws = await browser("macro-bed") } },
     /** Something the page's recorder saw. */
     tell: (event: Record<string, unknown>) => ws.send(JSON.stringify({ type: "event", ...event })),
     cli: (args: string[], extra?: Record<string, string | undefined>) => ended(start(args, extra)),

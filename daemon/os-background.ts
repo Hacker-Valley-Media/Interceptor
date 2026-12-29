@@ -62,7 +62,7 @@ export async function confirmDelivery(
     data: {
       hint: hidden
         ? `A tab navigated or switched to in a covered window can miss input. If the page did not change, run \`interceptor window new --tab ${target.tabId}\` and send it again.`
-        : "A browser that is itself the frontmost app drops a background click. If the page did not change, use synthetic input or try again once the person has left the browser.",
+        : `If the page did not change, run \`interceptor window new --tab ${target.tabId}\` and send it again, or use synthetic input.`,
     },
   }
 }
@@ -159,7 +159,13 @@ export async function deliverInBackground(
     if (matches.length !== 1) return { ...refuse("no unique native window matches the tab title and exact frame; read the target before retrying"), delivered: false }
     Object.assign(bridgeAction, { windowTitle: matches[0].title, window: Number(matches[0].windowId), pid: matches[0].pid })
   }
-  const result = await bridgeCall(bridgeAction)
+  let result = await bridgeCall(bridgeAction)
+  // The window list can lag behind a tab that has just moved to a window of its own. The bridge gives this answer
+  // before it sends anything, so asking again cannot click twice.
+  for (let again = 0; again < 3 && platform === "darwin" && !result.success && result.error?.includes("no on-screen window matches"); again++) {
+    await Bun.sleep(100)
+    result = await bridgeCall(bridgeAction)
+  }
   if (!result.success) return {...result,...refuse(result.error),data:{hint:target?.hint,...(result.data===undefined?{}:{nativeData:result.data})}}
   if(platform!=="darwin"){
     const receipt=result.data as Record<string,unknown>|undefined

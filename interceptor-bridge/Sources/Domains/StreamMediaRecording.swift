@@ -13,7 +13,8 @@ final class StreamMediaRecording: @unchecked Sendable {
     private let sid: String, audio: String, source: [String: Any], directory: String, path: String
     private let directoryHandle: FileHandle
     private var directoryFD: Int32 { directoryHandle.fileDescriptor }
-    private let stream: SCStream, configuration: SCStreamConfiguration
+    /// `film` is in force while the film is made, `own` is what the stream had before.
+    private let stream: SCStream, film: SCStreamConfiguration, own: SCStreamConfiguration
     private let isCurrent: @Sendable () -> Bool
     private let onResolved: @Sendable () -> Void
     private var phase: Phase = .admitting, attached = false, admissionResolving = true
@@ -25,15 +26,24 @@ final class StreamMediaRecording: @unchecked Sendable {
     private var stopReplies: [@Sendable ([String: Any]) -> Void] = []
     private var retirementReply: (@Sendable ([String: Any]) -> Void)?
 
+    static func copy(_ configuration: SCStreamConfiguration) -> SCStreamConfiguration {
+        let copy = SCStreamConfiguration()
+        copy.width = configuration.width; copy.height = configuration.height
+        copy.minimumFrameInterval = configuration.minimumFrameInterval; copy.queueDepth = configuration.queueDepth
+        copy.pixelFormat = configuration.pixelFormat; copy.showsCursor = configuration.showsCursor
+        copy.capturesAudio = configuration.capturesAudio
+        return copy
+    }
+
+    /// `size` and `interval` are the film's: smaller and at fewer frames than the stream, whose settings are not changed.
     init(sid: String, audio: String, source: [String: Any], stream: SCStream,
-         configuration: SCStreamConfiguration, isCurrent: @escaping @Sendable () -> Bool,
+         configuration: SCStreamConfiguration, size: (width: Int, height: Int), interval: CMTime, isCurrent: @escaping @Sendable () -> Bool,
          onResolved: @escaping @Sendable () -> Void) throws {
         self.sid = sid; self.audio = audio; self.source = source; self.stream = stream
-        let ownedConfiguration = SCStreamConfiguration()
-        ownedConfiguration.width = configuration.width; ownedConfiguration.height = configuration.height
-        ownedConfiguration.minimumFrameInterval = configuration.minimumFrameInterval; ownedConfiguration.queueDepth = configuration.queueDepth
-        ownedConfiguration.pixelFormat = configuration.pixelFormat; ownedConfiguration.showsCursor = configuration.showsCursor
-        self.configuration = ownedConfiguration; self.isCurrent = isCurrent; self.onResolved = onResolved
+        own = Self.copy(configuration); film = Self.copy(configuration)
+        (film.width, film.height, film.minimumFrameInterval) = (size.width, size.height, interval)
+        film.capturesAudio = audio == "system"
+        self.isCurrent = isCurrent; self.onResolved = onResolved
         var template = Array((FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path + "/interceptor-stream-XXXXXX").utf8CString)
         let created = template.withUnsafeMutableBufferPointer { mkdtemp($0.baseAddress!) != nil }
         guard created else { throw Self.error("could not create an exclusive private stream archive") }
@@ -95,7 +105,7 @@ final class StreamMediaRecording: @unchecked Sendable {
         Task { [self] in
             do {
                 guard isCurrent(), !lock.withLock({ stopRequested }) else { throw Self.error("recording admission was cancelled") }
-                try await updateAudio(audio == "system").value
+                try await apply(film).value
                 worker.async { [self] in
                     guard isCurrent(), !lock.withLock({ stopRequested }), let output else {
                         lock.withLock { admissionResolving = false }
@@ -201,7 +211,7 @@ final class StreamMediaRecording: @unchecked Sendable {
         guard accepted else { return }
         Task { [self] in
             do {
-                try await updateAudio(false).value
+                try await apply(own).value
                 if let failure = lock.withLock({ failure }) { throw Self.error(failure) }
                 let asset = AVURLAsset(url: URL(fileURLWithPath: directory + "/native.partial.mp4"))
                 let tracks = try await asset.loadTracks(withMediaType: .video)
@@ -255,25 +265,26 @@ final class StreamMediaRecording: @unchecked Sendable {
         return (total, digest)
     }
     private func resolveFailure(_ text: String) {
-        // Disable audio before releasing this generation. Native failures or
-        // hanging updates retain admission instead of claiming termination.
+        // The stream gets its own settings back, without audio, before this
+        // generation is released. Native failures or hanging updates retain
+        // admission instead of claiming termination.
         let admitted = lock.withLock { () -> Bool in
             guard phase != .finalized, phase != .failed, !failureResolving else { return false }
             failureResolving = true; if failure == nil { failure = text }; return true
         }
         guard admitted else { return }
         Task { [self] in
-            do { try await updateAudio(false).value }
-            catch { lock.withLock { failure = "\(text); native audio cleanup failed: \(error.localizedDescription)" }; return }
+            do { try await apply(own).value }
+            catch { lock.withLock { failure = "\(text); native settings cleanup failed: \(error.localizedDescription)" }; return }
             lock.withLock { phase = .failed }; finishReplies()
         }
     }
-    private func updateAudio(_ enabled: Bool) -> Task<Void, Error> {
+    /// One change of the running stream's settings, after the one before it.
+    private func apply(_ configuration: SCStreamConfiguration) -> Task<Void, Error> {
         lock.withLock {
             let previous = configurationChange
             let next = Task { [self] in
                 if let previous { _ = await previous.result }
-                configuration.capturesAudio = enabled
                 try await stream.updateConfiguration(configuration)
             }
             configurationChange = next; return next

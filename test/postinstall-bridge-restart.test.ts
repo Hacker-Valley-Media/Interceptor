@@ -92,9 +92,11 @@ describe("Full package postinstall", () => {
   // The process list has the job's helper, whichever that is, and a stray one that launchd does not run.
   const shell = `
 TARGET_UID=501; TARGET_USER=fixture; LAUNCH_AGENT_PATH="$INSTALL_LOG_PATH"
-BRIDGE_PID_PATH="$RUN_DIR/none"; BRIDGE_SOCKET_PATH="$RUN_DIR/none"; LEGACY_BRIDGE_PID_PATH="$RUN_DIR/none"; LEGACY_BRIDGE_SOCKET_PATH="$RUN_DIR/none"
+BRIDGE_PID_PATH="$RUN_DIR/none"; BRIDGE_SOCKET_PATH="$RUN_DIR/none"; LEGACY_BRIDGE_PID_PATH="$RUN_DIR/old-pid"; LEGACY_BRIDGE_SOCKET_PATH="$RUN_DIR/old-sock"
 log_install() { printf '%s\\n' "$*" >>"$INSTALL_LOG_PATH"; }
 sudo() { printf '%s\\n' "$RUN_DIR"; }
+: >"$RUN_DIR/interceptor-bridge.lock"
+take_lock() { note "lock $*"; [[ "$(uname)" != Darwin ]] || /usr/bin/lockf "$@"; }
 pgrep() {
   load
   if [[ "$RELOAD" == cleanup && $job_loaded == 0 ]]; then note "a daemon loaded the job"; job_loaded=1; start_new; save; fi
@@ -113,8 +115,8 @@ pkill() { load; local target; for target in $job_pid $stray; do kill -KILL "$tar
 stat() { echo 900; }
 lsof() { local pid="$5"; printf 'p%s\\nftxt\\ni%s\\nftxt\\ni77\\n' "$pid" $((pid > 5000 ? 900 : 100)); }
 ps() { echo /Applications/interceptor-bridge.app/Contents/MacOS/interceptor-bridge; }
-rm() { note "removed the runtime files"; }
-${functions}${block}`.replace(REAL, "launchctl").replace("/usr/sbin/lsof", "lsof")
+rm() { note "removed the runtime files"; note "rm $*"; }
+${functions.replace("/usr/bin/lockf", "take_lock")}${block}`.replace(REAL, "launchctl").replace("/usr/sbin/lsof", "lsof")
 
   test("the shipped block was found and has no real launchctl left in it", () => {
     expect(start).toBeGreaterThan(0)
@@ -193,6 +195,24 @@ ${functions}${block}`.replace(REAL, "launchctl").replace("/usr/sbin/lsof", "lsof
     expect(status).toBe(0)
     expect([launches, running, stopped]).toEqual([1, "5001", []])
     expect(calls.at(-1)).toBe(`kickstart ${SERVICE}`)
+  })
+
+  test("only a helper that was killed has its files removed: a stopped one has done that, and the ones there are the new helper's", () => {
+    const legacy = "rm -f old-pid old-sock /tmp/interceptor-bridge.lock", removed = (shell: string) => run(shell).calls.filter(call => call.startsWith("rm ")).map(call => call.replace(/\S*\/interceptor-launchagent-\w+\//g, ""))
+    expect(removed(shell)).toEqual([legacy])
+    expect(removed(`echo 4000 >"$RUN_DIR/interceptor-bridge.pid"\n${shell}`)).toEqual([legacy, "rm -f interceptor-bridge.pid interceptor-bridge.sock"])
+    // It starts right after the script found none.
+    expect(removed(shell.replace(/(refresh_interceptor_bridge\(\) \{[\s\S]*?\[\[ -z "\$\(new_bridge_pid\)" \]\] \|\| return 0\n)/, '$1  start_new; save; echo "$job_pid" >"$RUN_DIR/interceptor-bridge.pid"\n'))).toEqual([legacy])
+  })
+
+  test("cleanup leaves both paths alone while the replacement holds the lifecycle lock", () => {
+    const busy = shell.replace("pgrep() {", `echo 4000 >"$RUN_DIR/interceptor-bridge.pid"
+pgrep() {`).replace("take_lock -s", "busy_lock -s")
+    const r = run(`busy_lock() { note "lock busy"; return 75; }\n${busy}`)
+    expect(r.status).toBe(0)
+    expect(r.calls).toContain("lock busy")
+    expect(r.calls.some(line => line.startsWith("rm ") && line.includes("interceptor-bridge.pid"))).toBe(false)
+    expect(r.running).toBe("5001")
   })
 
   test("without lsof the helper is still replaced and started", () => {

@@ -8,6 +8,7 @@
 
 import { existsSync, readFileSync } from "node:fs"
 import { EVENTS_PATH } from "../../shared/platform"
+import { readDefaultContext } from "../../shared/user-config"
 import { parseElementTarget } from "../parse"
 import {
   readStatusSnapshot,
@@ -53,20 +54,24 @@ async function probeExtensionReachability(contextId?: string): Promise<{ reachab
   }
 }
 
-type ContextEntry = { contextId: string; kind?: string; version?: string; extensionId?: string; installType?: string }
+type ContextEntry = { contextId: string; kind?: string; version?: string; builtVersion?: string; extensionId?: string; installType?: string }
 
 /** Every connected context (daemon-local `contexts --verbose`), 2s-bounded. */
 async function listContexts(): Promise<ContextEntry[]> {
+  let deadline: ReturnType<typeof setTimeout> | undefined
   try {
     const resp = await Promise.race([
       sendCommand({ type: "contexts", verbose: true }, undefined, undefined),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("contexts probe timed out after 2s")), 2000)),
+      new Promise<never>((_, reject) => { deadline = setTimeout(() => reject(new Error("contexts probe timed out after 2s")), 2000) }),
     ])
     const data = resp.result?.data
     if (!Array.isArray(data)) return []
     return data.map(e => typeof e === "string" ? { contextId: e, kind: "extension" } : e as ContextEntry)
   } catch {
     return []
+  } finally {
+    // Left running, it keeps the command alive for the full two seconds after its answer.
+    clearTimeout(deadline)
   }
 }
 
@@ -76,6 +81,7 @@ async function probeContextStatus(entry: ContextEntry): Promise<ContextStatus> {
     contextId: entry.contextId,
     kind: entry.kind ?? "extension",
     version: entry.version,
+    builtVersion: entry.builtVersion,
     installType: entry.installType,
     extensionId: entry.extensionId,
     reachable: false,
@@ -208,8 +214,16 @@ export async function parseMetaCommand(filtered: string[], jsonMode = false, con
       return null
     }
 
-    case "reload":
+    case "reload": {
+      // An older Safari extension carries the reload out, and Safari does not start it again. A reload that names no
+      // browser goes to the only one there is, or to the saved default.
+      const ids = contextId ? [contextId] : (await listContexts()).filter(c => c.kind === "extension").map(c => c.contextId)
+      if ((ids.length === 1 ? ids[0] : ids.find(id => id === readDefaultContext())) === "safari") {
+        console.error("error: Safari does not start the extension again after a reload, so nothing was sent. New extension code comes with the Interceptor Safari package: install it, then quit and reopen Safari")
+        process.exit(1)
+      }
       return { type: "reload_extension" }
+    }
 
     case "meta":
       return { type: "meta" }

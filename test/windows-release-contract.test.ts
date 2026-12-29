@@ -101,16 +101,21 @@ describe("Windows production release contract", () => {
       "RestartManager",
     ]) expect(source).not.toContain(forbidden)
     expect(source.match(/NativeMessagingHosts\\com\.interceptor\.host/g)?.length).toBeGreaterThanOrEqual(3)
-    expect(source.split("\n").length).toBeLessThan(920)
+    expect(source.split("\n").length).toBeLessThan(925)
   })
 
   test("replaces only an owned engine bundle on a Full upgrade", () => {
     const source = read("scripts/installer/interceptor.iss")
     const ownership = read("scripts/installer/desktop-ownership.iss")
-    // [InstallDelete] is Full-only and removes nothing but {app}\engines, so files a new bundle
-    // dropped cannot fail the provider's --engines-check after the upgrade.
-    const section = /#ifdef FullInstall\r?\n\[InstallDelete\]\r?\n([\s\S]*?)\r?\n\[/.exec(source)?.[1] ?? ""
-    expect(section.match(/^Type:.*$/gm)).toEqual(['Type: filesandordirs; Name: "{app}\\engines"'])
+    // [InstallDelete] removes the extension's worker files, which carry the version in their name, and in Full
+    // {app}\engines, so files a new bundle dropped cannot fail the provider's --engines-check after the upgrade.
+    const section = /\[InstallDelete\]\r?\n([\s\S]*?)\r?\n\[/.exec(source)?.[1] ?? ""
+    const [every, full] = section.split(/^#ifdef FullInstall$/m)
+    expect(every.match(/^Type:.*$/gm)).toEqual([
+      'Type: files; Name: "{app}\\extension\\background*.js"',
+      'Type: files; Name: "{app}\\extension-legacy\\background*.js"',
+    ])
+    expect(full.match(/^Type:.*$/gm)).toEqual(['Type: filesandordirs; Name: "{app}\\engines"'])
     expect(source.match(/\[InstallDelete\]/g)).toHaveLength(1)
     // Inno processes [InstallDelete] after PrepareToInstall, which stops on a foreign or modified bundle.
     const prepare = source.slice(source.indexOf("function PrepareToInstall"), source.indexOf("procedure CurStepChanged"))
