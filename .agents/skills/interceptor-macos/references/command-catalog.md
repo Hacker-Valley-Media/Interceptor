@@ -118,6 +118,7 @@ Credentials live in the macOS keychain and are delivered by name. The daemon res
 interceptor macos secret register <name> [--gate none|touchid|biometry] [--target sudo|macos:<bundleId>|browser:<host>|ios|any]... [--reuse <s>]
                                                     # native box: secure field + confirm; default gate none (unattended)
 interceptor macos secret set <name> --stdin         # headless: value from stdin (hidden TTY prompt without --stdin)
+interceptor macos secret register <name> --totp --target browser:<host>   # authenticator setup key or otpauth:// URI; deliveries type the current code
 interceptor macos secret list                       # names, gates, targets, release counts
 interceptor macos secret status                     # backend + Touch ID availability
 interceptor macos secret rm <name>
@@ -131,7 +132,7 @@ interceptor macos authdialog status                 # is a SecurityAgent prompt 
 interceptor macos authdialog fill --secret <name> [--submit]  # presses "Use Password" on a Touch ID sheet, types, submits
 ```
 
-Rules: `--secret` and literal text are mutually exclusive. Never ask the user to paste a password into chat; ask them to run `secret register`. A `target_denied` error means the secret's allowlist does not include this app or host; do not work around it by retargeting.
+Rules: `--secret` and literal text are mutually exclusive. Never ask the user to paste a password into chat; ask them to run `secret register`. A `target_denied` error means the secret's allowlist does not include this app or host; do not work around it by retargeting. `--totp` works with `register` and `set`, always needs `--target`, and `reveal` on such a secret shows the current code, never the seed.
 
 ## Capture + Screenshot
 

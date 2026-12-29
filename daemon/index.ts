@@ -49,6 +49,7 @@ import { handleMacroOp, CLI_MACRO_OPS } from "./macro-ops"
 import { MacroRuns } from "./macro-runs"
 import { actionLogSummary, inboundLogSummary, outboundLogSummary, isSecretBearing, keyForLog } from "./redact"
 import * as secrets from "./secrets"
+import { isOtpauthUri } from "./totp"
 import {desktopSecretActionError,desktopSecretResultError} from "../shared/desktop-secret-validation"
 import * as browserCreds from "./browser-creds"
 import { CdpManager, CDP_ACTION_TYPES } from "./cdp/manager"
@@ -680,6 +681,7 @@ async function handleSecretAction(action: Record<string, unknown>, request: CliR
         const name = secrets.assertName(action.name)
         const gate = secrets.parseGate(action.gate)
         const targets = secrets.parseTargets(action.targets)
+        if (action.totp === true) secrets.assertTotpTargets(action.targets)
         const r = process.platform === 'darwin' ? await bridgeCall({
           type: "macos_secrets", sub: "register", name, gate, targets,
           reuse_seconds: typeof action.reuseSeconds === "number" ? action.reuseSeconds : 0,
@@ -689,17 +691,21 @@ async function handleSecretAction(action: Record<string, unknown>, request: CliR
         const d = r.data as { cancelled?: boolean; value?: unknown; gate?: unknown; targets?: unknown } | undefined
         if (!d || d.cancelled === true || typeof d.value !== "string") return { success: false, ...(neutral ? {code:"permission_denied"} : {}), error: "registration cancelled" }
         const vault = await activeVault()
-        const meta = await secrets.storeSecret(vault, name, d.value, { gate: d.gate ?? gate, targets: d.targets ?? targets, reuseSeconds: action.reuseSeconds })
+        const chosen = d.targets ?? targets
+        // The box answers `any` for an emptied field too, so only the command can choose it for an authenticator secret.
+        const askedAny = action.targets !== undefined && targets.includes("any")
+        if (!askedAny && (action.totp === true || isOtpauthUri(d.value)) && secrets.parseTargets(chosen).includes("any")) secrets.assertTotpTargets(undefined)
+        const meta = await secrets.storeSecret(vault, name, d.value, { totp: action.totp, gate: d.gate ?? gate, targets: chosen, reuseSeconds: action.reuseSeconds })
         emitEvent("secret_stored", { name, gate: meta.gate, targets: meta.targets, via: "register", backend: vault.backend })
-        return { success: true, data: { stored: true, name, gate: meta.gate, targets: meta.targets, backend: vault.backend } }
+        return { success: true, data: { stored: true, name, ...(meta.kind ? { kind: meta.kind } : {}), gate: meta.gate, targets: meta.targets, backend: vault.backend } }
       }
       case "set": {
         const name = secrets.assertName(action.name)
         if (typeof action.value !== "string" || action.value.length === 0) return { success: false, error: "secret set needs a value on stdin (or the hidden prompt); never on argv" }
         const vault = await activeVault()
-        const meta = await secrets.storeSecret(vault, name, action.value, { gate: action.gate, targets: action.targets, reuseSeconds: action.reuseSeconds })
+        const meta = await secrets.storeSecret(vault, name, action.value, { totp: action.totp, gate: action.gate, targets: action.targets, reuseSeconds: action.reuseSeconds })
         emitEvent("secret_stored", { name, gate: meta.gate, targets: meta.targets, via: "set", backend: vault.backend })
-        return { success: true, data: { stored: true, name, gate: meta.gate, targets: meta.targets, backend: vault.backend } }
+        return { success: true, data: { stored: true, name, ...(meta.kind ? { kind: meta.kind } : {}), gate: meta.gate, targets: meta.targets, backend: vault.backend } }
       }
       case "rm": {
         const name = secrets.assertName(action.name)
@@ -740,7 +746,7 @@ async function handleSecretAction(action: Record<string, unknown>, request: CliR
   } catch (err) {
     const e = err as secrets.SecretError
     if (neutral) {
-      const codes:Record<string,string>={invalid_name:"invalid_request",invalid_target:"invalid_request",invalid_gate:"invalid_request",not_found:"target_gone",target_denied:"permission_denied",gate_denied:"permission_denied",vault_error:"provider_failed"}
+      const codes:Record<string,string>={invalid_name:"invalid_request",invalid_target:"invalid_request",invalid_gate:"invalid_request",invalid_totp:"invalid_request",not_found:"target_gone",target_denied:"permission_denied",gate_denied:"permission_denied",vault_error:"provider_failed"}
       return {success:false,code:codes[e.code]??"provider_failed",error:e instanceof secrets.SecretError?e.message:"Native credential store operation failed; check the current user's credential service and unlock state."}
     }
     return { success: false, error: e.message, code: e.code }
@@ -830,6 +836,24 @@ async function targetForAction(action: Record<string, unknown>, actionType: stri
   }
 }
 
+type Destination = Awaited<ReturnType<typeof targetForAction>>
+/**
+ * What has to hold until a value goes out. The browser is the connection that said which page it shows. A prompt, a
+ * vault read or the wait for a new code can take long enough for the page to navigate or another app to come forward,
+ * so after them it is asked again.
+ */
+function holdDestination(target: Destination, look: () => Promise<Destination>) {
+  const { link } = target
+  const beforeRead = async () => { if (link && !sameBrowser(link)) throw Object.assign(new Error(BROWSER_CHANGED), { code: "target_gone" }) }
+  const beforeRelease = async () => {
+    await beforeRead()
+    const now = await look()
+    if (now.kind !== target.kind || now.id !== target.id) throw new secrets.SecretError("target_denied", `the destination changed from ${secrets.describeTarget(target)} to ${secrets.describeTarget(now)}; nothing was sent`)
+    await beforeRead()
+  }
+  return { beforeRead, beforeRelease }
+}
+
 /** Resolve `secret` on an action and hand the value to its delivery leg. */
 async function deliverWithSecret(id: string, action: Record<string, unknown>, request: CliRequest, socket: Bun.Socket<undefined>, actionType: string): Promise<void> {
   const reply = (result: DaemonResult) => socketWriteFramed(socket, JSON.stringify({ id, result }))
@@ -840,7 +864,7 @@ async function deliverWithSecret(id: string, action: Record<string, unknown>, re
   if (literal.length > 0) { reply({ success: false, error: "--secret and literal text are mutually exclusive" }); return }
   const session = sessionLabel(action)
 
-  let target: secrets.SecretTarget & { link?: BrowserLink }
+  let target: Destination
   let nativeBinding: Awaited<ReturnType<typeof bindNativeSecretTarget>> | undefined
   let macDialogBinding: Awaited<ReturnType<typeof bindMacAuthDialogTarget>> | undefined
   let iosBeforeRead: (() => Promise<void>) | undefined
@@ -865,10 +889,10 @@ async function deliverWithSecret(id: string, action: Record<string, unknown>, re
   catch (err) { reply({ success: false, error: (err as Error).message,code:(err as {code?:string}).code }); return }
 
   const { link } = target
-  const browserBeforeRead = link && (async () => { if (!sameBrowser(link)) throw Object.assign(new Error(BROWSER_CHANGED), { code: "target_gone" }) })
+  const bound=macDialogBinding?.beforeRead??nativeBinding?.beforeRead??iosBeforeRead
   let value: string
   try {
-    const res = await secrets.resolveSecret(await activeVault(), name, target, { gate: gateViaBridge, session, doubt: link && doubtAbout(link), beforeRead:macDialogBinding?.beforeRead??nativeBinding?.beforeRead??iosBeforeRead??browserBeforeRead })
+    const res = await secrets.resolveSecret(await activeVault(), name, target, { gate: gateViaBridge, session, doubt: link && doubtAbout(link), ...(bound ? { beforeRead: bound, afterWait: bound } : holdDestination(target, () => targetForAction(action, actionType, request))) })
     value = res.value
     emitEvent("secret_release", { requestId: id, name, target: secrets.describeTarget(target), action: actionType, outcome: "released", gated: res.gated })
   } catch (err) {
@@ -954,12 +978,11 @@ async function deliverWithBrowserLogin(id: string, action: Record<string, unknow
   // Bind the fill to the live page. The delivery target derivation already
   // resolves the tab's host for the browser surface.
   let pageHost = ""
-  let link: BrowserLink | undefined
+  let target: Destination
   try {
-    const target = await targetForAction(action, actionType, request)
+    target = await targetForAction(action, actionType, request)
     if (target.kind !== "browser") { reply({ success: false, error: "--browser-login only fills browser fields" }); return }
     pageHost = (target.id ?? "").toLowerCase()
-    link = target.link
   } catch (err) { reply({ success: false, error: (err as Error).message }); return }
 
   if (!browserCreds.hostMatches(pageHost, host)) {
@@ -968,6 +991,7 @@ async function deliverWithBrowserLogin(id: string, action: Record<string, unknow
     return
   }
 
+  const { link } = target
   const doubt = link && doubtAbout(link)
   if (doubt) {
     const res = await gateViaBridge({ reason: `Interceptor: fill the saved login for ${host}. ${doubt}`, policy: "any", reuseSeconds: 0 })
@@ -1004,6 +1028,13 @@ async function deliverWithBrowserLogin(id: string, action: Record<string, unknow
   }
   if (field === "pass" && value.length === 0) {
     reply({ success: false, error: `saved login for '${host}' has an empty password`, code: "not_found" })
+    return
+  }
+  try { await holdDestination(target, () => targetForAction(action, actionType, request)).beforeRelease() }
+  catch (err) {
+    const e = err as secrets.SecretError
+    emitEvent("browser_login", { requestId: id, host, pageHost, field, browser: resolvedBrowser, action: actionType, outcome: "denied", code: e.code ?? "error" })
+    reply({ success: false, error: e.message, code: e.code })
     return
   }
 

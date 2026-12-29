@@ -1775,6 +1775,12 @@ pub enum DesktopSecretGate {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum DesktopSecretKind {
+    #[serde(rename = "totp")]
+    V0,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum DesktopLogQueryOperation {
     #[serde(rename = "desktop_log_query")]
     V0,
@@ -7598,6 +7604,8 @@ pub struct DesktopSecretAction {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "desktop_contract_optional_non_null")]
     pub r#value: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "desktop_contract_optional_non_null")]
+    pub r#totp: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "desktop_contract_optional_non_null")]
     pub r#gate: Option<DesktopSecretGate>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "desktop_contract_optional_non_null")]
     pub r#targets: Option<Vec<String>>,
@@ -7619,6 +7627,8 @@ pub struct DesktopSecretAction {
 #[serde(deny_unknown_fields)]
 pub struct DesktopSecretEntry {
     pub r#name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "desktop_contract_optional_non_null")]
+    pub r#kind: Option<DesktopSecretKind>,
     pub r#createdAt: f64,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "desktop_contract_optional_non_null")]
     pub r#updatedAt: Option<f64>,
@@ -7698,6 +7708,8 @@ pub struct DesktopSecretListData {
 pub struct DesktopSecretStoredData {
     pub r#stored: bool,
     pub r#name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "desktop_contract_optional_non_null")]
+    pub r#kind: Option<DesktopSecretKind>,
     pub r#gate: DesktopSecretGate,
     pub r#targets: Vec<String>,
     pub r#backend: String,
@@ -9868,15 +9880,15 @@ pub fn desktop_secret_shape_error(action: &serde_json::Value) -> Option<String> 
             if let Some(items) = value.as_array() { for item in items { if let Some(error) = validate_keys(item, item_schema) { return Some(error); } } }
         }
         let fields: &[(&str, &str)] = match schema {
-            "DesktopSecretAction" => &[("type", "DesktopSecretOperation"), ("sub", "DesktopSecretVerb"), ("name", "string"), ("value", "string"), ("gate", "DesktopSecretGate"), ("targets", "string[]"), ("reuseSeconds", "number"), ("forSeconds", "number"), ("stdin", "boolean"), ("group", "string"), ("groupColor", "string"), ("groupSoft", "boolean")],
-            "DesktopSecretEntry" => &[("name", "string"), ("createdAt", "number"), ("updatedAt", "number"), ("gate", "DesktopSecretGate"), ("reuseSeconds", "number"), ("targets", "string[]"), ("lastReleasedAt", "number"), ("releases", "number"), ("unlocked", "boolean")],
+            "DesktopSecretAction" => &[("type", "DesktopSecretOperation"), ("sub", "DesktopSecretVerb"), ("name", "string"), ("value", "string"), ("totp", "boolean"), ("gate", "DesktopSecretGate"), ("targets", "string[]"), ("reuseSeconds", "number"), ("forSeconds", "number"), ("stdin", "boolean"), ("group", "string"), ("groupColor", "string"), ("groupSoft", "boolean")],
+            "DesktopSecretEntry" => &[("name", "string"), ("kind", "DesktopSecretKind"), ("createdAt", "number"), ("updatedAt", "number"), ("gate", "DesktopSecretGate"), ("reuseSeconds", "number"), ("targets", "string[]"), ("lastReleasedAt", "number"), ("releases", "number"), ("unlocked", "boolean")],
             "DesktopSecretUnlockEntry" => &[("name", "string"), ("until", "string")],
             "DesktopSecretProviderFailure" => &[("available", "boolean"), ("error", "string"), ("code", "DesktopErrorCode")],
             "DesktopSecretDarwinBridge" => &[("dataProtection", "boolean"), ("service", "string"), ("accessGroups", "string[]"), ("count", "number")],
             "DesktopSecretDarwinAuth" => &[("canEvaluate", "boolean"), ("policy", "string"), ("macOS", "string"), ("biometryType", "string"), ("error", "DesktopSecretNullableError"), ("errorCode", "number")],
             "DesktopSecretStatusData" => &[("backend", "string"), ("dataProtection", "boolean"), ("bridge", "DesktopSecretBridgeData"), ("auth", "DesktopSecretAuthData"), ("secrets", "number"), ("unlocked", "DesktopSecretUnlockEntry[]"), ("metadata", "string"), ("runtime", "string"), ("qualification", "string")],
             "DesktopSecretListData" => &[("backend", "string"), ("secrets", "DesktopSecretEntry[]")],
-            "DesktopSecretStoredData" => &[("stored", "boolean"), ("name", "string"), ("gate", "DesktopSecretGate"), ("targets", "string[]"), ("backend", "string")],
+            "DesktopSecretStoredData" => &[("stored", "boolean"), ("name", "string"), ("kind", "DesktopSecretKind"), ("gate", "DesktopSecretGate"), ("targets", "string[]"), ("backend", "string")],
             "DesktopSecretRemovedData" => &[("removed", "boolean"), ("name", "string")],
             "DesktopSecretUnlockedData" => &[("unlocked", "boolean"), ("name", "string"), ("until", "string"), ("seconds", "number")],
             "DesktopSecretLockedData" => &[("locked", "string[]")],
