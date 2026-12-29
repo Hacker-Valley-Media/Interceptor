@@ -1,11 +1,13 @@
-import { resolveElement, scrollIntoViewIfNeeded, staleElementError } from "../input-simulation"
+import { scrollIntoViewIfNeeded } from "../input-simulation"
+import { targetOf } from "./click"
 
 type Action = { type: string; [key: string]: unknown }
 type ActionResult = { success: boolean; error?: string; warning?: string; data?: unknown }
 
 export async function handleDrag(action: Action): Promise<ActionResult> {
-  const el = resolveElement(action.index as number | undefined, action.ref as string | undefined)
-  if (!el) return staleElementError(action, "dragged")
+  const found = targetOf(action, "dragged")
+  if (!(found instanceof Element)) return found
+  const el: Element = found
   scrollIntoViewIfNeeded(el)
   const dragRect = el.getBoundingClientRect()
   const fromX = dragRect.left + (action.fromX as number)

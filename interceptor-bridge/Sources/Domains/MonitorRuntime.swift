@@ -37,7 +37,7 @@ final class MonitorRuntime: @unchecked Sendable {
     let session: MonitorSession
     weak var domain: MonitorDomain?
 
-    let axBridge = MonitorAxBridge()
+    let axBridge: MonitorAxBridge
     let workspaceBridge = MonitorWorkspaceBridge()
     let inputBridge = MonitorInputBridge()
     let tapBridge = MonitorTapBridge()
@@ -141,8 +141,9 @@ final class MonitorRuntime: @unchecked Sendable {
     var excludeApps: Set<String> = []        // bundle ids or localized names
     var backpressureNotified = false         // emit capture_backpressure once
 
-    init(session: MonitorSession, domain: MonitorDomain) {
+    init(session: MonitorSession, domain: MonitorDomain, axBridge: MonitorAxBridge = MonitorAxBridge()) {
         self.session = session
+        self.axBridge = axBridge
         self.domain = domain
     }
 }

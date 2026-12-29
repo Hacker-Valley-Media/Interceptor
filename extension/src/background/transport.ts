@@ -4,8 +4,9 @@ import { safeNativePortDisconnect, safeNativePortPing, safeNativePortPost, shoul
 import { recoverPendingRequestsAfterNativeDisconnect } from "./pending-request-recovery"
 import { INITIAL_RECONNECT_DELAY_MS, delayWithJitter, nextReconnectDelay } from "./reconnect-lifecycle"
 import { clearContextConflictBadge, registrationControlType, setContextConflictBadge } from "./context-registration"
+import type { SetupAnswer } from "../../../shared/setup-apps"
 import { SafariNativeRelayClient, type SafariNativeRelayRuntime } from "./safari-native-relay"
-import { adoptWsPort, onWsPortChange, restoreWsPort, wsEndpoint } from "./ws-endpoint"
+import { adoptProof, adoptWsPort, currentProof, doubtProof, onWsPortChange, restoreWsPort, settleProof, wsEndpoint } from "./ws-endpoint"
 
 type ActiveTransport = "none" | "native" | "websocket" | "safari-native"
 export type HostDeliveryResult = "sent" | "queued" | "failed"
@@ -49,6 +50,8 @@ let safariNativeRelayEnabled = false
 let safariNativeRelayClient: SafariNativeRelayClient | null = null
 export const NATIVE_KEEPALIVE_PONG_TIMEOUT_MS = 15_000
 export const RECENT_NATIVE_ACTIVITY_GRACE_MS = 10_000
+/** How long a registration waits for the native host's first pong, and the proof in it. */
+const FIRST_PONG_WAIT_MS = 2_000
 // After this many consecutive keepalives sent with no inbound frame in reply
 // (~40s at the 20s interval), treat the ws as half-open and force a reconnect.
 export const WS_KEEPALIVE_MISS_LIMIT = 2
@@ -73,6 +76,8 @@ export function configureTransport(config: ExtensionTransportConfig): void {
   if (config.webSocketImpl) WebSocketImpl = config.webSocketImpl
 }
 
+export const isSafariBuild = (): boolean => safariNativeRelayEnabled
+
 /** Restore injected entrypoint configuration between tests. */
 export function resetTransportForTesting(): void {
   const channel = wsChannel
@@ -86,6 +91,8 @@ export function resetTransportForTesting(): void {
   }
   stopWsKeepAlive()
   disconnectNativePort(nativePort)
+  adoptProof(undefined)
+  doubtProof()
   if (wsReconnectTimer) clearTimeout(wsReconnectTimer)
   wsReconnectTimer = null
   if (nativeReconnectTimer) clearTimeout(nativeReconnectTimer)
@@ -129,13 +136,10 @@ function markTransportSucceeded(transport: Exclude<ActiveTransport, "none">): vo
   lastNativeError = undefined
 }
 
-function describeOutboundMessage(msg: unknown): string {
-  const candidate = msg as { id?: unknown; result?: { error?: unknown } } | null
-  if (candidate && typeof candidate.id === "string") {
-    const error = typeof candidate.result?.error === "string" ? ` (${candidate.result.error})` : ""
-    return `${candidate.id}${error}`
-  }
-  return JSON.stringify(msg).slice(0, 200)
+/** For the console: which message, never what is in it. A delivery can carry a vault value. */
+function describeMessage(msg: unknown): string {
+  const it = msg as { type?: unknown; id?: unknown; action?: { type?: unknown } } | null
+  return JSON.stringify({ type: it?.type, id: it?.id, action: it?.action?.type })
 }
 
 export function emitEvent(event: string, data: Record<string, unknown> = {}) {
@@ -143,6 +147,8 @@ export function emitEvent(event: string, data: Record<string, unknown> = {}) {
 }
 
 function clearNativeStateFor(port: chrome.runtime.Port | null): void {
+  if (port && pendingHandshakePort === port) settleProof()
+  else if (port && nativePort === port) doubtProof()
   if (nativePort === port) nativePort = null
   if (pendingHandshakePort === port) pendingHandshakePort = null
   if (activeTransport === "native") activeTransport = "none"
@@ -216,6 +222,12 @@ function extensionVersion(): string | undefined {
   try { return chrome.runtime.getManifest().version } catch { return undefined }
 }
 
+/** The version this worker was built as. A browser can run an old worker under the manifest of a newer one, so it comes
+ *  from the worker's own file name (scripts/build.sh). A Safari, MV2 or source build has no version in the name. */
+function builtVersion(): string | undefined {
+  return globalThis.location?.pathname.match(/\/background-(\d[\d.]*)\.js$/)?.[1] ?? extensionVersion()
+}
+
 let cachedInstallType: ExtensionInstallType | undefined
 
 /** Chrome honors the callback form of its APIs in every manifest version; the
@@ -256,16 +268,18 @@ export async function detectInstallType(): Promise<ExtensionInstallType | undefi
   return cachedInstallType
 }
 
-export type ExtensionIdentity = { version?: string; extensionId?: string; installType?: ExtensionInstallType }
+export type ExtensionIdentity = { version?: string; builtVersion?: string; extensionId?: string; installType?: ExtensionInstallType }
 
 /** Identity both transports report so the daemon knows which copy connected. */
 export async function extensionIdentity(): Promise<ExtensionIdentity> {
   let extensionId: string | undefined
   try { extensionId = typeof chrome.runtime.id === "string" ? chrome.runtime.id : undefined } catch {}
-  return { version: extensionVersion(), extensionId, installType: await detectInstallType() }
+  return { version: extensionVersion(), builtVersion: builtVersion(), extensionId, installType: await detectInstallType() }
 }
 
 let wsRegistrationSeq = 0
+/** The last registration that went out. */
+let registered: { ws: WebSocket; proof: unknown } | undefined
 
 async function sendWsRegistration(ws: WebSocket, contextId: string): Promise<boolean> {
   markWsUnregistered()
@@ -274,18 +288,26 @@ async function sendWsRegistration(ws: WebSocket, contextId: string): Promise<boo
   // `interceptor diagnose` can show a stale snapshot next to the CLI version;
   // extensionId + installType say which copy (store or unpacked) it is.
   const identity = await extensionIdentity()
-  // A newer registration (a context rename during the identity lookup) owns
+  // Last, so that it is the newest one: a pong may come during the lookup above.
+  const proof = await currentProof(hasNativeMessaging() ? FIRST_PONG_WAIT_MS : 0)
+    ?? (globalThis as { INTERCEPTOR_BROWSER_PROOF?: unknown }).INTERCEPTOR_BROWSER_PROOF
+  // A newer registration (a context rename or a new proof meanwhile) owns
   // the socket now; leave the send to it so the daemon never maps the socket
   // back to a stale context id. The socket itself is still being registered.
   if (seq !== wsRegistrationSeq) return true
   if (wsChannel !== ws || ws.readyState !== WebSocketImpl.OPEN) return false
   try {
-    ws.send(JSON.stringify({ type: "extension", contextId, ...identity }))
+    ws.send(JSON.stringify({ type: "extension", contextId, ...identity, proof }))
+    registered = { ws, proof }
     return true
   } catch (err) {
     console.error("ws context registration send error:", err)
     return false
   }
+}
+
+function registerAgain(channel: WebSocket, contextId: string): void {
+  void sendWsRegistration(channel, contextId).then((ok) => { if (!ok) closeWsForReconnect(channel) })
 }
 
 function closeWsForReconnect(ws: WebSocket): void {
@@ -300,7 +322,7 @@ function closeWsForReconnect(ws: WebSocket): void {
 function enqueueOutboundRecovery(msg: unknown): HostDeliveryResult {
   if (outboundRecoveryQueue.length >= OUTBOUND_RECOVERY_QUEUE_CAP) {
     const dropped = outboundRecoveryQueue.shift()
-    console.error("final delivery failure for queued outbound message:", describeOutboundMessage(dropped))
+    console.error("final delivery failure for queued outbound message:", describeMessage(dropped))
   }
   outboundRecoveryQueue.push(msg)
   return "queued"
@@ -386,6 +408,7 @@ export function connectToHost(): void {
   } catch (error) {
     lastNativeError = nativeErrorMessage(error)
     isConnecting = false
+    settleProof()
     scheduleNativeReconnect()
     return
   }
@@ -405,6 +428,10 @@ export function connectToHost(): void {
     if (msg.type === "pong") {
       lastNativeActivityAt = Date.now()
       adoptWsPort((msg as { wsPort?: unknown }).wsPort)
+      const proof = adoptProof((msg as { proof?: unknown }).proof), channel = wsChannel
+      if (proof && channel && registered?.ws === channel && registered.proof !== proof) {
+        void getOrCreateContextId().then((contextId) => { if (wsChannel === channel) registerAgain(channel, contextId) })
+      }
       if (pendingHandshakePort === port) {
         clearTimeout(handshakeTimer)
         pendingHandshakePort = null
@@ -505,6 +532,7 @@ function handleControlPlaneMessage(
     return
   }
   if (controlType === "context_registered") {
+    hearSetupWord(transport === "websocket" ? wsChannel : safariNativeRelayClient, (msg as { setup?: unknown }).setup)
     if (transport === "websocket") {
       markWsRegistered()
     } else {
@@ -516,6 +544,10 @@ function handleControlPlaneMessage(
         safariNativeRelayClient?.enqueue(outboundRecoveryQueue.shift())
       }
     }
+    return
+  }
+  if (msg.type === "setup_result") {
+    if (msg.id) setupWaiting.get(msg.id)?.((msg as { result?: SetupAnswer["result"] }).result ?? null)
     return
   }
   if (msg.id && msg.action) {
@@ -706,7 +738,7 @@ export function connectWsChannel(): void {
           wsKeepalive = wsStateOnAck(wsKeepalive)
           return
         }
-        console.log("ws onmessage:", JSON.stringify(msg).slice(0, 200))
+        console.log("ws onmessage:", describeMessage(msg))
         handleControlPlaneMessage(msg, "websocket")
       } catch (err) {
         console.error("ws onmessage error:", err)
@@ -733,6 +765,50 @@ export function connectWsChannel(): void {
   }
 }
 
+// --- The popup's AI apps: which of them lack Interceptor, and adding it to one ---
+const SETUP_WAIT_MS = 25_000
+/** What the daemon said about installs, and the connection it said it on. It counts for that one only. */
+let setupWord: { on: unknown; word: unknown } | undefined
+const setupWaiting = new Map<string, (result: SetupAnswer["result"]) => void>()
+
+function hearSetupWord(on: unknown, word: unknown): void {
+  // An answer that was still to come went down with the connection it was asked on.
+  if (setupWord?.on !== on) for (const answer of [...setupWaiting.values()]) answer(null)
+  setupWord = { on, word }
+}
+
+function setupState(): SetupAnswer["state"] {
+  // A copy in a desktop app, or a host with no native messaging, can never show what it is.
+  if (!safariNativeRelayEnabled && !hasNativeMessaging()) return "none"
+  const on = safariNativeRelayEnabled ? activeTransport === "safari-native" && safariNativeRelayClient : isWsOpen() && wsChannel
+  if (!on || setupWord?.on !== on) return "connecting"
+  const word = setupWord.word
+  return word === undefined ? "old" : word === "ready" || word === "unconfirmed" ? word : "unavailable"
+}
+
+/** Sent once and never queued: an install whose answer is lost is not repeated. Null: no answer. */
+function askSetup(install: string | undefined): Promise<SetupAnswer["result"]> {
+  return new Promise((resolve) => {
+    const id = crypto.randomUUID(), message = { type: "setup", id, install }
+    const done = (result: SetupAnswer["result"]) => { clearTimeout(limit); setupWaiting.delete(id); resolve(result) }
+    const limit = setTimeout(() => done(null), SETUP_WAIT_MS)
+    setupWaiting.set(id, done)
+    if (safariNativeRelayEnabled) safariNativeRelayClient!.sendOnce(message, () => done(null))
+    else if (!sendWs(message)) done(null)
+  })
+}
+
+/** Our own popup, and nothing that only looks like it: a page, a content script, another extension, or popup.html in a tab. */
+function isOwnPopup(sender: chrome.runtime.MessageSender | undefined): boolean {
+  return !!sender && sender.id === chrome.runtime.id && !sender.tab && sender.url === chrome.runtime.getURL("popup.html")
+}
+
+async function answerPopup(install: unknown): Promise<SetupAnswer> {
+  const state = setupState()
+  if (state !== "ready") return { state }
+  return { state, result: await askSetup(typeof install === "string" ? install : undefined) }
+}
+
 // --- SW Keepalive responder (content script heartbeat) ---
 let lastSwKeepalive = 0
 
@@ -741,10 +817,16 @@ export function registerSwKeepaliveListener(): void {
     runtime?: { onMessage?: typeof chrome.runtime.onMessage }
   }).runtime?.onMessage
   if (!onMessage?.addListener) return
-  onMessage.addListener((msg, _sender, sendResponse) => {
+  onMessage.addListener((msg, sender, sendResponse) => {
     if (msg?.type === "interceptor_connection_status") {
       sendResponse(connectionSnapshot())
       return false
+    }
+    // Which AI apps a person has is nobody else's business, so asking takes the same as adding.
+    if (msg?.type === "interceptor_setup") {
+      if (!isOwnPopup(sender)) return false
+      void answerPopup(msg.install).then(sendResponse)
+      return true
     }
     if (msg?.type !== "sw_keepalive") return false
     const now = Date.now()
@@ -768,10 +850,7 @@ export function registerStorageContextListener(): void {
     const newId = changes.contextId.newValue
     if (typeof newId !== "string" || newId.length === 0) return
     if (!newId || !wsChannel || wsChannel.readyState !== WebSocketImpl.OPEN) return
-    const channel = wsChannel
-    void sendWsRegistration(channel, newId).then((ok) => {
-      if (!ok) closeWsForReconnect(channel)
-    })
+    registerAgain(wsChannel, newId)
   })
 }
 

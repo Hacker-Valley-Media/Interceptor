@@ -1,11 +1,12 @@
-import { resolveElement, dispatchHoverSequence, staleElementError } from "../input-simulation"
+import { dispatchHoverSequence } from "../input-simulation"
+import { targetOf } from "./click"
 
 type Action = { type: string; [key: string]: unknown }
 type ActionResult = { success: boolean; error?: string; warning?: string; data?: unknown }
 
 export async function handleHover(action: Action): Promise<ActionResult> {
-  const el = resolveElement(action.index as number | undefined, action.ref as string | undefined)
-  if (!el) return staleElementError(action, "hovered")
+  const el = targetOf(action, "hovered")
+  if (!(el instanceof Element)) return el
   const hoverFromX = action.fromX as number | undefined
   const hoverFromY = action.fromY as number | undefined
   if (hoverFromX !== undefined && hoverFromY !== undefined) {

@@ -19,6 +19,8 @@ This auto-detects **Claude Code, Codex, Gemini CLI, Cursor, and Claude Desktop**
 and writes the correct config into each — no manual JSON/TOML editing. It's
 idempotent (safe to re-run), and because Interceptor is a local binary already on
 PATH there's no `npx`, no remote URL, and no auth step. Then restart the client.
+Only Interceptor's own entry is ever changed: a config that cannot be changed without
+losing something else in it is left as it is, and the command says so.
 
 ```sh
 interceptor mcp install --allow destructive,arbitrary-exec  # opt in to risky verbs up front
@@ -27,6 +29,11 @@ interceptor mcp install --print                             # just print config 
 interceptor mcp status                                      # show where it's configured
 interceptor mcp uninstall                                   # remove the registration
 ```
+
+`interceptor setup` shows, per AI app on this computer, which skills and MCP entry it has, and
+`interceptor setup install <app>` adds only what is missing there. It never replaces an entry,
+file, folder or link of the person's own. The extension popup does the same with one button, **Add
+what is missing**, for people who do not use a terminal.
 
 `interceptor mcp serve` is what the clients run under the hood (speaks MCP over stdio).
 
@@ -105,7 +112,7 @@ reference or unsupported clients (`interceptor mcp install --print` emits them t
 
 **Claude Code CLI one-liner:** `claude mcp add --scope user interceptor -- interceptor mcp serve`
 
-**Claude Desktop** (`~/Library/Application Support/Claude/claude_desktop_config.json`):
+**Claude Desktop** (`claude_desktop_config.json` in `~/Library/Application Support/Claude` on a Mac, `%APPDATA%\Claude` on Windows (the package from Anthropic keeps it in `%LOCALAPPDATA%\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Claude`), `~/.config/Claude` on Linux):
 
 ```json
 {

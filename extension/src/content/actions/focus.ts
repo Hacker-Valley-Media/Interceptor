@@ -1,4 +1,5 @@
-import { resolveElement, staleElementError } from "../input-simulation"
+import { staleElementError } from "../input-simulation"
+import { targetOf } from "./click"
 import { getOrAssignRef } from "../ref-registry"
 import { getEffectiveRole, getAccessibleName } from "../a11y-tree"
 import { markSensitive } from "../sensitive"
@@ -9,10 +10,10 @@ type ActionResult = { success: boolean; error?: string; warning?: string; data?:
 
 export async function handleFocus(action: Action): Promise<ActionResult> {
   const focusedSensitive = action.focused === true && action.sensitive === true
-  const el = (focusedSensitive
-    ? document.activeElement
-    : resolveElement(action.index as number | undefined, action.ref as string | undefined)) as HTMLElement | null
-  if (!el) return staleElementError(action, "focused")
+  const found = focusedSensitive ? document.activeElement : targetOf(action, "focused")
+  if (!found) return staleElementError(action, "focused")
+  if (!(found instanceof Element)) return found
+  const el = found as HTMLElement
   if (action.sensitive === true) {
     if (el === document.body || el === document.documentElement) return { success: false, error: "no focused credential field" }
   }

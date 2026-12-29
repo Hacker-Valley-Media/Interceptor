@@ -9,7 +9,7 @@ export const READ_ACTIONS = new Set([
   "query", "query_one", "count", "exists", "table_data", "find_element", "forms",
   "links", "images", "meta", "modals", "panels", "regions", "rect", "what_at",
   "get_focus", "get_page_dimensions", "get_state", "attr_get", "style_get",
-  "selection_get", "semantic_resolve", "diff", "wait", "wait_for", "wait_stable",
+  "selection_get", "semantic_resolve", "diff", "wait", "wait_for", "wait_stable", "late_timers",
   "wait_condition", "condition_check",
   "dom_screenshot", "storage_read", "clipboard_read",
   "scene_list", "scene_selected", "scene_text", "scene_profile", "scene_hit",

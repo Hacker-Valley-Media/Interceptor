@@ -8,7 +8,7 @@ const stored: Record<string, unknown> = {}
   storage: {
     session: {
       set: async (v: Record<string, unknown>) => { Object.assign(stored, v) },
-      get: async (k: string) => ({ [k]: stored[k] }),
+      get: async (keys: string[]) => Object.fromEntries(keys.map((k) => [k, stored[k]])),
     },
   },
 }

@@ -207,6 +207,12 @@ if [[ "$PLATFORM" == "Darwin" ]]; then
   if [[ -e "/usr/local/bin/interceptor-bridge" ]]; then
     rm -f "/usr/local/bin/interceptor-bridge" 2>/dev/null || true
   fi
+  for browser_dir in "/Library/Google/Chrome" "/Library/Google/ChromeForTesting" "/Library/Application Support/Chromium" "/Library/Microsoft/Edge"; do
+    rm -f "$browser_dir/NativeMessagingHosts/com.interceptor.host.json" 2>/dev/null || true
+    # Only folders that are empty now.
+    rmdir "$browser_dir/NativeMessagingHosts" "$browser_dir" 2>/dev/null || true
+  done
+  rmdir "/Library/Google" "/Library/Microsoft" 2>/dev/null || true
   if [[ -e "/Library/Application Support/Interceptor" ]]; then
     rm -rf "/Library/Application Support/Interceptor" 2>/dev/null && \
       echo "    removed /Library/Application Support/Interceptor" || \

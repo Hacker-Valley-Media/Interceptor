@@ -12,9 +12,10 @@
  * has get / query / update / move over OPEN groups and nothing else. The only
  * way to delete one is the browser's own UI, so this verb drives it through the
  * native desktop provider (Full install): open the chip's context menu, press
- * "Delete group", confirm the chip is gone. The calls are the same on macOS,
- * Windows and Linux; only the way the menu is opened differs, because the
- * Windows provider's `action` has no context-menu action. Every call goes to
+ * "Delete group", confirm the chip is gone. Windows opens the menu with a
+ * right-click, because its provider's `action` has no context-menu action.
+ * On Linux the menu's items cannot be pressed through the provider, so there
+ * prune only names the groups it found. Every call goes to
  * the provider directly under its neutral `desktop_` name: on that path a
  * failed accessibility action is an error, where the macOS bridge's older
  * `macos_action` answers one with a real click at the element. Saved groups
@@ -286,8 +287,8 @@ const REAL_HOST: PruneHost = {
 
 type Native = (action: Action) => Promise<DaemonResult>
 
-async function readTree(run: Native, pid: number, filter: "interactive" | "all"): Promise<{ tree?: string; error?: string }> {
-  const r = await run({ type: "macos_tree", pid, filter, depth: 14, maxChars: 600_000, maxNodes: 12_000, maxMs: 8_000 })
+async function readTree(run: Native, pid: number, filter: "interactive" | "all", window?: number): Promise<{ tree?: string; error?: string }> {
+  const r = await run({ type: "macos_tree", pid, ...(window ? { window } : {}), filter, depth: 14, maxChars: 600_000, maxNodes: 12_000, maxMs: 8_000 })
   if (!r.success) return { error: r.error ?? "the browser's UI tree could not be read" }
   const data = r.data as unknown
   const tree = typeof data === "string" ? data : (data as { tree?: unknown } | undefined)?.tree
@@ -339,6 +340,10 @@ async function pruneApp(
   if (noBar > 0) report.windowsWithoutBar = noBar
   report.found = selectPrunable(parseSavedGroupChips(first.tree), brands, openTitles, opts.labels).map((c) => c.title)
   if (opts.dryRun || report.found.length === 0) return report
+  if (host.platform === "linux") {
+    report.skipped = `prune cannot use ${app}'s own menu on Linux, so nothing was touched; delete these by hand (right-click the chip, then Delete group): ${report.found.join(", ")}`
+    return report
+  }
   if (browser.hidden) {
     // A menu opened in a hidden app is not on screen and can bring the app back.
     report.skipped = `${app} is hidden; run again when its windows are on screen`
@@ -359,12 +364,12 @@ async function pruneApp(
   const allowFlat = windows.success && Array.isArray(windows.data) && windows.data.length <= 1
   const openDialog = `a "Delete tab group?" dialog is already open in ${app}; nothing more was deleted`
   if (CONFIRM_RE.test(first.tree)) { report.skipped = openDialog; return report }
-  // Windows and Linux hand out new refs on every read, so a window cannot be told from
-  // another across two reads there. The checks that compare windows are for the Mac; on the
-  // others every window counts as the same one, which is how this worked before the checks.
+  // Windows hands out new refs on every read, so a window cannot be told from another across two
+  // reads there. The checks that compare windows are for the Mac. On Windows the right-click answers
+  // with its window's id, and the menu and the confirmation are read from that window alone.
   const windowOf = (tree: string, ref: string, keepRef: boolean) => host.platform === "darwin" ? pruneWindow(tree, ref, allowFlat, keepRef) : ""
   // Each delete re-reads the tree: refs are short-lived and the bar reflows.
-  let lastPressed: { title: string; window: string } | undefined
+  let lastPressed: { title: string; window: string; windowId?: number } | undefined
   // A confirmation takes a round of its own, hence the factor of two.
   rounds: for (let round = 0; round < report.found.length * MAX_ATTEMPTS * 2 + 1; round++) {
     const before = await readTree(run, pid, "all")
@@ -375,7 +380,7 @@ async function pruneApp(
     const pending = lastPressed
     lastPressed = undefined
     if (CONFIRM_RE.test(before.tree)) {
-      const tree = before.tree
+      const tree = pending?.windowId ? (await readTree(run, pid, "all", pending.windowId)).tree ?? "" : before.tree
       const confirm = findDeleteConfirmation(tree)
       const owns = (ref: string) => pending && windowOf(tree, ref, !!pending.window) === pending.window
       // Only the first tree after a successful press can show our dialog.
@@ -414,16 +419,21 @@ async function pruneApp(
     attempts.set(next.title, (attempts.get(next.title) ?? 0) + 1)
 
     // macOS has an accessibility action for the context menu. The Windows
-    // provider's `action` has none, so Windows and Linux right-click the chip;
-    // their provider delivers that to the window without activating it.
+    // provider's `action` has none, so Windows right-clicks the chip; its
+    // provider delivers that to the window without activating it.
     const shown = host.platform === "darwin"
       ? await run({ type: "macos_action", ref: next.ref, action: "showMenu" })
       : await run({ type: "macos_click", ref: next.ref, right: true, double: false })
     if (!shown.success) { lastProblem.set(next.title, shown.error ?? "could not open the group's menu"); continue }
+    const windowId = host.platform === "win32" ? Number((shown.data as { windowId?: unknown } | undefined)?.windowId) : undefined
+    if (windowId !== undefined && !(windowId > 0)) {
+      lastProblem.set(next.title, "the right-click did not say which window it reached, so nothing was pressed; its menu may still be open")
+      break
+    }
     let menu: ReturnType<typeof findSavedGroupMenu> = {}
     for (let poll = 0; poll < MENU_POLLS && !menu.menuRef; poll++) {
       await sleep(MENU_SETTLE_MS)
-      const tree = (await readTree(run, pid, "all")).tree ?? ""
+      const tree = (await readTree(run, pid, "all", windowId)).tree ?? ""
       if (CONFIRM_RE.test(tree)) { report.skipped = openDialog; break rounds }
       menu = findSavedGroupMenu(tree)
       const actionRef = menu.deleteRef ?? menu.menuRef
@@ -442,7 +452,7 @@ async function pruneApp(
     const pressed = await run({ type: "macos_action", ref: menu.deleteRef, action: "press" })
     if (pressed.success) {
       lastProblem.delete(next.title)
-      lastPressed = { title: next.title, window }
+      lastPressed = { title: next.title, window, windowId }
     } else lastProblem.set(next.title, pressed.error ?? "could not press 'Delete group'")
     await sleep(DELETE_SETTLE_MS)
   }

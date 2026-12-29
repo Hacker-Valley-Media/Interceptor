@@ -22,7 +22,7 @@ import { dataDir, maskUrl, RecordWriter, sealLeftovers, stamp, type Picture } fr
 import { macroSettings, type Extra, type Source } from "./settings"
 import { addNotes, addSpeech, browserSteps, finishText, stepLines, type RecEvent, type RecStep } from "./steps"
 import { mergeSteps } from "./steps-mac"
-import { browserToName, findTarget, OldExtension, type Target } from "./target"
+import { browserToName, findTarget, OldExtension, type Bounds, type Target } from "./target"
 
 export type RecordOptions = { tab?: string; window?: string; screen: boolean; anyTab: boolean; mic: boolean; network: boolean; also: Extra[]; keep: Level; context?: string; json: boolean; rawArgs: string[]; caller?: string }
 type State = ActivityState & { source: Source; what: string; steps: number; startedAt: number; heldMs: number; pausedAt?: number }
@@ -359,13 +359,14 @@ class Recording {
     const text = formatMacro({ name: "recording", startUrl: target.url, session: this.id }, body).replace(/^(# Saved: .*)$/m, (_, line: string) => [line, ...header].join("\n"))
     const draft: Draft = {
       id: this.id, title, app: target.app, bundleId: target.window?.bundleId, url: target.url && maskUrl(target.url), source: target.source, keep: o.keep, caller: o.caller,
-      seconds: Math.round((ended.getTime() - this.started.startedAt - this.activity.state.heldMs) / 1000), doneWhen, by: "rules", steps: rows, text, sessions: this.heard.map(h => h.sid), incomplete: how === "incomplete" || undefined,
+      seconds: Math.round((ended.getTime() - this.started.startedAt - this.activity.state.heldMs) / 1000), doneWhen, by: "rules", steps: rows, text, recordedIn: target.context, sessions: this.heard.map(h => h.sid), incomplete: how === "incomplete" || undefined,
     }
     return o.keep === "steps" ? draft : this.keep(draft, ended, video)
   }
 
   /** A recording at Pictures or Video is a sealed record of its own. */
   private keep(draft: Draft, ended: Date, video: { path: string; seconds: number } | undefined): Draft {
+    const { source, window } = this.target
     const w = RecordWriter.open({ kind: "recording", macro: "recording", title: draft.title, text: draft.text, level: draft.keep, agent: agentHere(), app: draft.app, start: new Date(this.started.startedAt) })
     this.steps.forEach((s, i) => {
       const n = i + 1
@@ -386,8 +387,10 @@ class Recording {
       // Its own length, and only what is in it: the steps can go on after it.
       const end = video.seconds * 1000, inside = this.covered.filter(c => c.from < end).map(c => ({ from: c.from, to: Math.min(c.to, end) }))
       moveFile(video.path, w.video({ seconds: video.seconds, marks: this.steps.map(s => Math.max(0, s.t - this.filmBegan)).filter(ms => ms <= end), covered: inside }))
-      if (inside.length) this.notSeen.push("At times the video does not show the page: another tab was in front, or something covered the window. Those stretches are marked.")
+      if (inside.length) this.notSeen.push(`The video shows the whole ${source === "screen" ? "screen" : "browser window, other tabs included"}. At times the recorded page was not in front, or something covered it.`)
     }
+    // The Mac's recorder listens to an app and not to one window of it, or a dialog that belongs to the task would be missing.
+    if (source === "window" && window && this.events().mac.some(e => inOtherPlace(e, window.bounds))) this.notSeen.push(`All of ${window.app} was recorded, not only this window: something was done in another window, or in this one after it was moved.`)
     for (const line of this.notSeen) w.notSeen(line)
     const sealed = w.seal({ result: draft.incomplete ? "incomplete" : "recorded", end: ended, claim: draft.doneWhen })
     return { ...draft, record: sealed.id }
@@ -407,6 +410,12 @@ export function moveFile(from: string, to: string, rename = renameSync): void {
 function spotFor(shot: Shot, s: RecStep, target: Target): DraftStep["shot"] {
   const frame = !s.at ? undefined : shot.kind === "page" ? s.at.page : target.source === "screen" ? target.screen && { x: 0, y: 0, w: target.screen.w, h: target.screen.h } : s.at.window
   return frame && spotIn(frame, s.at!.box)
+}
+
+/** A click in a window that does not stand where the recorded one stood at the start. */
+function inOtherPlace(ev: RecEvent, own: Bounds): boolean {
+  const b = ev.box as number[] | undefined
+  return Array.isArray(b) && b.length === 8 && [own.x, own.y, own.w, own.h].some((v, i) => Math.abs(b[4 + i] - v) > 2)
 }
 
 const whatIsMissing = (s: RecStep): string => s.masked ? "What was typed here is hidden and was not recorded. Use a saved login, or take this step out and do it yourself." : `${s.todo![0].toUpperCase()}${s.todo!.slice(1)}.`
@@ -444,7 +453,7 @@ async function listenToMac(target: Target, o: RecordOptions, extras: Extra[], na
 }
 
 async function hush(h: Heard, what: "stop" | "pause" | "resume"): Promise<void> {
-  if (h.kind === "browser") await ask({ type: `monitor_${what}`, anyTab: true }, { tab: undefined, context: h.context, ...(await tabOf(h)) })
+  if (h.kind === "browser") await ask({ type: `monitor_${what}`, sessionId: h.sid, anyTab: true }, { tab: undefined, context: h.context, ...(await tabOf(h)) })
   else await bridgeCall({ type: "macos_monitor", sub: what, sid: h.sid }).catch(() => {})
 }
 
@@ -456,7 +465,7 @@ export async function endWhatIsLeft(of: Entry): Promise<void> {
     else {
       const now = (await ask({ type: "monitor_status", anyTab: true }, { tab: undefined, context: h.context })).data as { sessions?: Array<{ sessionId: string; tabId: number }> } | undefined
       const on = now?.sessions?.find(s => s.sessionId === h.sid)
-      if (on) await ask({ type: "monitor_stop", anyTab: true }, { tab: on.tabId, context: h.context })
+      if (on) await ask({ type: "monitor_stop", sessionId: h.sid, anyTab: true }, { tab: on.tabId, context: h.context })
     }
   }).map(ended => ended.catch(() => {})))
 }
@@ -507,12 +516,21 @@ export async function stopRecording(id: string | undefined, caller?: string, wai
   throw new Error(now ? "the recording ended without steps; see interceptor macro record status" : `there is no recording ${wanted}`)
 }
 
-export async function discardRecording(id?: string): Promise<string> {
+export async function discardRecording(id?: string, waitMs = 15_000): Promise<string> {
   const now = current(id)
   if (now) {
     order(now.id, "discard")
-    for (const until = Date.now() + 15_000; Date.now() < until && current(now.id); ) await Bun.sleep(50)
-    if (current(now.id)) throw new Error(`the recording ${now.id} has not ended yet, so it is not thrown away; try again: interceptor macro record discard ${now.id}`)
+    for (const until = Date.now() + waitMs; Date.now() < until && current(now.id); ) await Bun.sleep(50)
+    const left = current(now.id)
+    // Without a start time (Windows) another program with the recorder's number looks like the recorder. A recorder
+    // takes the order at once and says that it is finishing, so one that did not is gone. The order stays in its
+    // file, for a recorder that was only held up.
+    if (left && !left.born && left.phase !== "finishing") {
+      rmSync(join(dataDir(), "active", `${now.id}.json`), { force: true })
+      await endWhatIsLeft(left)
+      forgetSessions((left.heard ?? []).map(h => h.sid))
+      clearLeftovers()
+    } else if (left) throw new Error(`the recording ${now.id} has not ended yet, so it is not thrown away; try again: interceptor macro record discard ${now.id}`)
     // It was being stopped when this came, and wrote its steps down.
     if (existsSync(draftPath(now.id))) deleteDraft(now.id, true)
     return now.id

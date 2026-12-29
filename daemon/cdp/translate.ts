@@ -302,6 +302,7 @@ export async function executeCdpAction(ctx: CdpExecContext, action: { type: stri
       case "blur":
       case "check":
       case "select_option":
+      case "select_options":
       case "drag":
       case "find_and_click":
       case "find_and_type":

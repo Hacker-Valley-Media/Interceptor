@@ -5,6 +5,7 @@
 //   go_back / go_forward → Chrome's real rejection text (issue #237 repro)
 //   navigate             → success
 //   tab_create           → failure (drives the compound `open --json` path)
+//   tab_keepalive        → the refusal of a page without the hooks, in the words of 2.1.35
 //   anything else        → the stale-snapshot "unknown action type" failure
 import { appendFileSync } from "node:fs"
 const port = process.env.FAKE_EXT_WS_PORT
@@ -38,6 +39,8 @@ ws.onmessage = (event) => {
       ? { success: true, data: [{ id: 1, url: "https://example.com/", title: "Example Domain", active: true }] }
     : t === "get_a11y_tree"
       ? { success: true, data: "e1 link\ne2 button" }
+      : t === "tab_keepalive"
+        ? { success: false, error: "keep-alive hooks are not installed in tab 7 (a chrome:// page, or a page loaded before the extension) — reload the tab and retry" }
       : t === "tab_create"
         ? { success: false, error: "fake: tab_create refused" }
         : { success: false, error: `unknown action type: ${t}` }

@@ -48,11 +48,11 @@ export function chooseOutboundTransport(
 /**
  * The person's saved default context (sent by the CLI as
  * `defaultContextId`) applies only when the call named no context and more
- * than one extension context is connected. One connected context keeps
- * routing to it, whatever the default says.
+ * than one extension context is connected, or the only one is the one it
+ * names. Any other single context keeps routing to it, whatever the default says.
  */
 export function applyDefaultContext(contextId: string | undefined, defaultContextId: string | undefined, connectedContexts: string[]): { contextId: string | undefined; fromDefault: boolean } {
-  if (contextId || !defaultContextId || connectedContexts.length <= 1) return { contextId, fromDefault: false }
+  if (contextId || !defaultContextId || connectedContexts.length <= 1 && connectedContexts[0] !== defaultContextId) return { contextId, fromDefault: false }
   return { contextId: defaultContextId, fromDefault: true }
 }
 
@@ -70,6 +70,9 @@ export function validateContextRouting(input: {
    *  routed before this check; they participate in disambiguation so the operator
    *  is told to use --context when only an iOS context exists. */
   iosContexts?: string[]
+  /** Connected contexts that are used only when they are named: they could not prove that they run our extension, and
+   *  this computer knows browsers that did. */
+  onlyByName?: string[]
 }): ContextRoutingValidation {
   const { contextId, connectedContexts, nativeRelayAvailable } = input
   const cdpContexts = input.cdpContexts ?? []
@@ -91,7 +94,11 @@ export function validateContextRouting(input: {
     return { ok: false, code: "target_gone", error: `context '${contextId}' not found${hint}` }
   }
 
-  if (connectedContexts.length === 1) return { ok: true }
+  if (connectedContexts.length === 1) {
+    const [only] = connectedContexts
+    if (!input.onlyByName?.includes(only)) return { ok: true }
+    return { ok: false, code: "target_ambiguous", error: `the only connected browser, '${only}', could not prove that it runs Interceptor's extension, so nothing was sent; if it is yours, name it with --context, or update its extension (interceptor diagnose says how)` }
+  }
   if (connectedContexts.length === 0 && nativeRelayAvailable) return { ok: true }
   if (connectedContexts.length === 0) {
     if (auxContexts.length > 0) {

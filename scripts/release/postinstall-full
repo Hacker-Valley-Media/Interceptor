@@ -135,8 +135,18 @@ refresh_interceptor_bridge() {
 
   # Once the new helper runs, these files are its own.
   [[ -z "$(new_bridge_pid)" ]] || return 0
-  rm -f "$BRIDGE_PID_PATH" "$BRIDGE_SOCKET_PATH" \
-        "$LEGACY_BRIDGE_PID_PATH" "$LEGACY_BRIDGE_SOCKET_PATH" /tmp/interceptor-bridge.lock 2>/dev/null || true
+  rm -f "$LEGACY_BRIDGE_PID_PATH" "$LEGACY_BRIDGE_SOCKET_PATH" /tmp/interceptor-bridge.lock 2>/dev/null || true
+  # Share the bridge's lifecycle lock from the ownership check through both unlinks.
+  # If unavailable, leave stale files for the next bridge to replace under its lock.
+  local lock="${BRIDGE_PID_PATH%.pid}.lock"
+  if [[ -f "$BRIDGE_PID_PATH" && -f "$lock" && ! -L "$lock" ]]; then
+    (
+      /usr/bin/lockf -s -t 0 9 || exit 0
+      read -r pid <"$BRIDGE_PID_PATH" || exit 0
+      [[ "$pid" =~ ^[1-9][0-9]*$ ]] || exit 0
+      kill -0 "$pid" || rm -f "$BRIDGE_PID_PATH" "$BRIDGE_SOCKET_PATH"
+    ) 2>/dev/null 9<"$lock" || true
+  fi
 }
 
 # bootout returns before the job is gone, and a bootstrap in that window fails with
@@ -181,6 +191,20 @@ bootstrap_bridge_launchagent() {
   log_install "WARN: bridge LaunchAgent did not start for $service; it will retry at next login"
   return 1
 }
+
+# ── Link the manifest for every browser profile on this Mac ───────────────────
+# A browser looks in these folders whatever its profile folder is. That is how Edge, Arc, Vivaldi, Chromium and a Chrome
+# with a profile folder of its own find the host, and no browser's own folder has to be opened for it.
+for browser_dir in \
+  "/Library/Google/Chrome/NativeMessagingHosts" \
+  "/Library/Google/ChromeForTesting/NativeMessagingHosts" \
+  "/Library/Application Support/Chromium/NativeMessagingHosts" \
+  "/Library/Microsoft/Edge/NativeMessagingHosts"
+do
+  if ! { mkdir -p "$browser_dir" && ln -sfn "$RENDERED_MANIFEST" "$browser_dir/com.interceptor.host.json"; }; then
+    log_install "WARN: skipped native host link in $browser_dir"
+  fi
+done
 
 # ── Identify the installing user ──────────────────────────────────────────────
 # Console ownership can be root/loginwindow while a GUI login still exists.

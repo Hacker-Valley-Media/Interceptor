@@ -95,6 +95,23 @@ describe("background trusted input → result", () => {
     expect((result.data as { hint: string }).hint).toBe(TARGET.hint)
   })
 
+  test("a window that is not in the list yet is asked for again, at most three times, and no other answer is", async () => {
+    const run = async (answers: string[], platform = "darwin") => {
+      let calls = 0
+      const result = await deliverInBackground(click, async () => {
+        const error = answers[Math.min(calls++, answers.length - 1)]
+        return error ? { success: false, error } : { success: true, data: "clicked" }
+      }, platform)
+      return { calls, success: result.success }
+    }
+    const missing = "no on-screen window matches the tab's window (nothing was delivered)"
+    expect(await run([missing, ""])).toEqual({ calls: 2, success: true })
+    expect(await run([missing])).toEqual({ calls: 4, success: false })
+    expect(await run(["2 on-screen windows share the tab's frame and title", ""])).toEqual({ calls: 1, success: false })
+    expect(await run(["bridge connection lost", ""])).toEqual({ calls: 1, success: false })
+    expect(await run([missing, ""], "win32")).toEqual({ calls: 1, success: false })
+  })
+
   test("an action the bridge cannot take is refused without calling it", async () => {
     let called = false
     const result = await deliverInBackground({ type: "os_click", background: TARGET }, async () => { called = true; return { success: true } })

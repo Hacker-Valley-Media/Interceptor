@@ -237,8 +237,8 @@ export function shortHelp(surfaces: ListingSurfaces): string {
   if (names.includes("ios")) parts.push(MAP_IOS)
   if (names.includes("desktop") && process.platform !== "darwin") parts.push(MAP_DESKTOP)
   if (!names.includes("desktop")) parts.push(process.platform === "darwin" ? MAP_UPGRADE : "Install the Full package for native desktop control.")
-  // `macro` is left to `help --all` and the skills: this card is at its size limit and every session reads it.
-  parts.push(MAP_FOOTER, "Commands: " + names.filter(n => n !== "macro").sort().join(" "))
+  // `macro` and `setup` are left to `help --all` and the skills: this card is at its size limit and every session reads it.
+  parts.push(MAP_FOOTER, "Commands: " + names.filter(n => n !== "macro" && n !== "setup").sort().join(" "))
   return parts.join("\n\n")
 }
 
@@ -291,12 +291,14 @@ Compound (agent-optimized):
   interceptor act <ref> --tree               Also print the whole tree (always printed after a navigation)
   interceptor act <ref> --tree --tree-format compact   Also print the whole tree, in the compact form
   interceptor act <ref> --until "<text>"     After the action, wait (default 10 s) for that text to appear
-  interceptor act <ref> --dialog accept      Answer the confirm/prompt/alert this action triggers (or: dismiss; --dialog-text "<t>" fills a prompt) and list each one; a background tab otherwise gets Cancel from the browser with no trace
+  interceptor act <ref> --dialog accept      Answer the confirm/prompt/alert this action triggers (or: dismiss; --dialog-text "<t>" fills a prompt; --dialog-match "<t>" answers only a dialog that contains that text and leaves any other to the browser) and list each one; a background tab otherwise gets Cancel from the browser with no trace
   interceptor act <ref> "value" --submit     Type, then submit the field's form (what Enter would do); 'act <ref> --submit' submits only
   interceptor act '[e5]'                     A ref copied with its brackets works too (quote it: zsh treats [..] as a pattern)
   interceptor act <ref> --trusted            Native OS input; inspect capabilities.data.osInput for click/key/type/move support. ${process.platform === "darwin" ? "Full reaches covered and hidden Chromium tabs without moving focus. Safari requires a showing tab in a non-minimized window. Browser-only keeps permission-qualified foreground input." : process.platform === "win32" ? "Requires Full and an active tab in a visible foreground window. Clicks also check the input point; key and type do not check occlusion. Hidden and minimized targets refuse before delivery." : "Browser OS input is unavailable in 2.1.12 because native browser window identity was not qualified. Use synthetic input; trusted requests refuse before delivery."}
                                              --os is an alias. Unsupported operations refuse before delivery; read the page before retrying
-  interceptor act <ref> --keys "Enter"       Focus the ref, then send a keyboard shortcut (synthetic Enter never submits a form: use --submit)
+  interceptor act <ref> --keys "Enter"       Focus the ref and send a key or chord
+  interceptor act <target> --keys Enter --submit   Send synthetic Enter, then what the browser does with one: press the form's submit button, or send a form that has one field and no button
+  interceptor act <target> --keys Enter --validate   Send synthetic Enter to a form that is not filled in, let it check itself and name the fields it refuses; never sends the form
   interceptor act <ref> --no-read            Skip post-action tree read
   interceptor inspect                        Tree + text + network log + headers
   interceptor inspect --net-only             Skip tree/text, return only network data
@@ -356,7 +358,7 @@ Page meta and data (one call each):
   interceptor check <ref|role:name> [true|false]  Set a native checkbox or radio button (false unchecks); "checkbox:Remember me" targets by role and name; a custom switch or box is refused, so click it with act
   interceptor blur                           Remove focus from the active element
   interceptor wait_for <css> [timeout-ms]    Wait until a selector matches (default 10000 ms)
-  interceptor reload                         Reload the extension (an unpacked copy picks up installed files; a store copy asks the store for an update)
+  interceptor reload                         Reload the extension (an unpacked copy picks up installed files; a store copy asks the store for an update; Safari refuses)
   interceptor notify <title> <message...>    Post a browser notification
   interceptor events [--tail] [--since <ms>] Daemon event log (request timings, timeouts)
   interceptor sessions [max]                 Recently closed tabs / windows (chrome.sessions)
@@ -379,6 +381,8 @@ Page meta and data (one call each):
   interceptor extensions list|sync           Interceptor extension packs (the capability fabric), not browser extensions
   interceptor mcp install|status|uninstall   Register / inspect / remove Interceptor as an MCP server in installed AI runtimes
   interceptor mcp serve                      Run the MCP server on stdio (what the runtimes launch)
+  interceptor setup [status]                 The AI apps on this computer, and which skills and MCP server each one has
+  interceptor setup install <app>            Add what that app is missing; nothing that is there is replaced
 
 Actions:
   interceptor click <index|ref>              Click element (e.g. interceptor click e5)
@@ -398,14 +402,14 @@ Actions:
   interceptor browser creds list [--host <host>] [--browser <key>]   List saved logins across installed Chromium browsers (host + username + browser; no passwords)
   interceptor browser creds status               List installed Chromium browsers and the profiles that hold a Login Data store
   interceptor click "text:<query>"            Click first element whose textContent matches (e.g. "text:Save")
-  interceptor select <index|ref|role:name> <value>  Select native option by exact value or unique label; rejects invalid/disabled choices
-  interceptor focus <index|ref>              Focus element
-  interceptor hover <index|ref>              Hover over element
-  interceptor hover <index> --from X,Y      Hover with mouse path
-  interceptor drag <index> --from X,Y --to X,Y  Drag gesture on element
-  interceptor drag <index> ... --steps 20   Number of intermediate moves
-  interceptor drag <index> ... --duration 500  Spread over milliseconds
-  interceptor keys <combo>                   Keyboard shortcut (e.g. "Control+A")
+  interceptor select <index|ref|role:name> <value> [<value> ...]  Select native option by exact value or unique label; rejects invalid/disabled choices. Several values set exactly these in a list that takes several; one that takes one choice refuses them
+  interceptor focus <ref|role:name>          Focus element
+  interceptor hover <ref|role:name>          Hover over element
+  interceptor hover <ref|role:name> --from X,Y  Hover with mouse path
+  interceptor drag <ref|role:name> --from X,Y --to X,Y  Drag gesture on element
+  interceptor drag <ref|role:name> ... --steps 20  Number of intermediate moves
+  interceptor drag <ref|role:name> ... --duration 500  Spread over milliseconds
+  interceptor keys <combo> [--times <n>]     Keyboard shortcut (e.g. "Control+A"); --times presses it up to 100 times, each answered before the next
 
 Navigation:
   interceptor navigate <url>                 Go to URL
@@ -450,8 +454,8 @@ ${process.platform === "darwin" ? `  interceptor macro record start [--tab front
   interceptor macro set <name> [--done-when "<text>" | --no-done-when] [--title "<t>"] [--goal "<t>"] [--keep ${process.platform === "darwin" ? "steps|pictures|video" : "steps|pictures"}] [--network | --no-network] [--browser <context> | --no-browser]   --done-when: text that is there when it worked; --browser: the connected browser it runs in, at first the one it was recorded in
   interceptor macro run <name> [--url <url> | --here] [--keep-going]   Replay a macro; --url changes its start page, --here runs on the current tab
   interceptor macro run <name> [--set <input>=<value>] [--yes]   Give an input its value; --yes takes the saved value of the rest
-                                             A step that sends, buys, deletes or runs code waits for a person; --yes does not pass it
-  interceptor macro run <name> [--from <n>] [--keep <level>] [--network] [--detach]   Go on at step <n> in the tab an earlier run left; how much its record holds, --network adds each step's requests; answer at once with the run's id
+                                             A step that sends, buys, deletes, runs code or presses a control without a name waits for a person; --yes does not pass it
+  interceptor macro run <name> [--from <n>] [--keep <level>] [--network] [--detach]   Go on at step <n> in the tab a failed run left (--tab <id> for another one); how much its record holds, --network adds each step's requests; answer at once with the run's id
   interceptor macro pause|resume|stop [<runId>]   Steer a run between steps; a second stop also ends the step in flight; macro status lists runs
   interceptor macro rename <old> <new> | rm <name>
   interceptor macro records [<name>]         What runs left behind, newest first, and the space it takes
@@ -614,10 +618,10 @@ Recording (Session Monitor):
     --instruction "..."                  Annotate with task intent for replay
     --task "..."                         Create/attach a task-scoped monitor envelope
     --mode human-observe|human-teach|agent-record|mixed
-  interceptor monitor stop                      End recording and emit summary
+  interceptor monitor stop [<sessionId>]        End that recording and emit summary (no id: --tab's, or the only one in your group)
   interceptor monitor stop --task <taskId>      Stop a task envelope, preserving source artifacts
-  interceptor monitor pause                     Stop emitting events without ending session
-  interceptor monitor resume                    Resume an active paused session
+  interceptor monitor pause [<sessionId>]       Stop emitting events without ending session
+  interceptor monitor resume [<sessionId>]      Resume an active paused session
   interceptor monitor status [--all]            Show status of current/all monitor sessions
   interceptor monitor status --task <taskId>    Show task envelope status
   interceptor monitor task create "<objective>" Create a durable agent task (no recording needed)
@@ -678,7 +682,7 @@ Tab groups (per-agent isolation):
   interceptor group list                     All live tab groups: label, title, color, tab count; "own": true marks yours
   interceptor group close <label>            Atomically close every tab in a named group and delete the group (other groups untouched)
   interceptor group close                    Close your own group (your session group, or the --group you run under)
-  interceptor group prune [--dry-run]        Delete every closed saved group Interceptor left on the bookmarks bar (Full install)
+  interceptor group prune [--dry-run]        Delete every closed saved group Interceptor left on the bookmarks bar (Full install; on Linux it only names them)
   interceptor group prune <label>...         Delete only those groups' closed saved copies (a delete syncs and cannot be undone)
   interceptor group prune --app <name>       One browser only (default: every running Chromium browser)
   interceptor group prune --brand <title>    Also match this brand title (default: interceptor, plus what connected profiles report)

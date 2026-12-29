@@ -88,6 +88,35 @@ test("implicit values and multiple replacement work, identical choice emits no e
   expect(el.value).toBe("Green")
 })
 
+test("several choices are set exactly, with one input and one change, and all are checked first", async () => {
+  const choose = (ref: string, ...values: string[]) => handleSelectOption({ type: "select_options", ref, values })
+  const { el, ref, events } = fixture("multiple"), now = () => Array.from(el.selectedOptions, o => o.value)
+  // New York was chosen before. By value, by label, and one of them twice.
+  expect(await choose(ref, "ca", "None", "ca")).toEqual({ success: true, data: { chosen: [{ value: "ca", label: "California" }, { value: "", label: "None" }], changed: true } })
+  expect([now(), events]).toEqual([["ca", ""], ["input", "change"]])
+  expect((await choose(ref, "", "ca")).data).toMatchObject({ changed: false })
+  for (const [values, why] of [[["ny", "Nope"], '("Nope"); nothing was changed'], [["ny", "no"], "disabled"], [["ny", "off"], "disabled"], [[], "requires"]] as const) {
+    const r = await choose(ref, ...values)
+    expect(r.success).toBe(false)
+    expect(r.error).toContain(why)
+  }
+  expect([now(), events]).toEqual([["ca", ""], ["input", "change"]])
+  // One is chosen in the same way: the others go.
+  expect((await choose(ref, "ny")).success).toBe(true)
+  expect(now()).toEqual(["ny"])
+})
+
+test("a list that takes one choice refuses several, and a page that puts one back is noticed", async () => {
+  const one = fixture()
+  const r = await handleSelectOption({ type: "select_options", ref: one.ref, values: ["ca", ""] })
+  expect(r).toMatchObject({ success: false, delivered: false })
+  expect(r.error).toContain("takes one choice, and 2 were given")
+  expect([one.el.value, one.events]).toEqual(["ny", []])
+  const many = fixture("multiple")
+  many.el.addEventListener("change", () => { many.el.options[0].selected = false })
+  expect((await handleSelectOption({ type: "select_options", ref: many.ref, values: ["ca", ""] })).error).toContain("did not retain")
+})
+
 test("page rejection or replacement is not reported as success", async () => {
   const { el, ref } = fixture()
   el.addEventListener("change", () => { el.value = "ny" })

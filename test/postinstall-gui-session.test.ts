@@ -15,6 +15,8 @@ log_install() { :; }
 for (const pkg of ["full", "browser"]) {
   const script = readFileSync(resolve(import.meta.dir, `../scripts/release/postinstall-${pkg}`), "utf8")
   const selection = script.slice(script.indexOf("# ── Identify the installing user"), script.indexOf("TARGET_HOME="))
+  // It runs here as it is, so it must not hold anything that installs.
+  if (/\/Library|\bln\b|\bmkdir\b/.test(selection)) throw new Error("the user-selection block installs something")
 
   describe(`${pkg} postinstall GUI session selection`, () => {
     test("does not trust /dev/console ownership alone", () => {

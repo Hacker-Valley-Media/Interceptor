@@ -1,0 +1,65 @@
+{
+  "name": "file-a-meal",
+  "id": "r00000001",
+  "title": "File a meal",
+  "app": "Harbor",
+  "bundleId": "com.google.Chrome",
+  "url": "https://harbor.example/expenses/new",
+  "source": "tab",
+  "keep": "pictures",
+  "seconds": 12,
+  "doneWhen": "New expense",
+  "by": "Claude Code",
+  "steps": [
+    {
+      "n": 1,
+      "label": "Type the shop",
+      "ask": false,
+      "input": {
+        "id": "merchant",
+        "label": "Shop",
+        "value": "Harbor Cafe"
+      },
+      "net": [],
+      "notes": [],
+      "shot": {
+        "x": 0.01,
+        "y": 0.02857142857142857,
+        "w": 0.1,
+        "h": 0.04285714285714286,
+        "across": 1000
+      },
+      "suggest": [
+        "input"
+      ],
+      "command": "type \"textbox:Merchant\" \"Harbor Cafe\"",
+      "picture": "/tmp/records/2026-01-01-120000-recording-0a1b2c3d/pictures/1.jpg"
+    },
+    {
+      "n": 2,
+      "label": "Choose Meals",
+      "ask": false,
+      "net": [],
+      "notes": [],
+      "shot": {
+        "x": 0.01,
+        "y": 0.02857142857142857,
+        "w": 0.1,
+        "h": 0.04285714285714286,
+        "across": 1000
+      },
+      "suggest": [
+        "ask",
+        "drop"
+      ],
+      "command": "click \"button:Meals\"",
+      "picture": "/tmp/records/2026-01-01-120000-recording-0a1b2c3d/pictures/2.jpg"
+    }
+  ],
+  "text": "# Macro: recording\n# Start URL: https://harbor.example/expenses/new\n# Source session: r00000001\n# Saved: 2026-01-01T12:00:00.000Z\n# Title: Meals\n# App: Harbor\n# Browser: work\n# Keep: pictures\n# Replay plan for session r00000001\n\ninterceptor tab new \"https://harbor.example/expenses/new\"\ninterceptor wait-stable\n#: label Type Harbor Cafe in Merchant\ninterceptor type \"textbox:Merchant\" \"Harbor Cafe\"\n#: label Choose Meals\ninterceptor click \"button:Meals\"\n",
+  "recordedIn": "work",
+  "sessions": [
+    "00000000-0000-4000-8000-000000000001"
+  ],
+  "record": "0a1b2c3d"
+}

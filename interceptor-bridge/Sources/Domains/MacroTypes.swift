@@ -343,7 +343,9 @@ struct MacroWindow: Codable, Equatable, Sendable, Identifiable {
 
     /// Whether a browser tab can be recorded in it. The CLI has the last word: it knows which
     /// browsers are connected.
-    var isBrowser: Bool {
+    var isBrowser: Bool { Self.isBrowser(bundleId) }
+
+    static func isBrowser(_ bundleId: String) -> Bool {
         ["com.google.chrome", "com.brave.browser", "com.microsoft.edgemac", "com.apple.safari", "company.thebrowser", "com.vivaldi", "com.operasoftware", "org.chromium"]
             .contains { bundleId.lowercased().hasPrefix($0) }
     }

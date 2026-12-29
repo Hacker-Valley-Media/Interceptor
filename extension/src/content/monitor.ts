@@ -3,6 +3,7 @@ import { isSensitive, SECURE_MASK } from "./sensitive"
 import { getOrAssignRef } from "./ref-registry"
 import { getEffectiveRole, getAccessibleName } from "./a11y-tree"
 import { maskUrl } from "../../../shared/mask"
+import { ENTER_SENDS } from "./actions/type"
 import { forgetTarget, replayEdit, replayKey, replayTarget, REPLAY_VALUE_MAX } from "./monitor-replay"
 
 type MonEvent = {
@@ -49,6 +50,10 @@ let netBodyCap = NET_BODY_PREVIEW_CAP_DEFAULT
 let persistBodiesAlways = false
 /** Set while a macro is recorded: targets are described so that they can be found again, requests only when asked for. */
 let macro: { network: boolean } | null = null
+let pendingEnter: { form: HTMLFormElement; seq: number; key: KeyboardEvent; press?: KeyboardEvent; refused?: true } | null = null
+/** The browser itself goes on with that Enter: no listener is running or has cancelled it. */
+const browsersTurn = (enter: typeof pendingEnter): boolean => !!enter?.press
+  && enter.press.eventPhase === Event.NONE && !enter.press.defaultPrevented && !enter.key.defaultPrevented
 const valueMax = (): number => macro ? REPLAY_VALUE_MAX : 120
 
 type CapturedListener = { type: string; fn: EventListener; opts: AddEventListenerOptions }
@@ -180,6 +185,8 @@ function makeClickHandler(kind: "click" | "dblclick" | "rclick") {
         y: me.clientY,
         tr: me.isTrusted,
         ic: (e as Event & { composed?: boolean }).composed === true,
+        // The browser presses the form's button for an Enter.
+        ...(kind === "click" && me.detail === 0 && me.isTrusted && browsersTurn(pendingEnter) ? { enter: pendingEnter!.seq } : {}),
       })
       pushUserAction(sSnapshot, t)
     } catch {}
@@ -256,14 +263,30 @@ function handleSubmit(e: Event) {
   try {
     const target = targetFromEvent(e)
     const info = describeTarget(target)
+    const enter = pendingEnter
+    pendingEnter = null
+    // A requestSubmit() from inside a key listener can also emit a trusted submit.
+    const implicit = enter && target === enter.form && e instanceof SubmitEvent && e.isTrusted && !e.submitter
+      && browsersTurn(enter) && ["text", "search"].includes((enter.key.target as HTMLInputElement).type)
     const t = Date.now()
     const sSnapshot = seq
     emit({
       k: "submit",
       ...info,
+      ...(implicit ? { enter: enter.seq } : {}),
       tr: (e as Event).isTrusted,
     })
     pushUserAction(sSnapshot, t)
+  } catch {}
+}
+
+/** The form did not take the Enter: a field in it is not filled in as it has to be. */
+function handleInvalid(e: Event) {
+  try {
+    const enter = pendingEnter
+    if (!enter || enter.refused || !e.isTrusted || !browsersTurn(enter) || (targetFromEvent(e) as HTMLInputElement | null)?.form !== enter.form) return
+    enter.refused = true
+    emit({ k: "invalid", enter: enter.seq, tr: true })
   } catch {}
 }
 
@@ -280,6 +303,10 @@ function handleKeydown(e: Event) {
     const info = describeTarget(target)
     const t = Date.now()
     const sSnapshot = seq
+    pendingEnter = macro && ke.isTrusted && !ke.isComposing && parts.length === 1 && ke.key === "Enter"
+      && target instanceof HTMLInputElement && target.form && ENTER_SENDS.has(target.type)
+      ? { form: target.form, seq: sSnapshot, key: ke }
+      : null
     // A character typed into a field that masks its value (a password, a card number) is not recorded:
     // the keystrokes would spell the value the input event hides.
     // Alt (Option on a Mac) and AltGraph (reported as Control+Alt) produce characters such as "å" or "@", so they count as typed.
@@ -289,6 +316,8 @@ function handleKeydown(e: Event) {
       k: "key",
       ...info,
       ...(hidden ? {} : { kc: parts.join("+") }),
+      // Decided here, where the field is known. A reader takes keys only out of a recording that does not say this.
+      safe: true,
       ...(macro ? replayKey(ke.key, target) : {}),
       tr: ke.isTrusted,
     })
@@ -297,6 +326,14 @@ function handleKeydown(e: Event) {
       pushUserAction(sSnapshot, t)
     }
   } catch {}
+}
+
+function handleEnterKeypress(e: Event) {
+  const enter = pendingEnter
+  const key = e as KeyboardEvent
+  if (!enter || !key.isTrusted || key.key !== "Enter" || targetFromEvent(e) !== enter.key.target) return
+  enter.press = key
+  setTimeout(() => { if (pendingEnter === enter) pendingEnter = null }, 0)
 }
 
 function handleFocusEvent(kind: "focus" | "blur") {
@@ -609,6 +646,10 @@ export function arm(
   attach("change", handleChange, captureOpts)
   attach("submit", handleSubmit, captureOpts)
   attach("keydown", handleKeydown, captureOpts)
+  if (macro) {
+    attach("keypress", handleEnterKeypress, captureOpts)
+    attach("invalid", handleInvalid, captureOpts)
+  }
   attach("focus", handleFocusEvent("focus"), captureOpts)
   attach("blur", handleFocusEvent("blur"), captureOpts)
   attach("copy", handleCopyPaste("copy"), captureOpts)
@@ -658,6 +699,7 @@ export function disarm(): { evt: number; mut: number; net: number } {
   const counts = { evt: seq, mut: 0, net: 0 }
   armed = false
   macro = null
+  pendingEnter = null
   sessionId = ""
   seq = 0
   recentUserActions.length = 0

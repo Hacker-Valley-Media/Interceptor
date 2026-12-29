@@ -54,7 +54,7 @@ test.each(["--port", "--inspect-port"])("launch rejects repeated %s before dispa
 })
 
 test.if(process.platform === "darwin")("daemon defaults only absent launch ports to 9222", async () => {
-  const manager = new CdpManager({ emit() {}, hasExtensionContext: () => false, dropExtensionContext() {}, mv2ExtensionDir: () => "" })
+  const manager = new CdpManager({ emit() {}, hasExtensionContext: () => false, dropExtensionContext() {}, mv2ExtensionDir: () => "", browserProof: "" })
   // A conflicting inspector port stops both cases before any process or network access.
   const launch = { type: "cdp_launch", app: "test", inspectPort: 9222, confirm: true }
   expect((await manager.handle({ ...launch, port: null })).error).toContain("debug port")
@@ -67,7 +67,7 @@ test("app detach uses the named app or falls back to the context", async () => {
   const ambient = JSON.parse(cdp("app", "detach").stdout)
   expect(ambient).toEqual({ action: { type: "app_detach", contextId: "app:discord" }, contextId: "app:discord" })
   const dropped: string[] = []
-  const manager = new CdpManager({ emit() {}, hasExtensionContext: () => false, dropExtensionContext: id => dropped.push(id), mv2ExtensionDir: () => "" })
+  const manager = new CdpManager({ emit() {}, hasExtensionContext: () => false, dropExtensionContext: id => dropped.push(id), mv2ExtensionDir: () => "", browserProof: "" })
   await manager.handle({ ...named.action, contextId: "app:discord" })
   await manager.handle(ambient.action)
   expect(dropped).toEqual(["app:slack", "app:discord"])

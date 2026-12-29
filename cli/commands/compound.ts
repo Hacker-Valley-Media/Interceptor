@@ -173,24 +173,40 @@ async function send(action: Action, tabId?: number, useWs = false, contextId?: s
   }
 }
 
-export type DialogRecord = { kind: "confirm" | "prompt" | "alert"; message: string; answer: boolean | string | null }
+export type DialogRecord = { kind: "confirm" | "prompt" | "alert"; message: string; answer: boolean | string | null; leftAlone?: boolean }
 
 /**
  * What `act --dialog` prints: each dialog the action triggered and the answer it got.
  * `more`: how many came after the last one kept. `pageReplaced`: the page the answers were set on
  * was gone by the time they were collected, so the list says nothing about the page after it.
+ * `incomplete`: the page's own count did not come or does not agree. `all`: no --dialog-match was given.
+ * `questions`: how many got the answer, also those not listed. `uncounted`: there were more than were counted.
  */
-export function formatDialogs(dialogs: DialogRecord[], more = 0, pageReplaced = false): string {
-  if (!dialogs.length) return `--- dialogs ---\n${pageReplaced ? "none reported before the page was replaced; any dialog on the new page was not answered" : "none appeared"}`
+export function formatDialogs(dialogs: DialogRecord[], more = 0, pageReplaced = false, { incomplete = false, all = false, questions = 0, uncounted = false } = {}): string {
+  if (!dialogs.length) return `--- dialogs ---\n${pageReplaced ? "none reported before the page was replaced; any dialog on the new page was not answered"
+    : incomplete ? "none reported, but the page did not confirm that there were none" : "none appeared"}`
   const lines = dialogs.map((d) => {
     const asked = `${d.kind} ${JSON.stringify(d.message)}`
+    if (d.leftAlone) return `${asked} left alone: it does not contain the --dialog-match text`
     if (d.kind === "alert") return `${asked} closed`
     if (d.kind === "confirm") return `${asked} answered ${d.answer === true ? "OK" : "Cancel"}`
     return `${asked} answered ${typeof d.answer === "string" ? JSON.stringify(d.answer) : "Cancel"}`
   })
-  if (more) lines.push(`… ${more} more, not listed`)
+  if (more) lines.push(`… ${uncounted ? "at least " : ""}${more} more, not listed`)
   if (pageReplaced) lines.push("the page was replaced; any dialog on the new page was not answered")
+  if (incomplete) lines.push("this list may be incomplete: the page did not confirm how many dialogs there were")
+  questions ||= dialogs.filter((d) => d.kind !== "alert" && !d.leftAlone).length
+  if (all && (questions > 1 || uncounted)) lines.push(`${uncounted ? questions > 1 ? `at least ${questions}` : "there may be more" : questions} questions ${questions > 1 ? "got" : "that got"} this answer; with --dialog-match "<words>" only those that have the words get it`)
   return ["--- dialogs ---", ...lines].join("\n")
+}
+
+type FormCheck = { pressed?: boolean; more?: number; refused?: Array<{ name?: string; message?: string }> }
+/** What `act --validate` prints: the fields the form refused, in the page's own words. */
+export function formatFormCheck({ pressed, more, refused = [] }: FormCheck): string {
+  const lines = refused.map(({ name, message }) => `${JSON.stringify(name ?? "")}: ${message || "not filled in as it has to be"}`)
+  if (more) lines.push(`… and ${more} more field${more === 1 ? "" : "s"}`)
+  return ["--- form ---", ...lines, pressed === false ? "the form has nothing to refuse now, so Enter was not pressed; nothing was sent"
+    : lines.length ? "the form refused the Enter; nothing was sent" : "Enter was pressed and the form refused nothing; nothing was sent"].join("\n")
 }
 
 export type NavInfo = { inFlight?: boolean; timedOut?: boolean; navigated?: boolean; url?: string; status?: number; netError?: string; errorPage?: boolean; /** The waited check did not come back as an answer; why. The CLI sets this, never a reply. */ unchecked?: string }
@@ -294,14 +310,15 @@ export function httpStatusNote(nav: NavInfo): string | undefined {
  * loaded comes from here and not from the worker's record of requests, so it is the status of the
  * page that was read.
  */
-export type PageFacts = { status?: number; url?: string; id?: number }
+export type PageFacts = { status?: number; url?: string; id?: number; hidden?: true }
 export function pageOfRead(read: Result | undefined): PageFacts {
   if (!read?.success) return {}
-  const facts = read as { httpStatus?: unknown; pageUrl?: unknown; pageId?: unknown }
+  const facts = read as { httpStatus?: unknown; pageUrl?: unknown; pageId?: unknown; hidden?: unknown }
   return {
     ...(typeof facts.httpStatus === "number" ? { status: facts.httpStatus } : {}),
     ...(typeof facts.pageUrl === "string" ? { url: facts.pageUrl } : {}),
     ...(typeof facts.pageId === "number" ? { id: facts.pageId } : {}),
+    ...(facts.hidden === true ? { hidden: true as const } : {}),
   }
 }
 
@@ -997,6 +1014,7 @@ export async function runAct(
   const useOs = hasTrustedFlag(flags)
   const append = flags.includes("--append")
   const submit = flags.includes("--submit")
+  const validate = flags.includes("--validate")
   const noRead = flags.includes("--no-read")
   const wantTree = flags.includes("--tree")
   const [until] = values("--until")
@@ -1038,28 +1056,43 @@ export async function runAct(
     output(jsonMode, { success: false, error: "act --dialog-text <text> answers a prompt and goes with --dialog accept" })
     return
   }
+  const [dialogMatch] = values("--dialog-match")
+  if (flags.includes("--dialog-match") && (!dialog || !dialogMatch?.trim() || dialogMatch.startsWith("--"))) {
+    output(jsonMode, { success: false, error: "act --dialog-match <text> names the one dialog to answer by words in it, and goes with --dialog accept or dismiss" })
+    return
+  }
   const valueArgs = filtered.slice(2, positionalEnd)
   const value = valueArgs.length > 0 ? valueArgs.join(" ") : undefined
 
   const target = parseElementTarget(ref)
-  if (submit && keys !== undefined) {
-    output(jsonMode, { success: false, error: "act takes --submit or --keys, not both; --submit already does what Enter would" })
+  if (submit && keys !== undefined && (keys !== "Enter" || useOs || value !== undefined)) {
+    output(jsonMode, { success: false, error: "act combines --submit only with synthetic --keys Enter and no value" })
     return
   }
-  if (submit && target.semantic) {
-    output(jsonMode, { success: false, error: "act --submit needs an element ref (e.g. e5); run 'interceptor find \"<label>\"' to get one" })
+  if (validate && (submit || keys !== "Enter" || useOs || value !== undefined)) {
+    output(jsonMode, { success: false, error: "act --validate goes with synthetic --keys Enter alone, without --submit or a value; nothing was sent" })
+    return
+  }
+  if (submit && value !== undefined && target.semantic) {
+    output(jsonMode, { success: false, error: "typing and submitting in one act needs an element ref (e.g. e5); run 'interceptor find \"<label>\"' to get one" })
     return
   }
 
   let dialogId: unknown
   if (dialog) {
-    const armed = await send({ type: "dialog_arm", policy: dialog, frameId: target.frameId, ...(dialogText !== undefined ? { text: dialogText } : {}) }, globalTabId, useWs, contextId)
+    const armed = await send({ type: "dialog_arm", policy: dialog, frameId: target.frameId, ...(dialogText !== undefined ? { text: dialogText } : {}), ...(dialogMatch !== undefined ? { match: dialogMatch } : {}) }, globalTabId, useWs, contextId)
     if (!armed.success) {
       output(jsonMode, { success: false, error: `could not set the dialog answer, so nothing was clicked or typed: ${humanizeError(armed.error) ?? "unknown error"}` })
       return
     }
     globalTabId = armed.tabId ?? globalTabId
     dialogId = (armed.data as { id?: unknown } | undefined)?.id
+    // An extension from before this flag would answer every dialog.
+    if (dialogMatch !== undefined && (armed.data as { match?: unknown } | undefined)?.match !== true) {
+      await send({ type: "dialog_collect", frameId: target.frameId, ...(dialogId !== undefined ? { id: dialogId } : {}) }, globalTabId, useWs, contextId).catch(() => {})
+      output(jsonMode, { success: false, error: "the browser extension is older than --dialog-match and would answer every dialog, so nothing was clicked or typed. Update or reload the extension (interceptor diagnose)" })
+      return
+    }
     if (globalTabId === undefined) {
       output(jsonMode, { success: false, error: "dialog setup did not identify its tab. No action sent. Cleanup unverified." })
       return
@@ -1071,7 +1104,9 @@ export async function runAct(
 
   try {
   if (keys !== undefined) {
-    if (useOs) {
+    if (submit || validate) {
+      actionResult = await send({ type: validate ? "validate_form" : "submit_form", ...target, keys }, globalTabId, useWs, contextId)
+    } else if (useOs) {
       // The native bridge joins chords with "+". Its physical plus key is Shift+=.
       const plus = keys === "+" || keys.endsWith("++")
       const modifiers = (plus ? keys.slice(0, -1) + "=" : keys).split("+")
@@ -1125,26 +1160,32 @@ export async function runAct(
   // Restore page dialogs before waiting for navigation, even if delivery failed.
   let dialogs: DialogRecord[] | undefined
   let dialogWarning: string | undefined
-  let dialogMore = 0, pageReplaced = false
+  let dialogMore = 0, questions = 0, pageReplaced = false, incomplete = false, uncounted = false
   if (dialog) {
     const collected = await send({ type: "dialog_collect", frameId: target.frameId, ...(dialogId !== undefined ? { id: dialogId } : {}) }, globalTabId, useWs, contextId)
-    const report = collected.data as { dialogs?: unknown; more?: number; pageReplaced?: boolean; cleanup?: string } | undefined
+    const report = collected.data as { dialogs?: unknown; more?: number; questions?: number; pageReplaced?: boolean; cleanup?: string; incomplete?: boolean; uncounted?: boolean } | undefined
     const list = report?.dialogs
     if (collected.success && Array.isArray(list)) {
       dialogs = list as DialogRecord[]
       dialogMore = report?.more ?? 0
+      questions = report?.questions ?? 0
+      uncounted = report?.uncounted === true
       pageReplaced = report?.pageReplaced === true
+      incomplete = report?.incomplete === true
       if (report?.cleanup) dialogWarning = `Dialog cleanup unverified: ${report.cleanup}. Check the page before retrying.`
     } else dialogWarning = `Dialog results and cleanup unverified: ${collected.error ?? "missing report"}. Check the page before retrying.`
   }
-  const dialogData = { ...(dialogs ? { dialogs } : {}), ...(dialogMore ? { dialogsNotListed: dialogMore } : {}), ...(pageReplaced ? { pageReplaced } : {}), ...(dialogWarning ? { dialogWarning } : {}) }
+  const dialogData = { ...(dialogs ? { dialogs } : {}), ...(dialogMore ? { dialogsNotListed: dialogMore } : {}), ...(uncounted ? { dialogsUncounted: true } : {}), ...(pageReplaced ? { pageReplaced } : {}), ...(incomplete ? { dialogsIncomplete: true } : {}), ...(dialogWarning ? { dialogWarning } : {}) }
+  const check = validate && actionResult!.success ? actionResult!.data as FormCheck : undefined
+  if (check) Object.assign(dialogData, { form: check })
+  const dialogList = () => formatDialogs(dialogs!, dialogMore, pageReplaced, { incomplete, all: dialogMatch === undefined, questions, uncounted })
 
   if (!actionResult!.success) {
     explainInvalidRef(actionResult!, target.ref)
     const errMsg = [humanizeError(actionResult!.error) || "action failed", dialogWarning].filter(Boolean).join(". ")
     // What was answered matters most when the action's own reply is lost: an OK already given must not be given again.
-    const answered = dialogs && (dialogs.length > 0 || pageReplaced)
-    if (answered && !jsonMode) console.error(formatDialogs(dialogs!, dialogMore, pageReplaced))
+    const answered = dialogs && (dialogs.length > 0 || pageReplaced || incomplete)
+    if (answered && !jsonMode) console.error(dialogList())
     const nothingHappened = actionResult!.deliveryAttempted === false || actionResult!.delivered === false
     output(jsonMode, {
       success: false,
@@ -1171,8 +1212,8 @@ export async function runAct(
 
   if (noRead) {
     const data = jsonMode
-      ? (!untilNote && !dialog ? "ok" : { action: "ok", ...(untilNote ? { until: untilNote } : {}), ...dialogData })
-      : ["ok", ...(untilNote ? [`--- until: ${untilNote} ---`] : []), ...(dialogs ? [formatDialogs(dialogs, dialogMore, pageReplaced)] : []), ...(dialogWarning ? [dialogWarning] : [])].join("\n")
+      ? (!untilNote && !dialog && !check ? "ok" : { action: "ok", ...(untilNote ? { until: untilNote } : {}), ...dialogData })
+      : ["ok", ...(check ? [formatFormCheck(check)] : []), ...(untilNote ? [`--- until: ${untilNote} ---`] : []), ...(dialogs ? [dialogList()] : []), ...(dialogWarning ? [dialogWarning] : [])].join("\n")
     output(jsonMode, { success: true, data })
     return
   }
@@ -1239,7 +1280,10 @@ export async function runAct(
     // later, before calling it the same page. Only this no-change case pays for it.
     const newRefs = Array.isArray(treeResult.treeAdded) && treeResult.treeAdded.length > 0
     if (treeResult.success && !newRefs && !waitedOut && !nav.navigated && !opensNewPage(diffResult) && formatActChanges(diffResult)[0] === "no visible changes") {
-      await Bun.sleep(NAV_START_GRACE_MS)
+      // A page that answers a click with a timer has not answered yet in a tab that is not showing, where timers are
+      // held back. An extension from before 2.1.36 does not say that the tab is hidden, and is not asked.
+      const timers = pageOfRead(treeResult).hidden ? send({ type: "late_timers" }, globalTabId, useWs, contextId) : undefined
+      await Promise.all([Bun.sleep(NAV_START_GRACE_MS), timers])
       const late = await navStatus(globalTabId, useWs, contextId, navWait)
       noteUnchecked(late)
       if (late.inFlight || late.timedOut) return pendingNavigation()
@@ -1298,7 +1342,8 @@ export async function runAct(
     treeAdded: treeResult.treeAdded,
     untilNote,
   }))
-  if (dialogs) console.log(`\n${formatDialogs(dialogs, dialogMore, pageReplaced)}`)
+  if (check) console.log(`\n${formatFormCheck(check)}`)
+  if (dialogs) console.log(`\n${dialogList()}`)
   if (dialogWarning) console.error(`warning: ${dialogWarning}`)
   if (hint) console.error(`hint: ${hint}`)
 }

@@ -13,7 +13,7 @@ function act(scenario: string, ...args: string[]) {
       const tabId = id ?? (sent.length ? 9 : 7)
       sent.push([a.type, tabId, a.frameId, a.wait, a.withPage, a.timeout])
       const result = { success: true, tabId }
-      if (a.type === "dialog_arm" && scenario !== "failed") result.data = { armed: a.policy, id: "arm-1" }
+      if (a.type === "dialog_arm" && scenario !== "failed") result.data = { armed: a.policy, id: "arm-1", ...(a.match && scenario !== "old-extension" ? { match: true } : {}) }
       if (a.type === "dialog_collect") {
         if (scenario === "lost") throw Error("collection failed")
         result.data = { dialogs: [] }
@@ -106,6 +106,9 @@ function act(scenario: string, ...args: string[]) {
         result.data = "old tree"
         if (["waited404", "nostatus", "same404", "fast404"].includes(scenario)) Object.assign(result, { httpStatus: 404, pageUrl: "https://a.test/missing", pageId: 2 })
         if (scenario === "split") Object.assign(result, { httpStatus: 500, pageUrl: "https://a.test/a", pageId: 2 })
+        if (scenario.startsWith("hidden")) Object.assign(result, { pageUrl: "https://a.test/", pageId: 2, hidden: true })
+        // What the page's own late timer adds, once it has run.
+        if (scenario === "hidden-late" && sent.some(([type]) => type === "late_timers")) { result.data = '[e9] button "Undo"'; return { result } }
         result.treeAdded = ++trees === 1 && scenario === "aria" ? ['[e2] button "More options"'] : []
       }
       return { result }
@@ -124,6 +127,36 @@ test("dialog action and cleanup follow the armed tab and frame even when deliver
     expect(result.sent.map((step: unknown[]) => step.slice(0, 3))).toEqual([["dialog_arm", 7, 4], ["click", 7, 4], ["dialog_collect", 7, 4]])
     expect(result.code).toBe(scenario === "ok" ? 0 : 1)
   }
+})
+
+test("a click that changed nothing in a hidden tab waits for the page's late timers before the last look, and no other one does", () => {
+  const steps = (scenario: string, ...args: string[]) => act(scenario, "e1", ...args).sent.map((step: unknown[]) => step[0])
+  const once = steps("hidden").filter((type: unknown) => type === "late_timers")
+  expect(once).toHaveLength(1)
+  // Before the second look at the navigation, which such a timer can have started.
+  const all = steps("hidden")
+  expect(all.indexOf("late_timers")).toBeGreaterThan(all.indexOf("get_a11y_tree"))
+  expect(all.lastIndexOf("nav_status")).toBeGreaterThan(all.indexOf("late_timers"))
+  expect(all.lastIndexOf("get_a11y_tree")).toBeGreaterThan(all.indexOf("late_timers"))
+  expect(act("hidden-late", "e1").out).toContain("Undo")
+  // A tab that is showing, an extension that does not say, a change that is there already, and no read at all.
+  for (const [scenario, ...args] of [["ok"], ["aria"], ["pending"], ["hidden", "--no-read"]]) expect(steps(scenario, ...args), scenario).not.toContain("late_timers")
+})
+
+test("--dialog-match needs --dialog and words, and an extension that would ignore it is not used", () => {
+  for (const args of [["--dialog-match", "Delete row"], ["--dialog", "accept", "--dialog-match", ""], ["--dialog", "accept", "--dialog-match", "  "], ["--dialog", "dismiss", "--dialog-match"], ["--dialog", "accept", "--dialog-match", "--no-read"]]) {
+    const result = act("ok", "e1", ...args)
+    expect(result.sent).toEqual([])
+    expect(result.code).toBe(1)
+    expect(result.out).toContain("act --dialog-match <text> names the one dialog to answer")
+  }
+  const sent = (scenario: string) => act(scenario, "e1", "--dialog", "accept", "--dialog-match", "Delete row", "--no-read")
+  expect(sent("ok").sent.map((step: unknown[]) => step[0])).toEqual(["dialog_arm", "click", "dialog_collect"])
+  const old = sent("old-extension")
+  expect(old.sent.map((step: unknown[]) => step[0])).toEqual(["dialog_arm", "dialog_collect"])
+  expect(old.sent.at(-1)!.at(-1)).toBe("arm-1")
+  expect(old.code).toBe(1)
+  expect(old.out).toContain("would answer every dialog, so nothing was clicked or typed")
 })
 
 test("type, submit, wait and read stay on one tab even without a dialog", () => {

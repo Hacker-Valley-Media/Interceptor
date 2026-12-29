@@ -92,7 +92,7 @@ describe("binary mismatch detection", () => {
 
   async function detect(lock: LockFileData | null) {
     const { detectBinaryMismatches } = await import("../cli/commands/diagnose")
-    return detectBinaryMismatches(lock)
+    return detectBinaryMismatches(lock, join(dir, "system"))
   }
 
   test("matching manifest path → no mismatch", async () => {
@@ -120,6 +120,14 @@ describe("binary mismatch detection", () => {
     expect(mismatches).toEqual([
       { browser: "chrome-canary", manifestPath: "/stale/dev/build", runningPath: LOCK.execPath },
     ])
+  })
+
+  test("covers the links that serve every profile", async () => {
+    fixtureHome({ chrome: { path: LOCK.execPath } })
+    const edge = join(dir, "system/Microsoft/Edge/NativeMessagingHosts")
+    mkdirSync(edge, { recursive: true })
+    writeFileSync(join(edge, "com.interceptor.host.json"), JSON.stringify({ path: "/stale/dev/build" }))
+    expect(await detect(LOCK)).toEqual([{ browser: "edge, every profile", manifestPath: "/stale/dev/build", runningPath: LOCK.execPath }])
   })
 
   test("corrupt or pathless manifests are skipped, no lock → no detection", async () => {

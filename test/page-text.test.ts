@@ -97,6 +97,31 @@ describe("read-only text boxes", () => {
     expect(safeValue(box)).toBe("slot source")
   })
 
+  test("numbers in a box called gutter stay unless code is right beside them", () => {
+    const lines = [11, 12, 13, 14, 15].map(n => `<div>${n}</div>`).join("\n"), seats = `<div class="gutter">${lines}</div>`
+    const reads = (html: string) => { document.body.innerHTML = ""; makeRoot(html); return readableText(document.body, true).includes("13") }
+    for (const page of [
+      `<h2>Free seats</h2>${seats}`,
+      `<div>${seats}<p>Room list</p></div><pre>npm test</pre>`,
+      `<div>${seats}<article><p>How to book</p><pre>book it</pre></article></div>`,
+      `<div>${seats}<p>Type <code>book</code></p></div>`,
+      `<div>${seats}<textarea>window seat</textarea></div>`,
+      `<div>${seats}<span class="code">Zip code</span></div>`,
+      `<div>${seats}<div><label>Notes</label><textarea readonly>terms</textarea></div></div>`,
+    ]) expect([page, reads(page)]).toEqual([page, true])
+    for (const viewer of [
+      `<table><tr><td class="gutter">${lines}</td><td class="code"><div>let a</div></td></tr></table>`,
+      `<table><tr><td class="gutter gl"><pre>${lines}</pre></td><td class="code"><pre>let a</pre></td></tr></table>`,
+      `<pre>${seats}<code>let a</code></pre>`,
+      `<div>${seats}<div class="code"><div>let a</div><div>let b</div></div></div>`,
+      `<div><div>${seats}</div><div><pre><code>let a</code></pre></div></div>`,
+      `<div><pre>let a</pre>${seats}</div>`,
+      `<div>${seats}<textarea readonly>let a</textarea></div>`,
+      `<div>${seats}<textarea>let a\nlet b</textarea></div>`,
+      `<div><div class="line-numbers">${lines}</div><p>a viewer's own name needs no code beside it</p></div>`,
+    ]) expect([viewer, reads(viewer)]).toEqual([viewer, false])
+  })
+
   test("a hidden gutter cannot erase the only visible copy of a rating or years", async () => {
     for (const [cls, numbers] of [["line-numbers", "1 2 3 4 5 6 7 8 9 10"], ["gutter", "2021\n2022\n2023\n2024\n2025"]]) {
       const root = makeRoot(`<main><pre>${numbers}</pre><div class="${cls}" style="display:none">${numbers}</div></main>`)

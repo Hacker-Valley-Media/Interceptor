@@ -256,11 +256,11 @@ function fakeBridge(opts: { trees: string[]; apps?: unknown; frontmostPid?: numb
         if (opts.frontmostPids) return reply({ name: "x", pid: opts.frontmostPids[Math.min(frontmostIndex++, opts.frontmostPids.length - 1)] })
         return reply(opts.frontmost !== undefined ? opts.frontmost : { name: "x", pid: opts.frontmostPid ?? 999 })
       }
-      case "macos_click": calls.push(`click:${a.ref}:${a.right === true ? "right" : "left"}`); return reply(undefined)
+      case "macos_click": calls.push(`click:${a.ref}:${a.right === true ? "right" : "left"}`); return reply({ windowId: "394196" })
       case "macos_windows": return reply(Array.from({ length: opts.windows ?? 0 }, (_, i) => ({ windowId: i })))
       case "macos_tree": {
         if (typeof a.pid !== "number") throw new Error("macos_tree must address the browser by pid")
-        calls.push(`tree:${a.filter}`)
+        calls.push(`tree:${a.filter}${a.window === undefined ? "" : `@${a.window}`}`)
         return reply(opts.trees[Math.min(treeIndex++, opts.trees.length - 1)])
       }
       case "macos_action": calls.push(`${a.action}:${a.ref}`); return reply(undefined)
@@ -566,37 +566,94 @@ describe("on Windows and Linux", () => {
   const ROWS = [{ name: "chrome.exe", pid: 4321 }, { name: "explorer.exe", pid: 8 }]
   const deleted = () => [ONE_CHIP, ONE_CHIP, `${ONE_CHIP}\n${MENU}`, CHIP_GONE, CHIP_GONE]
 
-  for (const host of [WINDOWS, LINUX]) {
-    test(`${host.platform}: with two browser windows and refs that change on every read, the group is still deleted`, async () => {
-      const two = (first: string, second: string, rest: string) => `[${first}] window "Target"\n` + rest + `\n[${second}] window "Other"`
-      const { send, calls } = fakeBridge({ windows: 2, trees: [
-        two("e100", "e900", ONE_CHIP), two("e100", "e900", ONE_CHIP), two("e101", "e901", ONE_CHIP + "\n" + MENU),
-        two("e102", "e902", ONE_CHIP + "\n" + CONFIRM), two("e103", "e903", CHIP_GONE), two("e104", "e904", CHIP_GONE),
-      ] })
-      const r = await runGroupPrune({ dryRun: false, allowFrontmost: false }, send, host)
-      expect(calls.filter(c => c.startsWith("press:"))).toEqual(["press:e23166", "press:e42"])
-      expect(r.success).toBe(true)
+  test("win32: changing refs in a single window keep the original confirmation flow", async () => {
+    const chip = '[e100] window "Target"\n' + ONE_CHIP
+    const menu = chip.replace("e100", "e101") + "\n" + MENU
+    const ask = chip.replace("e100", "e102") + "\n" + CONFIRM
+    const { send, calls } = fakeBridge({ windows: 1, trees: [chip, chip, menu, ask, ask, CHIP_GONE, CHIP_GONE] })
+    const r = await runGroupPrune({ dryRun: false, allowFrontmost: false }, send, WINDOWS)
+    expect(calls.filter(c => c.startsWith("press:"))).toEqual(["press:e23166", "press:e42"])
+    expect(calls.filter(c => c.startsWith("tree:"))).toEqual(["tree:interactive", "tree:all", "tree:all@394196", "tree:all", "tree:all@394196", "tree:all", "tree:interactive"])
+    expect(r.success).toBe(true)
+  })
+
+  test("win32: the same run through the desktop provider, with a background right-click for the menu", async () => {
+    const { send, calls, namespaces } = fakeBridge({ trees: deleted(), apps: ROWS, frontmost: { pid: 8 } })
+    const r = await runGroupPrune({ dryRun: false, allowFrontmost: false }, send, WINDOWS)
+    expect(r.success).toBe(true)
+    expect([...namespaces]).toEqual(["desktop"])
+    expect(calls).toEqual(["tree:interactive", "tree:all", "click:e10:right", "tree:all@394196", "press:e23166", "tree:all", "tree:interactive"])
+    expect((r.data as { deleted: number; browsers: Array<{ app: string; pid: number }> }).browsers[0]).toMatchObject({ app: "chrome.exe", pid: 4321 })
+  })
+
+  test("win32: a right-click that does not say which window it reached presses nothing", async () => {
+    const { send: base, calls } = fakeBridge({ trees: deleted(), apps: ROWS, frontmost: null })
+    const send: typeof base = async (a, t, c) => a.type === "desktop_click" ? (await base(a, t, c), { id: "x", result: { success: true, data: {} } }) : base(a, t, c)
+    const r = await runGroupPrune({ dryRun: false, allowFrontmost: false }, send, WINDOWS)
+    expect(calls.some(c => c.startsWith("press:"))).toBe(false)
+    expect(r.success).toBe(false)
+  })
+
+  describe("win32: two browser windows", () => {
+    // Laid out like a live Windows tree (Chrome 159): a menu or dialog is listed under its own window and
+    // once more at the top, every read hands out new refs, and a read held to one window has that window only.
+    type Win = "459198" | "394196"
+    const A: Win = "459198", B: Win = "394196"
+    const browser = (person: "nobody" | "opens a menu in the other window" | "has a dialog open in the other window") => {
+      const groups = ["interceptor-lane1", "reading list"], deleted: string[] = [], presses = new Map<string, () => void>(), chips = new Map<string, { win: Win; title: string }>()
+      let refs = 0, menu: { win: Win; title: string } | undefined, dialog: typeof menu
+      const ref = (press = () => {}) => { const r = `e18359${String(++refs).padStart(8, "0")}`; presses.set(r, press); return r }
+      const menuLines = (m: NonNullable<typeof menu>) => [`        [${ref()}] menu`, `          [${ref()}] menuitem "Open group"`, `          [${ref()}] menuitem "Unpin group from bookmarks bar"`,
+        `          [${ref(() => { menu = undefined; dialog = person === "has a dialog open in the other window" ? { win: B, title: "reading list" } : m })}] menuitem "Delete group"`]
+      const dialogLines = (d: NonNullable<typeof menu>) => [`    [${ref()}] group "Delete tab group?"`, `      [${ref()}] window "Delete tab group?"`,
+        `        [${ref(() => { dialog = undefined; groups.splice(groups.indexOf(d.title), 1); deleted.push(d.title) })}] button "Delete group"`, `        [${ref(() => { dialog = undefined })}] button "Cancel"`]
+      const windowLines = (win: Win) => [`[${ref()}] window "Example Domain - Google Chrome"`,
+        ...groups.map(title => { const r = ref(); chips.set(r, { win, title }); return `                [${r}] button " ${title} group - Closed"` }), `                [${ref()}] button "Tab groups"`,
+        ...(menu?.win === win ? menuLines(menu) : []), ...(dialog?.win === win ? dialogLines(dialog) : [])]
+      const host: PruneHost = { ...WINDOWS, native: async (_send, a) => {
+        const ok = (data?: unknown) => ({ success: true, data })
+        if (a.type === "desktop_apps") return ok(ROWS)
+        if (a.type === "desktop_windows") return ok([A, B].map(windowId => ({ windowId, title: "Example Domain - Google Chrome", pid: 4321 })))
+        if (a.type === "desktop_frontmost") return ok({ pid: 8 })
+        if (a.type === "desktop_tree") return ok((a.window === undefined ? [...(menu ? menuLines(menu) : []), ...(dialog ? dialogLines(dialog) : []), ...windowLines(A), ...windowLines(B)] : windowLines(String(a.window) as Win)).join("\n"))
+        if (a.type === "desktop_click") {
+          const chip = chips.get(String(a.ref))!
+          menu = person === "opens a menu in the other window" ? { win: B, title: "reading list" } : chip
+          return ok({ method: "Win32.SendMessageTimeoutW", windowId: chip.win })
+        }
+        presses.get(String(a.ref))!()
+        return ok()
+      } }
+      return { host, deleted }
+    }
+    const prune = (host: PruneHost) => runGroupPrune({ dryRun: false, allowFrontmost: false }, fakeBridge({ trees: [] }).send, host)
+
+    test("the named group is deleted when nobody interferes", async () => {
+      const { host, deleted } = browser("nobody")
+      expect(await prune(host)).toMatchObject({ success: true, data: { deleted: 1 } })
+      expect(deleted).toEqual(["interceptor-lane1"])
     })
 
-    test(`${host.platform}: changing refs in a single window keep the original confirmation flow`, async () => {
-      const chip = '[e100] window "Target"\n' + ONE_CHIP
-      const menu = chip.replace("e100", "e101") + "\n" + MENU
-      const ask = chip.replace("e100", "e102") + "\n" + CONFIRM
-      const { send, calls } = fakeBridge({ windows: 1, trees: [chip, chip, menu, ask, CHIP_GONE, CHIP_GONE] })
-      const r = await runGroupPrune({ dryRun: false, allowFrontmost: false }, send, host)
-      expect(calls.filter(c => c.startsWith("press:"))).toEqual(["press:e23166", "press:e42"])
-      expect(r.success).toBe(true)
+    test("a menu or a dialog the person opened in the other window is not pressed, and the run says why it stopped", async () => {
+      const menu = browser("opens a menu in the other window"), dialog = browser("has a dialog open in the other window")
+      expect((await prune(menu.host)).error).toContain("a saved tab group menu is already open")
+      expect((await prune(dialog.host)).error).toContain("dialog is already open")
+      expect([...menu.deleted, ...dialog.deleted]).toEqual([])
     })
+  })
 
-    test(`${host.platform}: the same run through the desktop provider, with a background right-click for the menu`, async () => {
-      const { send, calls, namespaces } = fakeBridge({ trees: deleted(), apps: ROWS, frontmost: { pid: 8 } })
-      const r = await runGroupPrune({ dryRun: false, allowFrontmost: false }, send, host)
-      expect(r.success).toBe(true)
-      expect([...namespaces]).toEqual(["desktop"])
-      expect(calls).toEqual(["tree:interactive", "tree:all", "click:e10:right", "tree:all", "press:e23166", "tree:all", "tree:interactive"])
-      expect((r.data as { deleted: number; browsers: Array<{ app: string; pid: number }> }).browsers[0]).toMatchObject({ app: "chrome.exe", pid: 4321 })
-    })
-  }
+  test("linux: the groups are named with the way to delete them by hand, and the browser is not touched", async () => {
+    // Lines from a live Linux tree (Chromium 153).
+    const tree = ['  [e15948] window "about:blank - Chromium" value="\uFFFC"', '                [e16067] button " interceptor-v7d group - Closed"', '                [e16068] button " interceptor-v7c group - Closed"'].join("\n")
+    for (const windows of [1, 2]) {
+      const { send, calls } = fakeBridge({ windows, trees: [tree], apps: [{ name: "Chromium", pid: 4321 }] })
+      const r = await runGroupPrune({ dryRun: false, allowFrontmost: false }, send, LINUX)
+      expect(r.success).toBe(false)
+      expect(r.error).toContain("delete these by hand (right-click the chip, then Delete group): interceptor-v7d, interceptor-v7c")
+      expect(calls).toEqual(["tree:interactive"])
+      expect(await runGroupPrune({ dryRun: true, allowFrontmost: false }, send, LINUX)).toMatchObject({ success: true, data: { browsers: [{ found: ["interceptor-v7d", "interceptor-v7c"] }] } })
+    }
+  })
 
   // The bridge's older `macos_action` answers a failed accessibility action
   // with a real click at the element; the neutral name never does.
@@ -611,7 +668,7 @@ describe("on Windows and Linux", () => {
   test("the frontmost browser is left alone, whether the host answers with one window or a list", async () => {
     for (const frontmost of [{ pid: 4321 }, [{ pid: 4321 }]]) {
       const { send, calls } = fakeBridge({ trees: [ONE_CHIP], apps: ROWS, frontmost })
-      const r = await runGroupPrune({ dryRun: false, allowFrontmost: false }, send, LINUX)
+      const r = await runGroupPrune({ dryRun: false, allowFrontmost: false }, send, WINDOWS)
       expect(r.error).toContain("chrome.exe is the frontmost app")
       expect(calls).toEqual(["tree:interactive"])
     }

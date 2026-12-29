@@ -28,6 +28,8 @@ export type Draft = {
   goal?: string; doneWhen?: string; by: string; steps: DraftStep[]; record?: string; incomplete?: boolean
   /** The macro file as it stands. */
   text: string
+  /** The browser it was recorded in, with or without a name. */
+  recordedIn?: string
   /** The recorders' own sessions. They hold every key, so they go when the recording is thrown away. */
   sessions?: string[]
 }
@@ -35,21 +37,47 @@ export type Draft = {
 const WEEK = 7 * 86_400_000
 const ID = /^r[0-9a-f]{8}$/
 const folder = (): string => join(dataDir(), "drafts")
+const pendingUpdates = (id: string): string => join(dataDir(), "draft-updates", id)
 
 export function draftPath(id: string): string {
   if (!ID.test(id)) throw new Error(`'${id.slice(0, 40)}' is not the id of a recording`)
   return join(folder(), `${id}.json`)
 }
 
-export function writeDraft(draft: Draft): void {
+function removeDraftFile(id: string): void {
+  const path = draftPath(id)
+  // Retire the rename source before removing the draft it could replace.
+  rmSync(pendingUpdates(id), { recursive: true, force: true, maxRetries: 2 })
+  rmSync(path, { force: true })
+}
+
+/** `onlyIfThere`: not when the draft was saved or thrown away meanwhile, and says so. */
+export function writeDraft(draft: Draft, onlyIfThere = false): boolean {
   mkdirSync(folder(), { recursive: true, mode: 0o700 })
   for (const file of readdirSync(folder())) {
     const path = join(folder(), file)
-    if (Date.now() - (statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? Date.now()) > WEEK) rmSync(path, { force: true })
+    if (Date.now() - (statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? Date.now()) <= WEEK) continue
+    const id = file.slice(0, -5)
+    if (file.endsWith(".json") && ID.test(id)) removeDraftFile(id)
+    else rmSync(path, { force: true })
   }
   const path = draftPath(draft.id)
-  writeFileSync(`${path}.tmp`, `${JSON.stringify(draft, null, 1)}\n`, { mode: 0o600 })
-  renameSync(`${path}.tmp`, path)
+  const text = `${JSON.stringify(draft, null, 1)}\n`
+  const updates = pendingUpdates(draft.id)
+  if (!onlyIfThere) mkdirSync(updates, { recursive: true, mode: 0o700 })
+  const tempName = `${crypto.randomUUID()}.tmp`
+  const tmp = onlyIfThere ? join(updates, tempName) : `${path}.${tempName}`
+  try {
+    writeFileSync(tmp, text, { mode: 0o600, flag: "wx" })
+    if (onlyIfThere && !existsSync(path)) return false
+    renameSync(tmp, path)
+    return true
+  } catch (err) {
+    if (onlyIfThere && (err as NodeJS.ErrnoException).code === "ENOENT") return false
+    throw err
+  } finally {
+    rmSync(tmp, { force: true })
+  }
 }
 
 /** The draft as the review shows it: commands, questions and pictures from what is on disk now. */
@@ -86,7 +114,7 @@ export function deleteDraft(id: string, withRecord = false): void {
     if (record) { try { rmSync(readRecord(record).folder, { recursive: true, force: true }) } catch {} }
     forgetSessions(sessions ?? [])
   }
-  rmSync(path, { force: true })
+  removeDraftFile(id)
 }
 
 /** "File an expense" is kept as file-an-expense; a second one as file-an-expense-2. */
@@ -109,8 +137,8 @@ export function saveDraft(draft: Draft, name: string, edits: MacroEdits, force: 
   writeMacro(name, text, { force })
   const last = draft.record ? readDraft(draft.id).steps.findLast(s => s.picture) : undefined
   // A macro of that name that was replaced leaves none of its runs behind: their pictures are of other steps.
-  writeFacts(name, { recording: draft.record, bundleId: draft.bundleId, uses: 0, tried: false, shot: last?.shot, lastRecord: undefined, lastRun: undefined, lastResult: undefined, lastTab: undefined }, last?.picture)
-  rmSync(draftPath(draft.id), { force: true })
+  writeFacts(name, { recording: draft.record, bundleId: draft.bundleId, uses: 0, tried: false, shot: last?.shot, lastRecord: undefined, lastRun: undefined, lastResult: undefined, lastTab: undefined, leftTab: undefined, recordedIn: edits.browser === null ? undefined : draft.recordedIn }, last?.picture)
+  removeDraftFile(draft.id)
   return { name, title: readMacroFile(text).title ?? name, warnings: planProblems(text, "macro").map(p => p.message) }
 }
 
@@ -135,7 +163,7 @@ export async function describeInBackground(draft: Draft, pageText: string): Prom
     steps: shown.steps.map(s => ({ n: s.n, label: s.label, command: s.command ?? "", said: s.said, value: s.input?.value })),
   }).catch(() => null)
   if (!words || !existsSync(draftPath(draft.id))) return // saved or thrown away meanwhile
-  writeDraft(applyWords(draft, words.by, words.described))
+  if (!writeDraft(applyWords(draft, words.by, words.described), true)) return
   const now = readDraft(draft.id)
   await helper("draft", { id: draft.id, draft: { name: nameFor(now.title), ...now } })
 }

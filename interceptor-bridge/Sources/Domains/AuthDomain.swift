@@ -116,6 +116,8 @@ final class AuthDomain: DomainHandler, @unchecked Sendable {
         }
         let pol = policy(from: action["policy"] as? String)
         lock.lock()
+        // One that has been approved can answer the next question by itself, so it is kept only where the caller allows that.
+        if (action["reuse_seconds"] as? Int ?? 0) == 0 { sharedContext = LAContext() }
         let ctx = sharedContext
         if let title = action["fallback_title"] as? String { ctx.localizedFallbackTitle = title }
         if let title = action["cancel_title"] as? String { ctx.localizedCancelTitle = title }
