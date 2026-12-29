@@ -46,6 +46,7 @@ import { MacroRuns } from "./macro-runs"
 import { actionLogSummary, inboundLogSummary, outboundLogSummary, isSecretBearing } from "./redact"
 import * as secrets from "./secrets"
 import { ARMED_MS, Ceremonies, readPasskey, storedPasskey } from "./passkeys"
+import { isOtpauthUri } from "./totp"
 import {desktopSecretActionError,desktopSecretResultError} from "../shared/desktop-secret-validation"
 import * as browserCreds from "./browser-creds"
 import { CdpManager, CDP_ACTION_TYPES } from "./cdp/manager"
@@ -656,10 +657,11 @@ async function handleSecretAction(action: Record<string, unknown>, request: CliR
         const d = r.data as { cancelled?: boolean; value?: unknown; gate?: unknown; targets?: unknown } | undefined
         if (!d || d.cancelled === true || typeof d.value !== "string") return { success: false, ...(neutral ? {code:"permission_denied"} : {}), error: "registration cancelled" }
         const vault = await activeVault()
-        // `any` that nobody typed is a default, which an authenticator secret must not inherit.
         const chosen = d.targets ?? targets
-        const defaulted = action.targets === undefined && Array.isArray(chosen) && chosen.join() === "any"
-        const meta = await secrets.storeSecret(vault, name, d.value, { totp: action.totp, gate: d.gate ?? gate, targets: defaulted ? undefined : chosen, reuseSeconds: action.reuseSeconds })
+        // The box answers `any` for an emptied field too, so only the command can choose it for an authenticator secret.
+        const askedAny = action.targets !== undefined && targets.includes("any")
+        if (!askedAny && (action.totp === true || isOtpauthUri(d.value)) && secrets.parseTargets(chosen).includes("any")) secrets.assertTotpTargets(undefined)
+        const meta = await secrets.storeSecret(vault, name, d.value, { totp: action.totp, gate: d.gate ?? gate, targets: chosen, reuseSeconds: action.reuseSeconds })
         emitEvent("secret_stored", { name, gate: meta.gate, targets: meta.targets, via: "register", backend: vault.backend })
         return { success: true, data: { stored: true, name, ...(meta.kind ? { kind: meta.kind } : {}), gate: meta.gate, targets: meta.targets, backend: vault.backend } }
       }
@@ -833,15 +835,16 @@ async function deliverWithSecret(id: string, action: Record<string, unknown>, re
   }
   catch (err) { reply({ success: false, error: (err as Error).message,code:(err as {code?:string}).code }); return }
 
-  // A prompt can stay open while the page navigates or another app comes forward.
+  // A prompt, a vault read or the wait for a new code can take long enough for
+  // the page to navigate or another app to come forward.
   const sameTarget = async () => {
     const now = await targetForAction(action, actionType, request)
     if (now.kind !== target.kind || now.id !== target.id) throw new secrets.SecretError("target_denied", `the destination changed from ${secrets.describeTarget(target)} to ${secrets.describeTarget(now)}; nothing was typed`)
   }
-  const recheck=macDialogBinding?.beforeRead??nativeBinding?.beforeRead??iosBeforeRead??sameTarget
+  const bound=macDialogBinding?.beforeRead??nativeBinding?.beforeRead??iosBeforeRead
   let value: string
   try {
-    const res = await secrets.resolveSecret(await activeVault(), name, target, { gate: gateViaBridge, session, beforeRead: recheck, afterWait: recheck })
+    const res = await secrets.resolveSecret(await activeVault(), name, target, { gate: gateViaBridge, session, ...(bound ? { beforeRead: bound, afterWait: bound } : { beforeRelease: sameTarget }) })
     value = res.value
     emitEvent("secret_release", { requestId: id, name, target: secrets.describeTarget(target), action: actionType, outcome: "released", gated: res.gated })
   } catch (err) {

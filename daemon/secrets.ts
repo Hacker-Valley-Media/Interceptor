@@ -232,6 +232,25 @@ export function assertTotpTargets(targets: unknown): void {
   }
 }
 
+/**
+ * The vault item of a secret. A kind that must not be typed as stored has a name
+ * of its own, which no person can give (names have no colon), so an Interceptor
+ * that does not know the kind finds nothing instead of typing it.
+ */
+const itemName = (name: string, kind: SecretMeta["kind"]) => kind === "totp" ? `totp:${name}` : name
+const KINDS: ReadonlyArray<SecretMeta["kind"]> = [undefined, "totp"]
+
+/** Another kind's name counts only for a value that shows its own kind: the metadata lost it, or it was stored before the names were apart. */
+async function readItem(vault: Vault, name: string, kind: SecretMeta["kind"]): Promise<string | null> {
+  const value = await vault.get(itemName(name, kind))
+  if (value !== null) return value
+  for (const other of KINDS) {
+    const moved = other === kind ? null : await vault.get(itemName(name, other))
+    if (moved !== null && isOtpauthUri(moved)) return moved
+  }
+  return null
+}
+
 export async function storeSecret(vault: Vault, name: string, value: string, opts: StoreOptions = {}): Promise<SecretMeta> {
   assertName(name)
   if (typeof value !== "string" || value.length === 0) throw new SecretError("vault_error", "secret value is empty")
@@ -246,12 +265,13 @@ export async function storeSecret(vault: Vault, name: string, value: string, opt
     assertTotpTargets(opts.targets)
     try { value = canonicalTotp(value) } catch (err) { throw new SecretError("invalid_totp", (err as Error).message) }
   }
-  await vault.set(name, value)
+  const kind = totp ? "totp" as const : opts.passkey ? "passkey" as const : undefined
+  await vault.set(itemName(name, kind), value)
   const file = loadMeta(opts.metaPath)
   const prev = file.secrets[name]
   const now = Date.now()
   const meta: SecretMeta = {
-    ...(totp ? { kind: "totp" as const } : opts.passkey ? { kind: "passkey" as const } : {}),
+    ...(kind ? { kind } : {}),
     createdAt: prev?.createdAt ?? now,
     updatedAt: prev ? now : undefined,
     gate,
@@ -262,12 +282,18 @@ export async function storeSecret(vault: Vault, name: string, value: string, opt
   }
   file.secrets[name] = meta
   saveMeta(file, opts.metaPath)
+  // Last, so a write that failed above leaves the old item and its policy as they were.
+  if (prev && prev.kind !== kind) {
+    try { await vault.delete(itemName(name, prev.kind)) }
+    catch (err) { throw new SecretError("vault_error", `'${name}' was stored, but the value it replaces is still in the vault: ${(err as Error).message}. Remove '${name}' and store it again`) }
+  }
   return meta
 }
 
 export async function removeSecret(vault: Vault, name: string, metaPath?: string): Promise<boolean> {
   assertName(name)
-  const deleted = await vault.delete(name)
+  let deleted = false
+  for (const kind of KINDS) deleted = await vault.delete(itemName(name, kind)) || deleted
   const file = loadMeta(metaPath)
   const had = name in file.secrets
   delete file.secrets[name]
@@ -297,6 +323,8 @@ export type ResolveOptions = {
   beforeRead?: () => Promise<void>
   /** Revalidate the destination after waiting out an expiring authenticator code. */
   afterWait?: () => Promise<void>
+  /** Revalidate the destination last: after the approval, the vault read and any wait. A refusal here counts as no release. */
+  beforeRelease?: () => Promise<void>
   clock?: TotpClock
   /** Set only by the passkey sign-in path; every other caller is refused a passkey. */
   passkey?: boolean
@@ -340,7 +368,7 @@ export async function resolveSecret(vault: Vault, name: string, target: SecretTa
   }
   let value: string | null
   await opts.beforeRead?.()
-  try { value = await vault.get(name) } catch (err) { throw new SecretError("vault_error", `keychain read failed for '${name}': ${(err as Error).message}`) }
+  try { value = await readItem(vault, name, meta.kind) } catch (err) { throw new SecretError("vault_error", `keychain read failed for '${name}': ${(err as Error).message}`) }
   if (value === null) throw new SecretError("not_found", `secret '${name}' has metadata but no keychain item (re-register it)`)
   if (isPasskeyValue(value) !== (opts.passkey === true)) throw wrongKind()
   // Decided by the stored value, not by `kind`: a seed must never be delivered
@@ -349,6 +377,7 @@ export async function resolveSecret(vault: Vault, name: string, target: SecretTa
     try { value = await freshTotpCode(value, opts.clock, opts.afterWait) }
     catch (err) { throw err instanceof SecretError ? err : new SecretError("invalid_totp", (err as Error).message) }
   }
+  await opts.beforeRelease?.()
   // The prompt can stay open for minutes. Release only under the policy that
   // was checked, and never write a stale copy back over a newer one.
   file = loadMeta(opts.metaPath)
