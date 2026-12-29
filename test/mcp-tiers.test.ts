@@ -29,6 +29,18 @@ describe("classify — tier by (surface, verb, sub-verb)", () => {
       expect(classify(surface, "monitor", ["--file", "x", "task", "checkpoint", "task-id"]).tier).toBe("mutate")
     }
   })
+  test("contexts open is mutate wherever its flags go; listing stays read", () => {
+    for (const surface of ["browser", "local"] as const) {
+      expect(classify(surface, "contexts", ["open", "work"]).tier).toBe("mutate")
+      expect(classify(surface, "contexts", ["open"]).tier).toBe("mutate")
+      expect(classify(surface, "contexts", ["--timeout", "5000", "open", "work"]).tier).toBe("mutate")
+      expect(classify(surface, "contexts", ["--browser", "chrome", "open", "work"]).tier).toBe("mutate")
+      expect(classify(surface, "contexts", ["--profile", "Default", "--json", "open"]).tier).toBe("mutate")
+      expect(classify(surface, "contexts", []).tier).toBe("read")
+      expect(classify(surface, "contexts", ["--verbose"]).tier).toBe("read")
+    }
+  })
+
   test("net capture writes files and requires exec even with reordered flags", () => {
     for (const surface of ["browser", "local"] as const) {
       for (const args of [["capture"], ["--filter", "clip", "capture"], ["--mime=audio/wav", "capture"]]) {

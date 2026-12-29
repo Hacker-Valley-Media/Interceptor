@@ -12,6 +12,13 @@ describe("normalizeArgs", () => {
     expect(normalizeArgs(["tab", "new", "https://example.com", "--activate"])).toEqual(["tab", "new", "https://example.com", "--activate"])
   })
 
+  test("only contexts open takes --browser, --profile and --timeout", () => {
+    expect(normalizeArgs(["contexts", "open", "work", "--profile", "Default"])).toEqual(["contexts", "open", "work", "--profile", "Default"])
+    expect(normalizeArgs(["contexts", "--timeout", "5000", "open", "work"])).toEqual(["contexts", "open", "work", "--timeout", "5000"])
+    expect(() => normalizeArgs(["contexts", "default", "work", "--browser", "chrome"])).toThrow("only valid with 'contexts open'")
+    expect(() => normalizeArgs(["contexts", "--profile", "Default"])).toThrow("only valid with 'contexts open'")
+  })
+
   test("the original repro: open --text-only <url> puts the URL back at filtered[1]", () => {
     expect(normalizeArgs(["open", "--text-only", "https://example.com"]))
       .toEqual(["open", "https://example.com", "--text-only"])

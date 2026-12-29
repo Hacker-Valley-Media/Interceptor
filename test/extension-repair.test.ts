@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test"
 import { spawnSync } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { hostname, tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { captureShell } from "./helpers/shell-capture"
@@ -12,7 +12,7 @@ import {
   STORE_EXTENSION_ID as NEW,
 } from "../shared/extension-identity"
 import identities from "../extension/store-identities.json"
-import { classifyProfile, findCopies, findProblems, hadOldInstall, instancePid, manualStep, report, REPAIR_BROWSERS, takeLock, type Finding, type RepairBrowser } from "../cli/lib/extension-repair"
+import { classifyProfile, findCopies, findProblems, hadOldInstall, instancePid, manualStep, report, REPAIR_BROWSERS, lockSteps, takeLock, type Finding, type RepairBrowser } from "../cli/lib/extension-repair"
 import { legacyDevelopmentCopyLine } from "../cli/commands/diagnose"
 import { guidePage } from "../cli/lib/extension-welcome"
 import { dialogPage, rich } from "../cli/lib/hvm-window"
@@ -275,7 +275,7 @@ describe("the warning dialog", () => {
     expect(src).toContain('const buttons = auto.size ? ["Later", `Restart ${labels}`] : ["OK", openLabel]')
   })
   test("one dialog at a time, and steps by hand are shown once", () => {
-    expect(src).toContain("if (!takeLock())")
+    expect(src).toContain("if (!takeDialogLock())")
     expect(src).toContain("if (manual.length && choice !== null) recordAcked(manual)")
     // The system dialog's first button is its cancel button: a click on it is an answer.
     expect(src).toContain('includes("(-128)") ? buttons[0] : null')
@@ -419,6 +419,175 @@ describe("the single-dialog lock", () => {
       } finally { holder.kill() }
       writeFileSync(join(home, ".interceptor", "extension-repair.lock"), "999999")
       expect(takeLock()).toBe(true) // its holder is gone
+    } finally {
+      process.env.HOME = prev
+    }
+  })
+
+  /** How many of 12 processes asking at the same millisecond get the lock. */
+  async function race(home: string): Promise<string[]> {
+    const script = join(home, "race.ts")
+    const at = Date.now() + 1_500
+    writeFileSync(script, [
+      `import { takeLock } from ${JSON.stringify(resolve(import.meta.dir, "../cli/lib/extension-repair.ts"))}`,
+      `await Bun.sleep(Math.max(0, ${at} - 20 - Date.now()))`,
+      `while (Date.now() < ${at}) {}`, // spin to the same millisecond, so the asks really overlap
+      `console.log(takeLock("race"))`,
+      `await Bun.sleep(400)`, // still alive while the others check it
+    ].join("\n"))
+    const runs = Array.from({ length: 12 }, () => Bun.spawn(["bun", script], { env: { ...process.env, HOME: home }, stdout: "pipe" }))
+    return Promise.all(runs.map(async (p) => (await new Response(p.stdout).text()).trim()))
+  }
+
+  test("of several processes asking at once, exactly one gets it", async () => {
+    const home = join(root, "lock-race")
+    mkdirSync(home, { recursive: true })
+    const said = await race(home)
+    expect(said.filter((s) => s === "true").length).toBe(1)
+    expect(said.filter((s) => s === "false").length).toBe(11)
+  }, 15_000)
+
+  test("of several processes taking over a dead holder's lock at once, exactly one gets it", async () => {
+    const home = join(root, "lock-race-stale")
+    mkdirSync(join(home, ".interceptor"), { recursive: true })
+    writeFileSync(join(home, ".interceptor", "race.lock"), "999999")
+    const said = await race(home)
+    expect(said.filter((s) => s === "true").length).toBe(1)
+    expect(said.filter((s) => s === "false").length).toBe(11)
+  }, 15_000)
+
+  // Takers stepped through by hand: pids 1001-1999 stand in for live processes, 999998-999999 for dead ones.
+  const alive = (pid: number) => pid < 999_000
+  function inLockHome(name: string, files: Record<string, string>, run: (dir: string) => void): void {
+    const home = join(root, name), dir = join(home, ".interceptor"), prev = process.env.HOME
+    mkdirSync(dir, { recursive: true })
+    for (const [file, pid] of Object.entries(files)) writeFileSync(join(dir, file), pid)
+    process.env.HOME = home
+    try { run(dir) } finally { process.env.HOME = prev }
+  }
+  const taker = (pid: number, isAlive = alive) => lockSteps("seq", { pid, alive: isAlive })
+  function finish(steps: Generator<void, boolean>): boolean {
+    for (;;) { const step = steps.next(); if (step.done) return step.value }
+  }
+  /** Runs `steps` until `reached()`, which has to come before it ends. */
+  function runUntil(steps: Generator<void, boolean>, reached: () => boolean): void {
+    while (!reached()) expect(steps.next().done).toBe(false)
+  }
+
+  test("a taker that read the same dead holder never takes the lock another just took over", () => {
+    inLockHome("lock-seq-1", { "seq.lock": "999999" }, (dir) => {
+      const b = taker(1002)
+      for (let i = 0; i < 3; i++) b.next() // B has read the dead holder
+      expect(finish(taker(1001))).toBe(true) // A takes the lock over
+      for (;;) { // and C tries at every later step of B
+        const step = b.next()
+        expect(finish(taker(1003))).toBe(false)
+        if (step.done) { expect(step.value).toBe(false); break }
+      }
+      expect(readFileSync(join(dir, "seq.lock"), "utf8")).toBe("1001")
+      expect(readdirSync(dir)).toEqual(["seq.lock"])
+    })
+  })
+
+  test("a taker that finds the takeover under way leaves it to the one taking it over", () => {
+    inLockHome("lock-seq-2", { "seq.lock": "999999" }, (dir) => {
+      const b = taker(1002)
+      runUntil(b, () => existsSync(join(dir, "seq.lock.999999.takeover")))
+      expect(finish(taker(1001))).toBe(false)
+      expect(finish(b)).toBe(true)
+      expect(readFileSync(join(dir, "seq.lock"), "utf8")).toBe("1002")
+      expect(readdirSync(dir)).toEqual(["seq.lock"])
+    })
+  })
+
+  test("a takeover whose process died is taken over in turn; a live one is respected", () => {
+    const left = { "seq.lock": "999999", "seq.lock.999999.takeover": "999998" }
+    inLockHome("lock-seq-3", left, (dir) => {
+      expect(finish(taker(1001))).toBe(true)
+      expect(readFileSync(join(dir, "seq.lock"), "utf8")).toBe("1001")
+      expect(readdirSync(dir)).toEqual(["seq.lock"])
+    })
+    inLockHome("lock-seq-4", { ...left, "seq.lock.999999.takeover": "1005" }, (dir) => {
+      expect(finish(taker(1001))).toBe(false)
+      expect(readFileSync(join(dir, "seq.lock"), "utf8")).toBe("999999")
+      expect(readFileSync(join(dir, "seq.lock.999999.takeover"), "utf8")).toBe("1005")
+    })
+  })
+
+  test("two takers that read the same dead takeover: the slower one never removes the other's live one", () => {
+    inLockHome("lock-seq-5", { "seq.lock": "999999", "seq.lock.999999.takeover": "999998" }, (dir) => {
+      const b = taker(1002), c = taker(1003)
+      for (let i = 0; i < 5; i++) { b.next(); c.next() } // both have read the dead takeover's owner
+      const mine = join(dir, "seq.lock.999999.999998.takeover")
+      runUntil(b, () => existsSync(mine)) // B gets the right to replace the lock
+      expect(finish(c)).toBe(false) // C resumes
+      expect(readFileSync(mine, "utf8")).toBe("1002")
+      expect(finish(taker(1001))).toBe(false) // A arrives while B is at it
+      expect(finish(b)).toBe(true)
+      expect(readFileSync(join(dir, "seq.lock"), "utf8")).toBe("1002")
+      expect(readdirSync(dir)).toEqual(["seq.lock"])
+    })
+  })
+
+  test("a taker whose dead predecessor's takeover is gone starts over instead of taking the lock", () => {
+    inLockHome("lock-seq-6", { "seq.lock": "999999", "seq.lock.999999.takeover": "999998" }, (dir) => {
+      const b = taker(1002), a = taker(1001)
+      runUntil(b, () => existsSync(join(dir, "seq.lock.999999.999998.takeover")))
+      rmSync(join(dir, "seq.lock.999999.takeover")) // 999998 had given up (it could not replace the lock) before it died
+      runUntil(a, () => existsSync(join(dir, "seq.lock.999999.takeover"))) // so A gets that right anew
+      expect(finish(b)).toBe(false)
+      expect(finish(a)).toBe(true)
+      expect(readFileSync(join(dir, "seq.lock"), "utf8")).toBe("1001")
+      expect(readdirSync(dir)).toEqual(["seq.lock"])
+    })
+  })
+
+  test("in any order of steps, with takers dying at any of them, no two live takers hold the lock", () => {
+    let seed = 1
+    const random = (below: number) => { // mulberry32: the same orders on every run
+      seed = (seed + 0x6d2b79f5) | 0
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+      return ((t ^ (t >>> 14)) >>> 0) % below
+    }
+    inLockHome("lock-orders", {}, (dir) => {
+      for (let round = 0; round < 200; round++) {
+        for (const file of readdirSync(dir)) rmSync(join(dir, file))
+        if (round % 3) writeFileSync(join(dir, "seq.lock"), "999999")
+        if (round % 3 === 2) writeFileSync(join(dir, "seq.lock.999999.takeover"), "999998")
+        const gone = new Set<number>(), holders = new Set<number>()
+        const isAlive = (pid: number) => alive(pid) && !gone.has(pid)
+        let running = [1001, 1002, 1003, 1004].map((pid) => ({ pid, steps: taker(pid, isAlive) }))
+        while (running.length) {
+          const t = running[random(running.length)]
+          if (random(25) === 0) { // it dies here
+            gone.add(t.pid)
+            running = running.filter((r) => r !== t)
+            continue
+          }
+          const step = t.steps.next()
+          if (!step.done) continue
+          running = running.filter((r) => r !== t)
+          if (step.value) holders.add(t.pid)
+          if (holders.size > 1) throw new Error(`round ${round}: ${[...holders].join(" and ")} both hold the lock`)
+          if (step.value && random(3) === 0) { // the holder ends: dead without cleaning up, or releasing the lock
+            if (random(2)) rmSync(join(dir, "seq.lock"))
+            gone.add(t.pid)
+            holders.delete(t.pid)
+          }
+        }
+        if (finish(taker(1999, isAlive)) !== (holders.size === 0)) throw new Error(`round ${round}: the lock is ${holders.size ? "held twice" : "stuck"}`)
+      }
+    })
+  }, 30_000)
+
+  test("a lock that cannot be written is an error, not a lock taken", () => {
+    const home = join(root, "lock-unwritable"), prev = process.env.HOME
+    mkdirSync(home, { recursive: true })
+    writeFileSync(join(home, ".interceptor"), "") // a file where the state folder goes
+    process.env.HOME = home
+    try {
+      expect(() => takeLock("contexts-open-x")).toThrow()
     } finally {
       process.env.HOME = prev
     }

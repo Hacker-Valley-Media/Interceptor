@@ -46,7 +46,7 @@
  */
 
 import { spawn, spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { createConnection } from "node:net"
 import { homedir, hostname } from "node:os"
 import { basename, dirname, join } from "node:path"
@@ -455,17 +455,113 @@ function addAcks(keys: string[]): void {
   try { mkdirSync(stateDir(), { recursive: true }); writeFileSync(ACK_FILE(), JSON.stringify([...acked])) } catch {}
 }
 
-/** One dialog at a time: two installs in a row must not stack two prompts.
- *  A lock left by a process that died is taken over. Exported for tests. */
-export function takeLock(): boolean {
-  const lock = join(stateDir(), "extension-repair.lock")
-  try { mkdirSync(stateDir(), { recursive: true }) } catch {}
-  let holder = 0
-  try { holder = Number(readFileSync(lock, "utf8").trim()) || 0 } catch {}
-  if (holder && holder !== process.pid) { try { process.kill(holder, 0); return false } catch {} }
-  try { writeFileSync(lock, String(process.pid)) } catch { return true }
-  process.on("exit", () => { try { if (readFileSync(lock, "utf8").trim() === String(process.pid)) rmSync(lock) } catch {} })
-  return true
+/** Stand-ins for this process, so a test can step several takers through any order. */
+export type LockSeam = { pid?: number; alive?: (pid: number) => boolean }
+
+/** A process that exists, also one this user may not signal (EPERM). */
+function pidAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM" }
+}
+
+/**
+ * One dialog at a time: two installs in a row must not stack two prompts.
+ * `name` keeps other uses (contexts open) apart. False when another live
+ * process holds it; throws when the lock cannot be written. Exported for tests.
+ */
+export function takeLock(name = "extension-repair"): boolean {
+  const steps = lockSteps(name)
+  let step = steps.next()
+  while (!step.done) step = steps.next()
+  return step.value
+}
+
+/**
+ * takeLock, pausing before each file operation other processes can see, so a
+ * test can run several takers in any order and let one die at any point.
+ *
+ * A file here is only ever created whole and only where none exists (a hard
+ * link fails when the name is taken), so of several processes one gets it. The
+ * right to replace the lock of a dead holder is such a file, named after that
+ * holder. When the process that got it died too, the right passes to a file
+ * named after both, and so on. Nobody removes a file to get the right, so a
+ * process that read an old state can never take it from a live one: it finds
+ * the name taken, or finds on reading again that the lock has changed hands.
+ */
+export function* lockSteps(name: string, { pid = process.pid, alive = pidAlive }: LockSeam = {}): Generator<void, boolean> {
+  const dir = stateDir()
+  mkdirSync(dir, { recursive: true })
+  const lock = join(dir, `${name}.lock`)
+  let n = 0
+  const live = (p: number): boolean => p > 0 && alive(p)
+  const holderOf = (path: string): number | null => {
+    try { return Number(readFileSync(path, "utf8").trim()) || 0 } catch { return null }
+  }
+  const remove = (path: string): void => { try { rmSync(path) } catch {} }
+  /** Puts a file holding our pid at `path`: by link only where none exists (false if one does), by rename over the one there. */
+  const put = (path: string, how: typeof linkSync): boolean => {
+    const tmp = `${path}.${pid}.${n++}.new`
+    writeFileSync(tmp, String(pid))
+    try {
+      how(tmp, path)
+      return true
+    } catch (e) {
+      if (how === linkSync && (e as NodeJS.ErrnoException).code === "EEXIST") return false
+      throw e
+    } finally {
+      remove(tmp)
+    }
+  }
+  const taken = (): true => {
+    if (pid === process.pid) process.on("exit", () => { if (holderOf(lock) === pid) remove(lock) })
+    return true
+  }
+  attempts: for (let attempt = 0; attempt < 3; attempt++) {
+    yield
+    if (put(lock, linkSync)) return taken()
+    yield
+    const holder = holderOf(lock)
+    if (holder === null) continue // it went away: try again
+    if (holder === pid) return true
+    if (live(holder)) return false
+    // The lock, then each right to replace it whose owner died as well.
+    const dead = [{ path: lock, pid: holder }]
+    let right: string
+    for (;;) {
+      right = `${lock}.${dead.map(d => d.pid).join(".")}.takeover`
+      yield
+      if (put(right, linkSync)) break
+      yield
+      const owner = holderOf(right)
+      if (owner === null) continue attempts
+      if (owner !== pid && live(owner)) return false // it is taking the lock over
+      dead.push({ path: right, pid: owner })
+    }
+    // Read it all again, the lock last. Whoever replaces the lock does that
+    // before removing any right, so a lock that still names the dead holder
+    // has not been taken over, and only the owner of the last right may.
+    let unchanged = true
+    for (const d of dead.toReversed()) {
+      yield
+      unchanged &&= holderOf(d.path) === d.pid && !(d.pid !== pid && live(d.pid))
+    }
+    yield
+    if (!unchanged) {
+      remove(right)
+      continue
+    }
+    try { put(lock, renameSync) } catch (e) { remove(right); throw e }
+    for (const path of [...dead.slice(1).map(d => d.path), right]) {
+      yield
+      remove(path)
+    }
+    return taken()
+  }
+  return false
+}
+
+/** takeLock for a dialog: with no lock to be had (an unwritable state folder), show it anyway. */
+function takeDialogLock(): boolean {
+  try { return takeLock() } catch { return true }
 }
 
 /** Shows a dialog and returns the clicked button, or null when none was shown or
@@ -505,7 +601,7 @@ export function copyToClipboard(text: string): void {
   else if (PLATFORM === "win32") spawnSync("powershell.exe", ["-NoProfile", "-Command", "Set-Clipboard -Value $env:IX_CLIP"], { env: { ...process.env, IX_CLIP: text }, windowsHide: true })
 }
 
-function winExe(b: RepairBrowser): string | null {
+export function winExe(b: RepairBrowser): string | null {
   const roots = [process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.LOCALAPPDATA].filter(Boolean) as string[]
   for (const rel of b.exe?.win32 ?? []) for (const root of roots) if (existsSync(join(root, rel))) return join(root, rel)
   return null
@@ -631,14 +727,15 @@ function bridgeRequest(action: Record<string, unknown>, timeoutMs: number): Prom
 
 const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
 
-/** Runs this same command as a child of the bridge and relays its output.
- *  Returns its exit code, or null when there is no bridge to ask. */
-async function runViaBridge(args: string[]): Promise<number | null> {
-  if (!existsSync(BRIDGE_APP)) return null
+/** Runs `interceptor <argv>` as a child of the bridge, whose access to the
+ *  browsers' data (macOS 27) the child inherits, and relays its output. Returns
+ *  its exit code, or null when there is no bridge to ask or this already is that child. */
+export async function runViaBridge(argv: string[]): Promise<number | null> {
+  if (!existsSync(BRIDGE_APP) || process.env[VIA_BRIDGE_ENV] === "1") return null
   const self = basename(process.execPath) === "bun" ? [process.argv[1]] : []
   const log = join(stateDir(), `extension-repair-bridge-${process.pid}.log`)
   try { mkdirSync(stateDir(), { recursive: true }) } catch {}
-  const command = [process.execPath, ...self, "diagnose", "extension", ...args].map(shq).join(" ")
+  const command = [process.execPath, ...self, ...argv].map(shq).join(" ")
   // In the background so the bridge's script deadline never cuts a repair short.
   const sh = `( /usr/bin/env ${VIA_BRIDGE_ENV}=1 ${command}; echo "__exit=$?" ) > ${shq(log)} 2>&1 & echo $!`
   let pid = 0
@@ -733,7 +830,7 @@ export async function runExtensionRepairCommand(args: string[], jsonMode: boolea
   const blocked: RepairBrowser[] = []
   const findings = findProblems(only, blocked, quiet || skipDirect)
   if (PLATFORM === "darwin" && blocked.length && !quiet && process.env[VIA_BRIDGE_ENV] !== "1") {
-    const exit = await runViaBridge([...args, ...(jsonMode ? ["--json"] : [])])
+    const exit = await runViaBridge(["diagnose", "extension", ...args, ...(jsonMode ? ["--json"] : [])])
     if (exit !== null) { process.exitCode = exit; return }
   }
   const needsLegacy = findings.some(f => f.autoFix || f.kind === "both-ids" || f.kind === "old-id-only")
@@ -747,7 +844,7 @@ export async function runExtensionRepairCommand(args: string[], jsonMode: boolea
       console.log(`${stamp()} first install: opening the Interceptor welcome window`)
       return detachSelf(only, "--welcome")
     }
-    if (!takeLock()) return console.log(`${stamp()} another Interceptor window is already open`)
+    if (!takeDialogLock()) return console.log(`${stamp()} another Interceptor window is already open`)
     const { runWelcome } = await import("./extension-welcome")
     return runWelcome(only, findings, blocked, quiet)
   }
@@ -764,7 +861,7 @@ export async function runExtensionRepairCommand(args: string[], jsonMode: boolea
         console.log(`${stamp()} cannot read ${ask.map(b => b.label).join(", ")}; asking the user for access to their data`)
         return detachSelf(only)
       }
-      if (!takeLock()) return console.log(`${stamp()} another Interceptor repair dialog is already open`)
+      if (!takeDialogLock()) return console.log(`${stamp()} another Interceptor repair dialog is already open`)
       return askForAccess(ask, only)
     }
     if (PLATFORM === "linux") return console.log(report(findings, blocked))
@@ -776,7 +873,7 @@ export async function runExtensionRepairCommand(args: string[], jsonMode: boolea
       console.log(`${stamp()} ${report(findings, blocked).split("\n")[0].replace(/:$/, "")}; asking the user`)
       return detachSelf(only)
     }
-    if (!takeLock()) return console.log(`${stamp()} another Interceptor repair dialog is already open`)
+    if (!takeDialogLock()) return console.log(`${stamp()} another Interceptor repair dialog is already open`)
     return promptAndFix(findings, () => findProblems(only))
   }
 
