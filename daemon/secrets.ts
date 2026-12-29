@@ -237,8 +237,8 @@ export function assertTotpTargets(targets: unknown): void {
  * of its own, which no person can give (names have no colon), so an Interceptor
  * that does not know the kind finds nothing instead of typing it.
  */
-const itemName = (name: string, kind: SecretMeta["kind"]) => kind === "totp" ? `totp:${name}` : name
-const KINDS: ReadonlyArray<SecretMeta["kind"]> = [undefined, "totp"]
+const itemName = (name: string, kind: SecretMeta["kind"]) => kind ? `${kind}:${name}` : name
+const KINDS: ReadonlyArray<SecretMeta["kind"]> = [undefined, "totp", "passkey"]
 
 /** Another kind's name counts only for a value that shows its own kind: the metadata lost it, or it was stored before the names were apart. */
 async function readItem(vault: Vault, name: string, kind: SecretMeta["kind"]): Promise<string | null> {
@@ -246,7 +246,7 @@ async function readItem(vault: Vault, name: string, kind: SecretMeta["kind"]): P
   if (value !== null) return value
   for (const other of KINDS) {
     const moved = other === kind ? null : await vault.get(itemName(name, other))
-    if (moved !== null && isOtpauthUri(moved)) return moved
+    if (moved !== null && (isOtpauthUri(moved) || isPasskeyValue(moved))) return moved
   }
   return null
 }

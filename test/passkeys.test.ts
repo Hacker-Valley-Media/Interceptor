@@ -10,7 +10,7 @@ import { classify } from "../cli/mcp/tiers"
 import { normalizeArgsSplit } from "../cli/normalize"
 import { Ceremonies, createPasskey, isPasskeyValue, readPasskey, signInWithPasskey, storedPasskey } from "../daemon/passkeys"
 import { inboundLogSummary, isSecretBearing, outboundLogSummary } from "../daemon/redact"
-import { resolveSecret, storeSecret, type Vault } from "../daemon/secrets"
+import { loadMeta, removeSecret, resolveSecret, storeSecret, type Vault } from "../daemon/secrets"
 
 const dir = mkdtempSync(join(tmpdir(), "interceptor-passkeys-"))
 const metaPath = join(dir, "secrets.json")
@@ -115,6 +115,27 @@ test("a passkey leaves the vault only through the sign-in path", async () => {
   await expect(resolveSecret(vault, "key", { kind: "browser", id: "example.org" }, { gate, passkey: true, metaPath })).rejects.toMatchObject({ code: "target_denied" })
   expect(isPasskeyValue((await resolveSecret(vault, "key", page, { gate, passkey: true, metaPath })).value)).toBe(true)
   await expect(storeSecret(vault, "pasted", value, { targets: ["browser:example.com"], metaPath })).rejects.toMatchObject({ code: "vault_error" })
+})
+
+test("a passkey has a vault name of its own, so an Interceptor that reads the plain name finds nothing", async () => {
+  const value = storedPasskey(createPasskey(createRequest, HOST).passkey), targets = ["browser:example.com"]
+  const own = () => [...items.keys()].filter((item) => /(^|:)mine$/.test(item)).sort()
+  const read = async () => (await resolveSecret(vault, "mine", { kind: "browser", id: "example.com" }, { gate, passkey: true, metaPath })).value
+  await storeSecret(vault, "mine", value, { passkey: true, targets, metaPath })
+  expect([own(), await read()]).toEqual([["passkey:mine"], value])
+  // One that was stored under the plain name still signs in, and is still refused to every other caller.
+  items.set("mine", value)
+  items.delete("passkey:mine")
+  expect(await read()).toBe(value)
+  await expect(resolveSecret(vault, "mine", { kind: "browser", id: "example.com" }, { gate, metaPath })).rejects.toMatchObject({ code: "target_denied" })
+  // A password that takes the name leaves no key behind, and removing the name clears every kind.
+  await storeSecret(vault, "mine", value, { passkey: true, targets, metaPath })
+  await storeSecret(vault, "mine", "plain", { targets, metaPath })
+  expect(own()).toEqual(["mine"])
+  await storeSecret(vault, "mine", value, { passkey: true, targets, metaPath })
+  expect(await removeSecret(vault, "mine", metaPath)).toBe(true)
+  expect(own()).toEqual([])
+  expect(loadMeta(metaPath).secrets.mine).toBeUndefined()
 })
 
 test("the relay token stays out of the logs, and every passkey action needs local vault authentication", () => {
