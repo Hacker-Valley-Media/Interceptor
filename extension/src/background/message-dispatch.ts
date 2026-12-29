@@ -1,7 +1,7 @@
 import { sendToHost, activeTransport, connectToHost, connectWsChannel } from "./transport"
 import {
   SENSITIVE_ACTIONS, verifyTabUrl, hasTabGroupApi, hydrateNamedGroups, readoptNamedGroups, labelForGroupId,
-  GROUP_LABEL_RE, ensureNamedGroup, isTabInNamedGroup, isTabInAnyManagedGroup, anyManagedGroupKnown, transferringTabOwner, popupOwner
+  GROUP_LABEL_RE, ensureNamedGroup, isTabInNamedGroup, isTabInAnyManagedGroup, anyManagedGroupKnown, transferringTabOwner, popupOwner, popupsOf
 } from "./tab-group"
 import { routeAction } from "./router"
 import { holdsDialogAction } from "./dialog-policy"
@@ -371,7 +371,11 @@ export async function handleDaemonMessage(msg: {
     let refusal: string | null = null
     if (action.type === "group_close") {
       const label = typeof action.label === "string" ? action.label : null
-      try { if (label && await ensureNamedGroup(label) !== -1) refusal = foreignSessionCloseError("group", label, groupLabel!, label) }
+      try {
+        if (label && await ensureNamedGroup(label) !== -1) refusal = foreignSessionCloseError("group", label, groupLabel!, label)
+        // Its popups are still that session's when the group is gone.
+        else if (label && (await popupsOf(label)).length > 0) refusal = foreignSessionCloseError("group", label, groupLabel!, label)
+      }
       catch (error) { fail(error instanceof Error ? error.message : String(error)); return }
     } else {
       const closeId = moveTabId ?? ((action.tabId as number) || tabId)

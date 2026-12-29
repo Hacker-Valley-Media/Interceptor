@@ -288,18 +288,19 @@ export async function handleTabActions(
       // The agent closed it on purpose: an earlier idle-sweep closure must not bring it back.
       await setReopenFloor(label)
       const groupId = await ensureNamedGroup(label)
-      if (groupId === -1) {
+      // The popups its tabs opened go too, also when the last of those tabs is gone: nothing else would ever close them.
+      const popups = await popupsOf(label)
+      if (groupId === -1 && popups.length === 0) {
         return { success: false, error: `group '${label}' not found` }
       }
-      const groupTabs = await chrome.tabs.query({ groupId })
+      const groupTabs = groupId === -1 ? [] : await chrome.tabs.query({ groupId })
       const ids = groupTabs.map(t => t.id).filter((id): id is number => typeof id === "number")
       // Atomic: ONE tabs.remove over exactly this group's tab ids. The tabs are
       // ungrouped first so Chrome deletes the group instead of keeping it as a
       // closed saved group (issue #301), and the tabGroups.onRemoved listener
       // purges the registry entry + per-group auto-target. Nothing outside this
       // id list is touched (issue #124's "3a" isolation guarantee).
-      // The popups its tabs opened go too: nothing else would ever close them.
-      ids.push(...await popupsOf(label))
+      ids.push(...popups)
       if (ids.length > 0) await removeTabsAndEmptiedGroups(ids)
       return { success: true, data: { label, groupId, closedTabs: ids.length } }
     }
