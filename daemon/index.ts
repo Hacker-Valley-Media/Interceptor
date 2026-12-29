@@ -468,8 +468,8 @@ function doubtAbout(link: BrowserLink): string | undefined {
   return `The browser "${name}" could not prove that it runs Interceptor's extension, so it may not really show that page.`
 }
 
-/** Ask the extension (one tab) and await its result as a promise. */
-function extensionCall(action: Record<string, unknown>, contextId?: string, tabId?: number, timeoutMs = 15_000, osRoute?: OsRoute): Promise<DaemonResult> {
+/** Ask the extension (one tab) and await its result as a promise. With `link` it goes to that connection or nowhere. */
+function extensionCall(action: Record<string, unknown>, contextId?: string, tabId?: number, timeoutMs = 15_000, osRoute?: OsRoute, link = osRoute?.link): Promise<DaemonResult> {
   return new Promise((resolve) => {
     const validation = checkRouting(contextId)
     if (!validation.ok) { resolve({ success: false, code: validation.code, error: validation.error }); return }
@@ -488,7 +488,7 @@ function extensionCall(action: Record<string, unknown>, contextId?: string, tabI
       startTime: Date.now(),
       actionType: String(action.type ?? "unknown"),
       sensitiveText: osRoute?.sensitiveText,
-      link: osRoute?.link,
+      link,
       osRoute,
     })
     void sendBrowserRequest(id, action, tabId, contextId)
@@ -970,16 +970,17 @@ const passkeys = new Ceremonies((c) => { void extensionCall({ type: "passkey_det
 async function handlePasskeyAction(id: string, action: Record<string, unknown>, request: CliRequest): Promise<DaemonResult> {
   const connected = [...extensionWsMap.keys()]
   // The only browser is the chosen one, so a ceremony is under its name whether or not a command gives it.
-  const contextId = applyDefaultContext(request.contextId, request.defaultContextId, connected).contextId ?? (connected.length === 1 ? connected[0] : undefined)
-  const page = async () => (await targetForAction(action, "input_text", request)) as secrets.SecretTarget & { id: string }
+  const routed = applyDefaultContext(request.contextId, request.defaultContextId, connected)
+  const contextId = routed.contextId ?? (connected.length === 1 ? connected[0] : undefined)
+  const page = async () => (await targetForAction(action, "input_text", request)) as Destination & { id: string }
   const check = (create: boolean) => {
     const inner: Record<string, unknown> = { type: "passkey_check", create }
     for (const k of ["group", "groupSoft", "groupColor", "anyTab"]) if (action[k] !== undefined) inner[k] = action[k]
     return extensionCall(inner, contextId, request.tabId)
   }
-  const arm = async (fields: { name: string; host: string; mode: "enroll" | "use"; passkey?: ReturnType<typeof readPasskey> }) => {
+  const arm = async (link: BrowserLink | undefined, fields: { name: string; host: string; mode: "enroll" | "use"; passkey?: ReturnType<typeof readPasskey> }) => {
     const ceremony = passkeys.start({ contextId, ...fields })
-    const attached = await extensionCall({ type: "passkey_attach", token: ceremony.token, ms: ARMED_MS }, contextId)
+    const attached = await extensionCall({ type: "passkey_attach", token: ceremony.token, ms: ARMED_MS }, link ? link.contextId : contextId, undefined, undefined, undefined, link)
     if (!attached.success) passkeys.end(contextId)
     return attached
   }
@@ -988,6 +989,9 @@ async function handlePasskeyAction(id: string, action: Record<string, unknown>, 
   const seconds = ARMED_MS / 1000
   try {
     if (sub === "done") {
+      // Naming the only browser here must not choose one that has to be named by the caller.
+      const route = checkRouting(routed.contextId, routed.fromDefault)
+      if (!route.ok) return { success: false, code: route.code, error: route.error }
       const last = passkeys.end(contextId)
       const detached = await extensionCall({ type: "passkey_detach" }, contextId)
       if (!detached.success || !last) return detached.success ? { success: true, data: { outcome: "none" } } : detached
@@ -1012,14 +1016,11 @@ async function handlePasskeyAction(id: string, action: Record<string, unknown>, 
     if (!ready.success) return ready
     if (sub === "enroll") {
       if (secrets.loadMeta().secrets[name]) return taken(name)
-      const armed = await arm({ name, host: host.id, mode: "enroll" })
+      const armed = await arm(host.link, { name, host: host.id, mode: "enroll" })
       return armed.success ? { success: true, data: { ready: true, name, seconds, next: `click the page's create-passkey control, wait for the site to confirm it, then run 'interceptor passkey save ${name}'` } } : armed
     }
-    const samePage = async () => {
-      if ((await page()).id !== host.id) throw new secrets.SecretError("target_denied", "the page changed while approval was pending; nothing was loaded")
-    }
-    const { value, gated } = await secrets.resolveSecret(await activeVault(), name, host, { gate: gateViaBridge, session: sessionLabel(action), passkey: true, beforeRead: samePage })
-    const armed = await arm({ name, host: host.id, mode: "use", passkey: readPasskey(value) })
+    const { value, gated } = await secrets.resolveSecret(await activeVault(), name, host, { gate: gateViaBridge, session: sessionLabel(action), passkey: true, doubt: host.link && doubtAbout(host.link), ...holdDestination(host, page) })
+    const armed = await arm(host.link, { name, host: host.id, mode: "use", passkey: readPasskey(value) })
     emitEvent("secret_release", { requestId: id, name, target: secrets.describeTarget(host), action: "passkey", outcome: armed.success ? "armed" : "failed", gated })
     return armed.success ? { success: true, data: { ready: true, name, seconds, next: "click the page's passkey sign-in control" } } : armed
   } catch (err) {

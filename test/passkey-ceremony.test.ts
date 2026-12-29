@@ -67,3 +67,54 @@ test.skipIf(!mac)("one browser has one ceremony, named or not", async () => {
   await one.close()
   await two.close()
 })
+
+/** What the person was asked while `during` ran, with this answer. */
+async function asked<T>(ok: boolean, during: () => Promise<T>): Promise<{ result: T; reasons: string[] }> {
+  const reasons: string[] = [], before = bed.play.gate
+  bed.play.gate = async a => { reasons.push(`${a.reason} [reuse ${a.reuse_seconds}]`); return { ok, error: "not approved" } }
+  try { return { result: await during(), reasons } } finally { bed.play.gate = before }
+}
+const armed = (browser: Browser) => browser.got.filter(a => a.type === "passkey_attach").length
+
+test.skipIf(!mac)("a passkey goes to a proven browser without a question, and to any other only when the person says yes", async () => {
+  const own = await bed.browser("own")
+  await created(own, "site", "own")
+  expect(await passkey("save", "site", "own")).toMatchObject(saved)
+  const first = await asked(false, () => passkey("use", "site", "own"))
+  expect([first.result.success, first.reasons]).toEqual([true, []])
+  await own.close()
+  const other = await bed.browser("other", false)
+  const no = await asked(false, () => passkey("use", "site", "other"))
+  expect(no.result).toMatchObject({ success: false, code: "gate_denied", error: expect.stringContaining('The browser "other" could not prove') })
+  expect(no.reasons).toEqual([`Interceptor: release "site" to browser page on site.example. The browser "other" could not prove that it runs Interceptor's extension, so it may not really show that page. [reuse 0]`])
+  expect(armed(other)).toBe(0)
+  expect((await asked(true, () => passkey("use", "site", "other"))).result).toMatchObject({ success: true })
+  expect(armed(other)).toBe(1)
+  // Not chosen without its name where proven browsers are known, by any of the commands that send something.
+  const sent = other.got.length
+  for (const [sub, name] of [["enroll", "x"], ["use", "site"], ["done", undefined]] as const) expect(await passkey(sub, name), sub).toMatchObject({ success: false, error: expect.stringContaining("the only connected browser, 'other', could not prove") })
+  expect(other.got).toHaveLength(sent)
+  await other.close()
+})
+
+test.skipIf(!mac)("nothing is armed when the browser or its page is another one after the question or after the read", async () => {
+  const uses = bed.meta().site.releases, home = bed.play.url
+  for (const during of ["gate", "read"] as const) for (const change of ["browser", "page"] as const) {
+    const first = await bed.browser("swapped", during === "read")
+    let second: Browser | undefined
+    const swap = async () => {
+      if (change === "page") { bed.play.url = "https://other.example/"; return }
+      if (second) return
+      await first.close()
+      second = await bed.browser("swapped", during === "read")
+    }
+    const gate = bed.play.gate
+    if (during === "gate") bed.play.gate = async () => { await swap(); return { ok: true } }
+    else bed.play.onRead = swap
+    const refused = await passkey("use", "site", "swapped")
+    Object.assign(bed.play, { gate, onRead: async () => {}, url: home })
+    expect(refused, `${change} during ${during}`).toMatchObject({ success: false, code: change === "page" ? "target_denied" : "target_gone" })
+    expect([armed(first), second ? armed(second) : 0, bed.meta().site.releases]).toEqual([0, 0, uses])
+    await (second ?? first).close()
+  }
+})
