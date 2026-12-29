@@ -49,6 +49,7 @@ import { handleMacroOp, CLI_MACRO_OPS } from "./macro-ops"
 import { MacroRuns } from "./macro-runs"
 import { actionLogSummary, inboundLogSummary, outboundLogSummary, isSecretBearing, keyForLog } from "./redact"
 import * as secrets from "./secrets"
+import { ARMED_MS, Ceremonies, readPasskey, storedPasskey } from "./passkeys"
 import { isOtpauthUri } from "./totp"
 import {desktopSecretActionError,desktopSecretResultError} from "../shared/desktop-secret-validation"
 import * as browserCreds from "./browser-creds"
@@ -467,8 +468,8 @@ function doubtAbout(link: BrowserLink): string | undefined {
   return `The browser "${name}" could not prove that it runs Interceptor's extension, so it may not really show that page.`
 }
 
-/** Ask the extension (one tab) and await its result as a promise. */
-function extensionCall(action: Record<string, unknown>, contextId?: string, tabId?: number, timeoutMs = 15_000, osRoute?: OsRoute): Promise<DaemonResult> {
+/** Ask the extension (one tab) and await its result as a promise. With `link` it goes to that connection or nowhere. */
+function extensionCall(action: Record<string, unknown>, contextId?: string, tabId?: number, timeoutMs = 15_000, osRoute?: OsRoute, link = osRoute?.link): Promise<DaemonResult> {
   return new Promise((resolve) => {
     const validation = checkRouting(contextId)
     if (!validation.ok) { resolve({ success: false, code: validation.code, error: validation.error }); return }
@@ -487,7 +488,7 @@ function extensionCall(action: Record<string, unknown>, contextId?: string, tabI
       startTime: Date.now(),
       actionType: String(action.type ?? "unknown"),
       sensitiveText: osRoute?.sensitiveText,
-      link: osRoute?.link,
+      link,
       osRoute,
     })
     void sendBrowserRequest(id, action, tabId, contextId)
@@ -957,6 +958,83 @@ async function deliverResolvedValue(id: string, action: Record<string, unknown>,
       reply(await secrets.runSudo(value, action.cmd as string[], { keep: action.keep === true }))
       return
   }
+}
+
+const passkeys = new Ceremonies((c) => { void extensionCall({ type: "passkey_detach" }, c.contextId) })
+
+/**
+ * Passkeys: `enroll` and `use` make the browser hand its WebAuthn requests to
+ * this process for one ceremony, and `save` stores what `enroll` created. The
+ * private key stays here: the extension carries requests and answers only.
+ */
+async function handlePasskeyAction(id: string, action: Record<string, unknown>, request: CliRequest): Promise<DaemonResult> {
+  const connected = [...extensionWsMap.keys()]
+  // The only browser is the chosen one, so a ceremony is under its name whether or not a command gives it.
+  const routed = applyDefaultContext(request.contextId, request.defaultContextId, connected)
+  const contextId = routed.contextId ?? (connected.length === 1 ? connected[0] : undefined)
+  const page = async () => (await targetForAction(action, "input_text", request)) as Destination & { id: string }
+  const check = (create: boolean) => {
+    const inner: Record<string, unknown> = { type: "passkey_check", create }
+    for (const k of ["group", "groupSoft", "groupColor", "anyTab"]) if (action[k] !== undefined) inner[k] = action[k]
+    return extensionCall(inner, contextId, request.tabId)
+  }
+  const arm = async (link: BrowserLink | undefined, fields: { name: string; host: string; mode: "enroll" | "use"; passkey?: ReturnType<typeof readPasskey> }) => {
+    const ceremony = passkeys.start({ contextId, ...fields })
+    const attached = await extensionCall({ type: "passkey_attach", token: ceremony.token, ms: ARMED_MS }, link ? link.contextId : contextId, undefined, undefined, undefined, link)
+    if (!attached.success) passkeys.end(contextId)
+    return attached
+  }
+  const taken = (name: string): DaemonResult => ({ success: false, error: `a secret named '${name}' already exists; choose another name or remove it first` })
+  const sub = String(action.sub ?? "")
+  const seconds = ARMED_MS / 1000
+  try {
+    if (sub === "done") {
+      // Naming the only browser here must not choose one that has to be named by the caller.
+      const route = checkRouting(routed.contextId, routed.fromDefault)
+      if (!route.ok) return { success: false, code: route.code, error: route.error }
+      const last = passkeys.end(contextId)
+      const detached = await extensionCall({ type: "passkey_detach" }, contextId)
+      if (!detached.success || !last) return detached.success ? { success: true, data: { outcome: "none" } } : detached
+      return { success: true, data: { name: last.name, outcome: last.outcome, ...(last.refused ? { refused: last.refused } : {}) } }
+    }
+    const name = secrets.assertName(action.name)
+    if (sub === "save") {
+      const made = request.contextId ? passkeys.get(request.contextId) : passkeys.enrolling(name)
+      if (made?.mode !== "enroll" || made.name !== name) return { success: false, error: `no passkey is being enrolled as '${name}'; run 'interceptor passkey enroll ${name}' first` }
+      if (!made.passkey) return { success: false, error: `the page has not created a passkey${made.outcome === "expired" ? " in time; enroll again" : "; click its create-passkey control, then save again"}${made.refused ? ` (${made.refused})` : ""}` }
+      if (secrets.loadMeta().secrets[name]) return taken(name)
+      const vault = await activeVault()
+      const meta = await secrets.storeSecret(vault, name, storedPasskey(made.passkey), { passkey: true, gate: action.gate, targets: [`browser:${made.passkey.rpId}`] })
+      passkeys.end(made.contextId)
+      emitEvent("secret_stored", { name, gate: meta.gate, targets: meta.targets, via: "passkey", backend: vault.backend })
+      return { success: true, data: { stored: true, name, kind: meta.kind, gate: meta.gate, targets: meta.targets, backend: vault.backend } }
+    }
+    if (sub !== "enroll" && sub !== "use") return { success: false, error: `unknown passkey verb '${sub}' (enroll|save|use|done)` }
+    const host = await page()
+    // Before any approval prompt: a person should not approve a ceremony that cannot start.
+    const ready = await check(sub === "enroll")
+    if (!ready.success) return ready
+    if (sub === "enroll") {
+      if (secrets.loadMeta().secrets[name]) return taken(name)
+      const armed = await arm(host.link, { name, host: host.id, mode: "enroll" })
+      return armed.success ? { success: true, data: { ready: true, name, seconds, next: `click the page's create-passkey control, wait for the site to confirm it, then run 'interceptor passkey save ${name}'` } } : armed
+    }
+    const { value, gated } = await secrets.resolveSecret(await activeVault(), name, host, { gate: gateViaBridge, session: sessionLabel(action), passkey: true, doubt: host.link && doubtAbout(host.link), ...holdDestination(host, page) })
+    const armed = await arm(host.link, { name, host: host.id, mode: "use", passkey: readPasskey(value) })
+    emitEvent("secret_release", { requestId: id, name, target: secrets.describeTarget(host), action: "passkey", outcome: armed.success ? "armed" : "failed", gated })
+    return armed.success ? { success: true, data: { ready: true, name, seconds, next: "click the page's passkey sign-in control" } } : armed
+  } catch (err) {
+    return { success: false, error: (err as Error).message, code: (err as { code?: string }).code }
+  }
+}
+
+/** One WebAuthn request the extension relayed from the browser. */
+function answerPasskeyRequest(msg: Record<string, unknown>): void {
+  const answered = passkeys.answer(msg)
+  if (!answered) return
+  const { ceremony, reply, done } = answered
+  emitEvent("passkey_request", { name: ceremony.name, host: ceremony.host, kind: msg.kind, outcome: done ? "answered" : "refused", ...(done ? {} : { reason: ceremony.refused }) })
+  void extensionCall({ type: "passkey_reply", kind: msg.kind, requestId: msg.requestId, reply, done }, ceremony.contextId)
 }
 
 /**
@@ -1522,6 +1600,7 @@ function writeNativeStdio(json: string): void {
 
 function handleNativeMessage(msg: { id?: string; type?: string; [key: string]: unknown }) {
   if (msg.type === "event") {
+    if (msg.event === "passkey_request") { answerPasskeyRequest(msg); return }
     const eventName = msg.event as string || "extension_event"
     const eventPayload = { ...msg } as Record<string, unknown>
     if (eventName === "connection_established") {
@@ -2373,6 +2452,16 @@ const socketHandlers: Bun.SocketHandler<undefined> = {
             deliverWithSecret(id, action, request, socket, actionType).catch((err) => {
               socketWriteFramed(socket, JSON.stringify({ id, result: { success: false, error: `secret delivery failed: ${(err as Error).message}` } }))
             })
+            continue
+          }
+          // The extension's own passkey actions answer for the vault, so only
+          // this daemon may send them; clients get the four verbs.
+          if (action?.type?.startsWith("passkey_")) {
+            socketWriteFramed(socket, JSON.stringify({ id, result: { success: false, code: "permission_denied", error: "use interceptor passkey enroll|save|use|done" } }))
+            continue
+          }
+          if (action?.type === "passkey") {
+            handlePasskeyAction(id, action, request).then((result) => socketWriteFramed(socket, JSON.stringify({ id, result })))
             continue
           }
           // issue #248: read-only browser credential enumeration, and the

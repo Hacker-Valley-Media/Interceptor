@@ -54,7 +54,7 @@ for(const backend of ['bun','bridge'] as const){
      expect(record.reply).toMatchObject({success:true,data:{removed:true,name:'owned'}})
      expect(record.metadataPresent).toBe(false)
      // Once under the name of each kind, so nothing of the secret stays behind.
-     expect(record.fallback).toEqual(['owned','totp:owned'])
+     expect(record.fallback).toEqual(['owned','totp:owned','passkey:owned'])
     }
    }
   }finally{rmSync(root,{recursive:true,force:true})}

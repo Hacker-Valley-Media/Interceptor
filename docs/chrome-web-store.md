@@ -97,6 +97,7 @@ Source code, documentation, and license (Elastic License 2.0): https://github.co
 | `offscreen` | Offscreen document that hosts local Tesseract OCR and media capture (`offscreen.ts`). |
 | `tabCapture` | Capture tab frames for screenshots and media streams on request (`capabilities/screenshot.ts`, `capture-stream.ts`). |
 | `debugger` | Attach the DevTools protocol to a tab only when the CLI asks for full request and response bodies that passive capture cannot provide (`cdp.ts`, `network-capture.ts`). Detached when the command finishes. |
+| `webAuthenticationProxy` | Sign in with a passkey the user keeps in Interceptor's local vault (`capabilities/passkey.ts`). Attached only after an `interceptor passkey enroll` or `use` command, and detached when the page's request is answered or after 60 seconds. The extension relays the request to the local daemon and never sees the private key. |
 | `contextMenus` | Right-click entries "Hand the current page/selection to the agent" (`delegation.ts`). |
 | `idle`, `power` | Detect user idle and keep the machine awake during long agent runs (`keepawake.ts`). |
 

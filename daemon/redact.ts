@@ -24,6 +24,7 @@ export function isSecretBearing(action: unknown): boolean {
   const a = action as Record<string, unknown>
   if ((a.type === 'macos_authdialog' || a.type === 'desktop_authdialog') && a.sub === 'fill') return true
   if (a.type === "macos_secret" || a.type === "macos_secrets" || a.type === "desktop_secret" || a.type === "browser_creds" || a.type === "ios_login") return true
+  if (typeof a.type === "string" && /^passkey(_|$)/.test(a.type)) return true
   if (typeof a.secret === "string") return true
   if(a.secretLease!==undefined||a.secretBindingName!==undefined||a.bindingToken!==undefined)return true
   // issue #248: a browser saved-login fill; the delivered value rides text/inputText.
@@ -75,6 +76,8 @@ export function inboundLogSummary(msg: unknown): string {
   const it = msg as Record<string, unknown> | undefined
   // One event of a monitor session: what it holds is in the session's own file.
   if (it?.type === "event" && typeof it.sid === "string") return JSON.stringify({ type: it.type, event: it.event, sid: it.sid, s: it.s })
+  // The token is what lets the extension ask for a signature.
+  if (it?.type === "event" && it.event === "passkey_request") return JSON.stringify({ type: it.type, event: it.event, kind: it.kind, requestId: it.requestId })
   return JSON.stringify(redactAction(msg)).slice(0, 200)
 }
 

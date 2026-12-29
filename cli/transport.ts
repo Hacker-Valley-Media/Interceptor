@@ -77,6 +77,7 @@ const ACTION_TIMEOUT_OVERRIDES_MS: Record<string, number> = {
   macos_secret: 620_000,
   desktop_secret: 620_000,
   macos_sudo: 620_000,
+  passkey: 240_000,
   macos_authdialog: 60_000,
   ios_unlock: 60_000,
   // iOS XCUITest AX ops (element-tree snapshot, app activate/launch, typing) are

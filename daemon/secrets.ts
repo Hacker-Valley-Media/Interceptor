@@ -21,12 +21,13 @@ import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import {nativeSecretExecutable} from '../shared/native-secret-target'
 import { canonicalTotp, freshTotpCode, isOtpauthUri, type TotpClock } from "./totp"
+import { isPasskeyValue } from "./passkeys"
 
 export type SecretGate = "none" | "touchid" | "biometry"
 
 export type SecretMeta = {
   /** Absent for a value delivered as stored; "totp" delivers a code generated from the stored seed. */
-  kind?: "totp"
+  kind?: "totp" | "passkey"
   createdAt: number
   updatedAt?: number
   gate: SecretGate
@@ -222,7 +223,7 @@ export class BunSecretsVault implements Vault {
 
 // ── store operations ─────────────────────────────────────────────────────────
 
-export type StoreOptions = { totp?: unknown; gate?: unknown; targets?: unknown; reuseSeconds?: unknown; metaPath?: string }
+export type StoreOptions = { totp?: unknown; passkey?: boolean; gate?: unknown; targets?: unknown; reuseSeconds?: unknown; metaPath?: string }
 
 /** A second factor must name where it may go: the `any` default is for the caller to choose, not to inherit. */
 export function assertTotpTargets(targets: unknown): void {
@@ -237,7 +238,7 @@ export function assertTotpTargets(targets: unknown): void {
  * that does not know the kind finds nothing instead of typing it.
  */
 const itemName = (name: string, kind: SecretMeta["kind"]) => kind ? `${kind}:${name}` : name
-const KINDS: ReadonlyArray<SecretMeta["kind"]> = [undefined, "totp"]
+const KINDS: ReadonlyArray<SecretMeta["kind"]> = [undefined, "totp", "passkey"]
 
 /** Another kind's name counts only for a value that shows its own kind: the metadata lost it, or it was stored before the names were apart. */
 async function readItem(vault: Vault, name: string, kind: SecretMeta["kind"]): Promise<string | null> {
@@ -245,7 +246,7 @@ async function readItem(vault: Vault, name: string, kind: SecretMeta["kind"]): P
   if (value !== null) return value
   for (const other of KINDS) {
     const moved = other === kind ? null : await vault.get(itemName(name, other))
-    if (moved !== null && isOtpauthUri(moved)) return moved
+    if (moved !== null && (isOtpauthUri(moved) || isPasskeyValue(moved))) return moved
   }
   return null
 }
@@ -259,11 +260,12 @@ export async function storeSecret(vault: Vault, name: string, value: string, opt
   // A pasted otpauth:// URI is always a seed, so it is never stored as a value
   // that a later delivery would type into a page.
   const totp = opts.totp === true || isOtpauthUri(value)
+  if (isPasskeyValue(value) !== (opts.passkey === true)) throw new SecretError("vault_error", "a passkey is stored only by 'interceptor passkey save'")
   if (totp) {
     assertTotpTargets(opts.targets)
     try { value = canonicalTotp(value) } catch (err) { throw new SecretError("invalid_totp", (err as Error).message) }
   }
-  const kind = totp ? "totp" as const : undefined
+  const kind = totp ? "totp" as const : opts.passkey ? "passkey" as const : undefined
   await vault.set(itemName(name, kind), value)
   const file = loadMeta(opts.metaPath)
   const prev = file.secrets[name]
@@ -326,6 +328,8 @@ export type ResolveOptions = {
   /** Revalidate the destination last: after the approval, the vault read and any wait. A refusal here counts as no release. */
   beforeRelease?: () => Promise<void>
   clock?: TotpClock
+  /** Set only by the passkey sign-in path; every other caller is refused a passkey. */
+  passkey?: boolean
 }
 
 export function gateReason(name: string, target: SecretTarget, session?: string): string {
@@ -350,6 +354,8 @@ export async function resolveSecret(vault: Vault, name: string, target: SecretTa
   }
   const policy = (m: SecretMeta) => JSON.stringify([m.kind, m.gate, m.targets, m.createdAt, m.updatedAt])
   const checked = policy(meta)
+  const wrongKind = () => new SecretError("target_denied", opts.passkey ? `'${name}' is not a passkey` : `'${name}' is a passkey; sign in with 'interceptor passkey use ${name}'`)
+  if ((meta.kind === "passkey") !== (opts.passkey === true)) throw wrongKind()
   let gated = false
   // reveal is always gated, whatever the secret's own gate says.
   const needsGate = opts.alwaysGate || opts.doubt !== undefined || target.kind === "reveal" || (meta.gate !== "none" && !isUnlocked(name))
@@ -370,6 +376,7 @@ export async function resolveSecret(vault: Vault, name: string, target: SecretTa
   await opts.beforeRead?.()
   try { value = await readItem(vault, name, meta.kind) } catch (err) { throw new SecretError("vault_error", `keychain read failed for '${name}': ${(err as Error).message}`) }
   if (value === null) throw new SecretError("not_found", `secret '${name}' has metadata but no keychain item (re-register it)`)
+  if (isPasskeyValue(value) !== (opts.passkey === true)) throw wrongKind()
   // Decided by the stored value, not by `kind`: a seed must never be delivered
   // as a plain value, whatever the metadata file says.
   if (isOtpauthUri(value)) {

@@ -142,7 +142,7 @@ const MODULE_COMMANDS: Record<string, string[]> = {
   "override.ts": ["override"], "upgrade.ts": ["upgrade"], "init.ts": ["init"],
   "research.ts": ["research"], "extensions.ts": ["extensions", "contexts"], "skills.ts": ["skills"],
   "daemon.ts": ["daemon"], "power.ts": ["keepawake", "idle"],
-  "browser.ts": ["browser"],
+  "browser.ts": ["browser"], "passkey.ts": ["passkey"],
   "verify.ts": ["verify"], "run.ts": ["run"], "macro.ts": ["macro"],
 }
 

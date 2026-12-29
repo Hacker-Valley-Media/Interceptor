@@ -128,6 +128,7 @@ const VALUE_FLAGS_BY_CMD: Record<string, string[]> = {
   skills: SKILLS, daemon: DAEMON, manifest: [],
   keepawake: POWER, idle: POWER,
   browser: ["--host", "--browser"],
+  passkey: ["--gate"],
   macro: ["--url", "--set", "--from", "--keep", "--title", "--goal", "--done-when", "--ask", "--no-ask", "--input", "--no-input", "--drop", "--window", "--also", "--key", "--source", "--out", "--browser"],
   verify: ["--app", "--ax-text", "--contains", "--count", "--file", "--gone", "--min-bytes", "--modified-within", "--selector", "--text", "--timeout", "--url", "--window-title"],
   run: [],
@@ -181,7 +182,7 @@ const BOOLEAN_FLAGS_BY_CMD: Record<string, string[]> = {
   upgrade: ["--full"], init: ["--explain", "--verbose"], research: RESEARCH_BOOL, extensions: ["--remove"], contexts: ["--clear", "--verbose"],
   skills: SKILLS_BOOL, daemon: [], manifest: [],
   keepawake: POWER_BOOL, idle: POWER_BOOL,
-  browser: [],
+  browser: [], passkey: [],
   macro: ["--force", "--here", "--keep-going", "--full", "--yes", "--detach", "--no-goal", "--no-browser", "--no-done-when", "--screen", "--mic", "--no-mic", "--network", "--no-network", "--no-key", "--describe", "--no-describe"],
   verify: [], run: ["--full", "--keep-going"],
 }

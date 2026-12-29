@@ -1052,6 +1052,7 @@ enum DesktopSecretGate: String, Codable {
 
 enum DesktopSecretKind: String, Codable {
     case v0 = "totp"
+    case v1 = "passkey"
 }
 
 enum DesktopLogQueryOperation: String, Codable {
