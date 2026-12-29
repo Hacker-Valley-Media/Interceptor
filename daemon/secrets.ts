@@ -295,6 +295,8 @@ export type ResolveOptions = {
   beforeRead?: () => Promise<void>
   /** Revalidate the destination after waiting out an expiring authenticator code. */
   afterWait?: () => Promise<void>
+  /** Revalidate the destination last: after the approval, the vault read and any wait. A refusal here counts as no release. */
+  beforeRelease?: () => Promise<void>
   clock?: TotpClock
 }
 
@@ -342,6 +344,7 @@ export async function resolveSecret(vault: Vault, name: string, target: SecretTa
     try { value = await freshTotpCode(value, opts.clock, opts.afterWait) }
     catch (err) { throw err instanceof SecretError ? err : new SecretError("invalid_totp", (err as Error).message) }
   }
+  await opts.beforeRelease?.()
   // The prompt can stay open for minutes. Release only under the policy that
   // was checked, and never write a stale copy back over a newer one.
   file = loadMeta(opts.metaPath)

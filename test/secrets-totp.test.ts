@@ -139,6 +139,17 @@ describe("vault", () => {
     await expect(resolveSecret(vault, "site-otp", { kind: "browser", id: "example.com" }, { gate: approve, metaPath, clock, afterWait })).rejects.toMatchObject({ code: "target_denied" })
   })
 
+  test("the last look at the destination comes after the read and the wait, and a refusal there counts as no release", async () => {
+    const steps: string[] = []
+    const watched: Vault = { ...vault, get: async (name) => { steps.push("read"); return vault.get(name) } }
+    const clock = { now: () => 29_000, sleep: async () => { steps.push("wait") } }
+    const beforeRelease = async () => { steps.push("look"); throw new SecretError("target_denied", "moved") }
+    const before = loadMeta(metaPath).secrets["site-otp"]
+    await expect(resolveSecret(watched, "site-otp", { kind: "browser", id: "example.com" }, { gate: approve, metaPath, clock, beforeRelease })).rejects.toMatchObject({ code: "target_denied" })
+    expect(steps).toEqual(["read", "wait", "look"])
+    expect(loadMeta(metaPath).secrets["site-otp"]).toEqual(before)
+  })
+
   test("an otpauth URI is a seed even without --totp; targets are required; a bad key stores nothing", async () => {
     expect((await storeSecret(vault, "pasted", seed, { targets: ["browser:example.com"], metaPath })).kind).toBe("totp")
     await expect(storeSecret(vault, "untargeted", key, { totp: true, metaPath })).rejects.toMatchObject({ code: "invalid_target" })
