@@ -7,6 +7,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { parsePasskeyCommand } from "../cli/commands/passkey"
 import { classify } from "../cli/mcp/tiers"
+import { normalizeArgsSplit } from "../cli/normalize"
 import { Ceremonies, createPasskey, isPasskeyValue, readPasskey, signInWithPasskey, storedPasskey } from "../daemon/passkeys"
 import { inboundLogSummary, isSecretBearing, outboundLogSummary } from "../daemon/redact"
 import { resolveSecret, storeSecret, type Vault } from "../daemon/secrets"
@@ -133,6 +134,13 @@ test("command shape and model risk tiers", () => {
     for (const args of [[], ["export", "x"], ["use"], ["use", "x", "--gate", "none"], ["save", "x", "--gate", "maybe"]]) expect(() => parsePasskeyCommand(["passkey", ...args])).toThrow("exit 1")
   } finally { process.exit = exit; console.error = error }
   expect(["enroll", "save", "use", "done"].map((v) => classify("browser", "passkey", [v, "x"]).tier)).toEqual(["destructive", "destructive", "mutate", "mutate"])
+})
+
+test("--gate=touchid is the same as --gate touchid, and a flag passkey does not know is refused", () => {
+  const parse = (...args: string[]) => parsePasskeyCommand(normalizeArgsSplit(["passkey", ...args]).argv)
+  const gated = { type: "passkey", sub: "save", name: "site", gate: "touchid" }
+  for (const args of [["save", "site", "--gate", "touchid"], ["save", "site", "--gate=touchid"], ["save", "--gate=touchid", "site"]]) expect(parse(...args), args.join(" ")).toEqual(gated)
+  for (const flag of ["--gat=touchid", "--touchid", "--target"]) expect(() => parse("save", "site", flag), flag).toThrow("unknown flag")
 })
 
 // ── the extension side, against a fake chrome.webAuthenticationProxy ─────────

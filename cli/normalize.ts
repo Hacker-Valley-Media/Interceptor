@@ -128,6 +128,7 @@ const VALUE_FLAGS_BY_CMD: Record<string, string[]> = {
   skills: SKILLS, daemon: DAEMON, manifest: [],
   keepawake: POWER, idle: POWER,
   browser: ["--host", "--browser"],
+  passkey: ["--gate"],
   verify: ["--app", "--ax-text", "--contains", "--count", "--file", "--gone", "--min-bytes", "--modified-within", "--selector", "--text", "--timeout", "--url", "--window-title"],
   run: [],
 }
@@ -180,7 +181,7 @@ const BOOLEAN_FLAGS_BY_CMD: Record<string, string[]> = {
   upgrade: ["--full"], init: ["--explain", "--verbose"], research: RESEARCH_BOOL, extensions: ["--remove"], contexts: ["--clear", "--verbose"],
   skills: SKILLS_BOOL, daemon: [], manifest: [],
   keepawake: POWER_BOOL, idle: POWER_BOOL,
-  browser: [],
+  browser: [], passkey: [],
   verify: [], run: ["--full", "--keep-going"],
 }
 
