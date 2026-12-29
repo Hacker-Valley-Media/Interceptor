@@ -290,8 +290,64 @@ export async function moveNamedGroupToWindow(label: string, windowId: number): P
   })
 }
 
+// --- Popup windows ---------------------------------------------------------
+// A tab opened by a grouped tab joins its group, but Chrome allows no groups in
+// a popup window. Without this, the login window a "Sign in with ..." button
+// opens is refused as not managed. A popup belongs to the group of the tab that
+// opened it ("" = the default group) for as long as it stays a popup: a person
+// who turns it into a normal tab has taken it over.
+const SESSION_POPUPS_KEY = "popupOwners"
+let popupOwners: Promise<Map<number, string>> | undefined
+
+function loadPopupOwners(): Promise<Map<number, string>> {
+  return popupOwners ??= (async () => {
+    const stored = await sessionArea()?.get(SESSION_POPUPS_KEY).catch(() => undefined) as Record<string, unknown> | undefined
+    return new Map(Object.entries((stored?.[SESSION_POPUPS_KEY] ?? {}) as Record<string, string>).map(([id, label]) => [Number(id), label]))
+  })()
+}
+
+async function savePopupOwners(owners: Map<number, string>): Promise<void> {
+  await sessionArea()?.set({ [SESSION_POPUPS_KEY]: Object.fromEntries(owners) }).catch(() => undefined)
+}
+
+/** The group label a popup belongs to ("" = the default group), or undefined for any other tab. */
+export async function popupOwner(tabId: number): Promise<string | undefined> {
+  const owner = (await loadPopupOwners()).get(tabId)
+  if (owner === undefined) return undefined
+  // Also true when the tab or its window cannot be read, so doubt ends ownership.
+  if (!(await isTabInNormalWindow(tabId))) return owner
+  await forgetPopup(tabId)
+  return undefined
+}
+
+export async function popupsOf(label: string): Promise<number[]> {
+  const ids = [...(await loadPopupOwners()).keys()]
+  const owners = await Promise.all(ids.map(popupOwner))
+  return ids.filter((_, i) => owners[i] === label)
+}
+
+export async function adoptPopup(tabId: number, openerTabId: number): Promise<void> {
+  if (await isTabInNormalWindow(tabId)) return
+  const opener = await chrome.tabs.get(openerTabId).catch(() => null)
+  if (!opener) return
+  await hydrateNamedGroups()
+  if (interceptorGroupId === null) await ensureInterceptorGroup()
+  const owner = opener.groupId !== -1 && opener.groupId === interceptorGroupId
+    ? "" : labelForGroupId(opener.groupId) ?? await popupOwner(openerTabId)
+  if (owner === undefined) return
+  const owners = await loadPopupOwners()
+  owners.set(tabId, owner)
+  await savePopupOwners(owners)
+}
+
+async function forgetPopup(tabId: number): Promise<void> {
+  const owners = await loadPopupOwners()
+  if (owners.delete(tabId)) await savePopupOwners(owners)
+}
+
 export async function isTabInNamedGroup(tabId: number, label: string): Promise<boolean> {
   if (!hasTabGroupApi()) return true
+  if (await popupOwner(tabId) === label) return true
   const groupId = await ensureNamedGroup(label)
   if (groupId === -1) return false
   const tab = await chrome.tabs.get(tabId)
@@ -301,6 +357,7 @@ export async function isTabInNamedGroup(tabId: number, label: string): Promise<b
 /** Membership in the default brand group OR any registered named group. */
 export async function isTabInAnyManagedGroup(tabId: number): Promise<boolean> {
   if (!hasTabGroupApi()) return true
+  if (await popupOwner(tabId) !== undefined) return true
   const tab = await chrome.tabs.get(tabId)
   if (interceptorGroupId === null) await ensureInterceptorGroup()
   if (interceptorGroupId !== null && tab.groupId === interceptorGroupId) return true
@@ -510,7 +567,9 @@ export async function verifyTabUrl(tabId: number, expectedUrl?: string): Promise
 
 export function registerTabGroupListeners(): void {
   if (!hasTabGroupApi()) return
+  chrome.webNavigation?.onCreatedNavigationTarget?.addListener((opened) => { void adoptPopup(opened.tabId, opened.sourceTabId) })
   chrome.tabs.onRemoved.addListener(async (_removedTabId) => {
+    void forgetPopup(_removedTabId)
     if (transferringTabs.delete(_removedTabId)) await persistNamedGroups()
     if (interceptorGroupId === null) return
     try {
