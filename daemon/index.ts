@@ -1,10 +1,11 @@
 import {
   unlinkSync, existsSync, appendFileSync, statSync, readFileSync, writeFileSync,
-  mkdirSync, openSync, writeSync, closeSync, renameSync,
+  mkdirSync, openSync, readSync, writeSync, closeSync, renameSync,
 } from "node:fs"
 import { spawn, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { dirname } from "node:path"
+import { homedir } from "node:os"
+import { dirname, join } from "node:path"
 import { validateBinarySinkPath, binarySinkIntegrityError } from "./binary-sink"
 import { osClick, osKey, osType, osMove, generateBezierPath, translateCoords } from "./os-input-loader"
 import { BACKGROUND_OS_ACTIONS, confirmDelivery, deliverInBackground, deliverInOwnWindow, type BackgroundTarget } from "./os-background"
@@ -21,8 +22,11 @@ import {
   updateSessionMeta,
 } from "../shared/monitor-artifacts"
 import { applyDefaultContext, chooseOutboundTransport, isRelayPing, MAX_RESPONSE_CHARS, relaySlotAfterClose, responseCapFor, truncateResponse, validateContextRouting } from "./outbound-routing"
-import { claimContextId, describeContexts, recordExtensionIdentity, type ContextSocket } from "./context-registration"
-import { extensionIdFromOrigin, installTypeLabel, isAllowedWsOrigin } from "../shared/extension-identity"
+import { interceptorCli, runSetup } from "./setup"
+import { APP_CONTEXT_PREFIX } from "../shared/cdp-app"
+import { SETUP_APP_IDS, type SetupWord } from "../shared/setup-apps"
+import { claimContextId, describeContexts, isSafariHandler, ProvenNames, recordExtensionIdentity, type ContextSocket } from "./context-registration"
+import { extensionIdFromOrigin, installTypeLabel, isAllowedWsOrigin, isOwnExtensionOrigin } from "../shared/extension-identity"
 import { bridgePidPath, bridgeSocketPath } from "../shared/bridge-paths"
 import { failPendingBridgeRequests, formatBridgeUnavailableError, getBridgeRecoveryActions, getBridgeRecoveryLayout } from "./bridge-recovery"
 import { consoleUser, currentUserName, probeGuiSession, type BridgeLaunchOpts } from "../shared/gui-session"
@@ -37,13 +41,13 @@ import {callNativeRegistration} from './native-registration'
 import {bindNativeSecretTarget,bindMacAuthDialogTarget,bindNativeAuthDialogTarget} from './native-secret-delivery'
 import { macosAction, isDesktopActionType } from "../shared/desktop-contract"
 import { captureSpinSample, spinWatchdogStep, SPIN_EXIT_TICKS, type SpinWatchdogState } from "./spin-watchdog"
-import { cleanupOwnedRuntimeFiles, clearDaemonRuntimeFiles, constantTimeTokenEquals, decideDaemonStartupRole, decideSingletonGate, defaultLifecycleDeps, generateShutdownToken, parseDaemonPidFile, readLockFile, readPidState, spawnDetachedStandaloneDaemon, writeLockFile } from "./lifecycle"
+import { browserProof, cleanupOwnedRuntimeFiles, clearDaemonRuntimeFiles, constantTimeTokenEquals, decideDaemonStartupRole, decideSingletonGate, defaultLifecycleDeps, generateShutdownToken, parseDaemonPidFile, readLockFile, readPidState, spawnDetachedStandaloneDaemon, writeLockFile, wsCommandToken } from "./lifecycle"
 import { DAEMON_HEALTH_SERVICE, LEGACY_HEALTH_BODY, probeDaemonHealth } from "../shared/daemon-health"
 import { assertNoInstallMaintenance } from "../shared/install-maintenance"
 import { VERSION } from "../cli/version"
 import { handleMacroOp, CLI_MACRO_OPS } from "./macro-ops"
 import { MacroRuns } from "./macro-runs"
-import { actionLogSummary, inboundLogSummary, outboundLogSummary, isSecretBearing } from "./redact"
+import { actionLogSummary, inboundLogSummary, outboundLogSummary, isSecretBearing, keyForLog } from "./redact"
 import * as secrets from "./secrets"
 import {desktopSecretActionError,desktopSecretResultError} from "../shared/desktop-secret-validation"
 import * as browserCreds from "./browser-creds"
@@ -427,16 +431,45 @@ function bridgeCall(action: Record<string, unknown>, timeoutMs = REQUEST_TIMEOUT
   })
 }
 
+/** Names that were asked for by a browser that could not prove itself while they belong to one that did. */
+const refusedNames = new Set<string>()
+
+function checkRouting(contextId?: string, fromDefault = false) {
+  const checked = validateContextRouting({
+    contextId,
+    fromDefault,
+    connectedContexts: [...extensionWsMap.keys()],
+    nativeRelayAvailable: !!nativeRelaySocket,
+    cdpContexts: cdpManager.contextIds(),
+    iosContexts: iosManager.contextIds(),
+    onlyByName: provenNames.known ? [...extensionWsMap].filter(([, ws]) => !ws.__proven).map(([id]) => id) : [],
+  })
+  if (!checked.ok && contextId && refusedNames.has(contextId)) checked.error += "; a browser asked for this name and could not prove that it runs Interceptor's extension: reload or update the extension there"
+  return checked
+}
+
+/** The connection that a browser command with this context goes to. */
+type BrowserLink = { contextId?: string; socket: object; proven: boolean }
+function browserLink(contextId?: string): BrowserLink | undefined {
+  const ws = resolveExtensionWs(contextId)
+  if (ws) return { contextId, socket: ws, proven: ws.__proven === true }
+  if (nativeRelaySocket) return { contextId, socket: nativeRelaySocket, proven: isOwnExtensionOrigin(nativeRelayOrigin) }
+  if (!STANDALONE && stdinAlive) return { contextId, socket: process.stdin, proven: isOwnExtensionOrigin(nativeCallerOrigin()) }
+  return undefined
+}
+const BROWSER_CHANGED = "the browser that said which page it shows is not connected any more; nothing was sent, run the command again"
+const sameBrowser = (link: BrowserLink): boolean => browserLink(link.contextId)?.socket === link.socket
+/** What the person is told before a saved value goes to a browser that could not prove itself. Anybody can choose a name. */
+function doubtAbout(link: BrowserLink): string | undefined {
+  if (link.proven) return undefined
+  const name = ((link.socket as ContextSocket).__contextId ?? "unnamed").replace(/[^\w .:@-]/g, "?").slice(0, 40)
+  return `The browser "${name}" could not prove that it runs Interceptor's extension, so it may not really show that page.`
+}
+
 /** Ask the extension (one tab) and await its result as a promise. */
 function extensionCall(action: Record<string, unknown>, contextId?: string, tabId?: number, timeoutMs = 15_000, osRoute?: OsRoute): Promise<DaemonResult> {
   return new Promise((resolve) => {
-    const validation = validateContextRouting({
-      contextId,
-      connectedContexts: [...extensionWsMap.keys()],
-      nativeRelayAvailable: !!nativeRelaySocket,
-      cdpContexts: cdpManager.contextIds(),
-      iosContexts: iosManager.contextIds(),
-    })
+    const validation = checkRouting(contextId)
     if (!validation.ok) { resolve({ success: false, code: validation.code, error: validation.error }); return }
     const id = crypto.randomUUID()
     const timer = setTimeout(() => { pendingRequests.delete(id); resolve({ success: false, error: "timeout" }) }, timeoutMs)
@@ -453,6 +486,7 @@ function extensionCall(action: Record<string, unknown>, contextId?: string, tabI
       startTime: Date.now(),
       actionType: String(action.type ?? "unknown"),
       sensitiveText: osRoute?.sensitiveText,
+      link: osRoute?.link,
       osRoute,
     })
     void sendBrowserRequest(id, action, tabId, contextId)
@@ -460,17 +494,10 @@ function extensionCall(action: Record<string, unknown>, contextId?: string, tabI
 }
 
 /** The extension dispatch tail: context validation, timeout, pending entry, send. */
-function dispatchToExtension(id: string, request: CliRequest, socket: Bun.Socket<undefined>, actionType: string, sensitiveText?: string): void {
+function dispatchToExtension(id: string, request: CliRequest, socket: Bun.Socket<undefined>, actionType: string, sensitiveText?: string, link?: BrowserLink): void {
   const routed = applyDefaultContext(request.contextId, request.defaultContextId, [...extensionWsMap.keys()])
   request.contextId = routed.contextId
-  const contextValidation = validateContextRouting({
-    contextId: request.contextId,
-    fromDefault: routed.fromDefault,
-    connectedContexts: [...extensionWsMap.keys()],
-    nativeRelayAvailable: !!nativeRelaySocket,
-    cdpContexts: cdpManager.contextIds(),
-    iosContexts: iosManager.contextIds(),
-  })
+  const contextValidation = checkRouting(routed.contextId, routed.fromDefault)
   if (!contextValidation.ok) {
     socketWriteFramed(socket, JSON.stringify({ id, result: { success: false, code: contextValidation.code, error: contextValidation.error } }))
     return
@@ -494,6 +521,7 @@ function dispatchToExtension(id: string, request: CliRequest, socket: Bun.Socket
     startTime: Date.now(),
     actionType,
     sensitiveText,
+    link,
   })
 
   void sendBrowserRequest(id, request.action as Record<string, unknown>, request.tabId, request.contextId)
@@ -522,10 +550,17 @@ async function sendBrowserRequest(id: string, original: Record<string, unknown>,
       const pending = pendingRequests.get(id)
       if (pending) pending.osRequested = type === "scene_click" && action.os === true
       if (pending && type !== "capabilities" && type !== "os_move" && op.available) {
-        pending.osRoute = { action, contextId, sensitiveText: pending.sensitiveText, ...pending.osRoute }
+        pending.osRoute = { action, contextId, sensitiveText: pending.sensitiveText, link: pending.link, ...pending.osRoute }
       }
     }
-    if (pendingRequests.has(id)) sendNativeMessage({ id, action, tabId }, contextId)
+    const pending = pendingRequests.get(id)
+    if (!pending) return
+    if (pending.link && !(pending.link.contextId === contextId && sameBrowser(pending.link))) {
+      handleNativeMessage({ id, result: { success: false, code: "target_gone", error: BROWSER_CHANGED } })
+      return
+    }
+    pending.asked = { action, contextId }
+    sendNativeMessage({ id, action, tabId }, contextId)
   } catch (error) {
     handleNativeMessage({ id, result: { success: false, error: `OS input qualification failed before delivery: ${String(error)}` } })
   }
@@ -750,8 +785,8 @@ function parseAppsList(data: unknown): Array<{ pid: number; name: string; bundle
     .map(row => ({ pid: row.pid, name: row.name, bundleId: typeof row.bundleId === "string" ? row.bundleId : "" }))
 }
 
-/** Where a delivery lands, for the per-secret allowlist. */
-async function targetForAction(action: Record<string, unknown>, actionType: string, request: CliRequest): Promise<secrets.SecretTarget> {
+/** Where a delivery lands, for the per-secret allowlist. A browser says itself which page it shows, so `link` is who said it. */
+async function targetForAction(action: Record<string, unknown>, actionType: string, request: CliRequest): Promise<secrets.SecretTarget & { link?: BrowserLink }> {
   switch (actionType) {
     case "macos_sudo": return { kind: "sudo" }
     case "macos_authdialog": return { kind: "macos", id: "com.apple.SecurityAgent" }
@@ -782,12 +817,13 @@ async function targetForAction(action: Record<string, unknown>, actionType: stri
       const probe: Record<string, unknown> = { type: "page_info" }
       for (const k of ["group", "groupSoft", "groupColor"]) if (action[k] !== undefined) probe[k] = action[k]
       const { contextId } = applyDefaultContext(request.contextId, request.defaultContextId, [...extensionWsMap.keys()])
+      const link = browserLink(contextId)
       const info = await extensionCall(probe, contextId, request.tabId)
       const url = (info.data as { url?: unknown } | undefined)?.url
       if (!info.success || typeof url !== "string") throw new Error(`could not read the page URL for the target check: ${info.error ?? "no url"}`)
       let host = ""
       try { host = new URL(url).hostname } catch {}
-      return { kind: "browser", id: host || url }
+      return { kind: "browser", id: host || url, link }
     }
     default:
       return { kind: "ios" }
@@ -804,7 +840,7 @@ async function deliverWithSecret(id: string, action: Record<string, unknown>, re
   if (literal.length > 0) { reply({ success: false, error: "--secret and literal text are mutually exclusive" }); return }
   const session = sessionLabel(action)
 
-  let target: secrets.SecretTarget
+  let target: secrets.SecretTarget & { link?: BrowserLink }
   let nativeBinding: Awaited<ReturnType<typeof bindNativeSecretTarget>> | undefined
   let macDialogBinding: Awaited<ReturnType<typeof bindMacAuthDialogTarget>> | undefined
   let iosBeforeRead: (() => Promise<void>) | undefined
@@ -828,9 +864,11 @@ async function deliverWithSecret(id: string, action: Record<string, unknown>, re
   }
   catch (err) { reply({ success: false, error: (err as Error).message,code:(err as {code?:string}).code }); return }
 
+  const { link } = target
+  const browserBeforeRead = link && (async () => { if (!sameBrowser(link)) throw Object.assign(new Error(BROWSER_CHANGED), { code: "target_gone" }) })
   let value: string
   try {
-    const res = await secrets.resolveSecret(await activeVault(), name, target, { gate: gateViaBridge, session, beforeRead:macDialogBinding?.beforeRead??nativeBinding?.beforeRead??iosBeforeRead })
+    const res = await secrets.resolveSecret(await activeVault(), name, target, { gate: gateViaBridge, session, doubt: link && doubtAbout(link), beforeRead:macDialogBinding?.beforeRead??nativeBinding?.beforeRead??iosBeforeRead??browserBeforeRead })
     value = res.value
     emitEvent("secret_release", { requestId: id, name, target: secrets.describeTarget(target), action: actionType, outcome: "released", gated: res.gated })
   } catch (err) {
@@ -840,7 +878,7 @@ async function deliverWithSecret(id: string, action: Record<string, unknown>, re
     return
   }
 
-  await deliverResolvedValue(id, action, request, socket, actionType, value, ["secret"])
+  await deliverResolvedValue(id, action, request, socket, actionType, value, ["secret"], link)
 }
 
 /**
@@ -850,7 +888,7 @@ async function deliverWithSecret(id: string, action: Record<string, unknown>, re
  * source markers to remove from the outgoing action (e.g. "secret",
  * "browserLogin").
  */
-async function deliverResolvedValue(id: string, action: Record<string, unknown>, request: CliRequest, socket: Bun.Socket<undefined>, actionType: string, value: string, stripFields: string[]): Promise<void> {
+async function deliverResolvedValue(id: string, action: Record<string, unknown>, request: CliRequest, socket: Bun.Socket<undefined>, actionType: string, value: string, stripFields: string[], link?: BrowserLink): Promise<void> {
   const reply = (result: DaemonResult) => socketWriteFramed(socket, JSON.stringify({ id, result }))
   const delivered: Record<string, unknown> = { ...action, sensitive: true }
   for (const f of stripFields) delete delivered[f]
@@ -867,16 +905,16 @@ async function deliverResolvedValue(id: string, action: Record<string, unknown>,
       return
     case "input_text":
       delivered.text = value
-      dispatchToExtension(id, { ...request, action: delivered }, socket, actionType)
+      dispatchToExtension(id, { ...request, action: delivered }, socket, actionType, undefined, link)
       return
     case "find_and_type":
       delivered.inputText = value
-      dispatchToExtension(id, { ...request, action: delivered }, socket, actionType)
+      dispatchToExtension(id, { ...request, action: delivered }, socket, actionType, undefined, link)
       return
     case "os_type":
       // The extension only focuses the target; the text is posted by the
       // daemon from the pending entry, so the value never leaves this process.
-      dispatchToExtension(id, { ...request, action: delivered }, socket, actionType, value)
+      dispatchToExtension(id, { ...request, action: delivered }, socket, actionType, value, link)
       return
     case "ios_type":
     case "ios_keys":
@@ -916,10 +954,12 @@ async function deliverWithBrowserLogin(id: string, action: Record<string, unknow
   // Bind the fill to the live page. The delivery target derivation already
   // resolves the tab's host for the browser surface.
   let pageHost = ""
+  let link: BrowserLink | undefined
   try {
     const target = await targetForAction(action, actionType, request)
     if (target.kind !== "browser") { reply({ success: false, error: "--browser-login only fills browser fields" }); return }
     pageHost = (target.id ?? "").toLowerCase()
+    link = target.link
   } catch (err) { reply({ success: false, error: (err as Error).message }); return }
 
   if (!browserCreds.hostMatches(pageHost, host)) {
@@ -927,6 +967,17 @@ async function deliverWithBrowserLogin(id: string, action: Record<string, unknow
     reply({ success: false, error: `--browser-login host '${host}' does not match the current page host '${pageHost}'`, code: "host_mismatch" })
     return
   }
+
+  const doubt = link && doubtAbout(link)
+  if (doubt) {
+    const res = await gateViaBridge({ reason: `Interceptor: fill the saved login for ${host}. ${doubt}`, policy: "any", reuseSeconds: 0 })
+    if (!res.ok) {
+      emitEvent("browser_login", { requestId: id, host, pageHost, field, browser: browserKey, action: actionType, outcome: "denied", code: "gate_denied" })
+      reply({ success: false, error: `${doubt} The person has to approve it: ${res.error}`, code: "gate_denied" })
+      return
+    }
+  }
+  if (link && !sameBrowser(link)) { reply({ success: false, error: BROWSER_CHANGED, code: "target_gone" }); return }
 
   let value: string
   let resolvedOrigin: string
@@ -957,16 +1008,35 @@ async function deliverWithBrowserLogin(id: string, action: Record<string, unknow
   }
 
   emitEvent("browser_login", { requestId: id, host, pageHost, field, browser: resolvedBrowser, action: actionType, outcome: "released" })
-  await deliverResolvedValue(id, action, request, socket, actionType, value, ["browserLogin"])
+  await deliverResolvedValue(id, action, request, socket, actionType, value, ["browserLogin"], link)
 }
 
 // Start bridge connection on daemon startup
 if (process.platform === "darwin") setTimeout(() => connectBridge(), 500)
 
+// True only after this process wins the singleton gate below: the runtime
+// files (socket, pid, lock) describe the gate winner, so only the winner may
+// write, restore, or remove them.
+let ownsRuntimeFiles = false
+
 function log(msg: string) {
   const mode = process.argv.includes("--standalone") ? "standalone" : "native-messaging"
   const line = `[${new Date().toISOString()} pid:${process.pid} mode:${mode}] ${msg}\n`
   try { appendFileSync(LOG_PATH, line) } catch {}
+  if (ownsRuntimeFiles) limitLog(EVENTS_MAX_SIZE / 2)
+}
+
+/** Over the limit, only the last `keep` bytes stay. For the owner alone: every browser's native host appends to the same file. */
+function limitLog(keep: number) {
+  try {
+    const { size } = statSync(LOG_PATH)
+    if (size <= EVENTS_MAX_SIZE) return
+    const tail = Buffer.alloc(keep)
+    const fd = openSync(LOG_PATH, "r")
+    let read = 0
+    try { read = readSync(fd, tail, 0, keep, size - keep) } finally { closeSync(fd) }
+    writeFileSync(LOG_PATH, tail.subarray(tail.indexOf("\n") + 1, read))
+  } catch {}
 }
 
 /** Whether these events are what a person does while a macro is recorded. The page's recorder says so with each one, the Mac's with its first, and after a restart the saved session does. */
@@ -1271,10 +1341,6 @@ await bootstrapDaemonRole()
 // Losing this race is fatal: exit instead of becoming a second, extension-less singleton.
 let wsServer: ReturnType<typeof Bun.serve> | null = null
 let wsBindError: Error | null = null
-// True only after this process wins the singleton gate below: the runtime
-// files (socket, pid, lock) describe the gate winner, so only the winner may
-// write, restore, or remove them.
-let ownsRuntimeFiles = false
 let shuttingDown = false
 try {
   assertNoInstallMaintenance()
@@ -1292,8 +1358,10 @@ if (singletonGate.action === "exit") {
   log(`ws port ${WS_PORT} already held by another daemon — ${singletonGate.reason}${wsBindError ? ` (${wsBindError.message})` : ""}`)
   process.exit(singletonGate.exitCode)
 }
-log(`ws server listening on 127.0.0.1:${WS_PORT}`)
+// Begun anew, not cut: what an older version wrote there can hold typed text.
+limitLog(0)
 ownsRuntimeFiles = true
+log(`ws server listening on 127.0.0.1:${WS_PORT}`)
 
 // Write lock file — metadata record of this instance, read by `interceptor
 // diagnose` for binary-mismatch detection. Written only after winning the
@@ -1312,6 +1380,13 @@ const daemonIdentity = {
   shutdownProtocolVersion: 1 as const,
   shutdownToken: generateShutdownToken(),
 }
+const WS_COMMAND_TOKEN = wsCommandToken(daemonIdentity.shutdownToken)
+const BROWSER_PROOF = browserProof(daemonIdentity.shutdownToken)
+/**
+ * The answer to an extension's ping. The native host runs as the browsing user, so it is how the extension learns this
+ * user's WebSocket port (shared/platform.ts derivePorts), and what it shows there to prove itself.
+ */
+const pongFor = (origin: string | undefined): string => JSON.stringify({ type: "pong", wsPort: WS_PORT, ...(isOwnExtensionOrigin(origin) ? { proof: BROWSER_PROOF } : {}) })
 try {
   writeLockFile(LOCK_PATH, daemonIdentity)
 } catch (error) {
@@ -1329,15 +1404,23 @@ type PendingRequest = {
   // issue #244: a resolved secret for os_type stays here, never in the extension
   // round trip, and is dropped with the entry.
   sensitiveText?: string
+  /** Set for a saved value: it goes to this connection or nowhere. */
+  link?: BrowserLink
   osRoute?: OsRoute
   osDelivering?: boolean
   osRequested?: boolean
   socket: { write: (data: Buffer | string) => number; readonly remoteAddress: string }
   startTime: number
   actionType: string
+  /** What was sent on, once it was. */
+  asked?: { action: Record<string, unknown>; contextId?: string }
 }
 
 const pendingRequests = new Map<string, PendingRequest>()
+
+/** Whether a command of this type was sent on and has no answer yet. */
+const waitsFor = (type: string, matches: (asked: NonNullable<PendingRequest["asked"]>) => boolean): boolean =>
+  [...pendingRequests.values()].some(({ asked }) => asked?.action.type === type && matches(asked))
 
 const socketBuffers = new Map<object, Buffer>()
 
@@ -1390,23 +1473,23 @@ function processStdinBuffer() {
     try {
       const msg = JSON.parse(jsonBuf.toString("utf-8"))
       log(`received: ${inboundLogSummary(msg)}`)
-      handleNativeMessage(msg)
+      // Like a relay's, answered where it came from: the proof in it is for this caller alone.
+      if (isRelayPing(msg)) { writeNativeStdio(pongFor(nativeCallerOrigin())); emitEvent("keepalive_ping") }
+      else handleNativeMessage(msg)
     } catch (err) {
       log(`json parse error: ${(err as Error).message}`)
     }
   }
 }
 
-function handleNativeMessage(msg: { id?: string; type?: string; [key: string]: unknown }) {
-  if (msg.type === "ping") {
-    log("received ping, sending pong")
-    // The native host runs as the browsing user, so its pong is how the
-    // extension learns this user's WebSocket port (shared/platform.ts derivePorts).
-    sendNativeMessage({ type: "pong", wsPort: WS_PORT })
-    emitEvent("keepalive_ping")
-    return
-  }
+function writeNativeStdio(json: string): void {
+  const encoded = Buffer.from(json, "utf-8")
+  const header = Buffer.alloc(4)
+  header.writeUInt32LE(encoded.byteLength, 0)
+  process.stdout.write(Buffer.concat([header, encoded]))
+}
 
+function handleNativeMessage(msg: { id?: string; type?: string; [key: string]: unknown }) {
   if (msg.type === "event") {
     const eventName = msg.event as string || "extension_event"
     const eventPayload = { ...msg } as Record<string, unknown>
@@ -1489,10 +1572,21 @@ function handleNativeMessage(msg: { id?: string; type?: string; [key: string]: u
 }
 
 const extensionWsMap = new Map<string, ContextSocket>()
+const provenNames = new ProvenNames(join(process.env.INTERCEPTOR_DATA_DIR || join(homedir(), ".interceptor"), "browsers.json"), log)
 
 // Macro runs execute in `interceptor macro run` processes; the daemon keeps their rows.
 const macroRuns = new MacroRuns()
 const macroDeps = { runs: macroRuns }
+
+/**
+ * The answer to a request of a macro run that was asleep until another run took its tab group: it would act on that
+ * run's page. An id this daemon does not know, as after a restart, is served.
+ */
+function lateMacroRequest(request: { macroRun?: unknown }): DaemonResult | undefined {
+  if (typeof request.macroRun !== "string" || !macroRuns.get(request.macroRun)?.replaced) return undefined
+  log(`request refused: another macro run has the tab group of run ${request.macroRun}`)
+  return { success: false, code: "macro_run_replaced", error: "another macro run has this tab group now; this request was not sent" }
+}
 // Runtime Agent surface: per-agent metadata for `macos runtime status`.
 // The agent's ws is stored in extensionWsMap under its runtime:<app> contextId so the
 // normal verb-routing / contexts / disambiguation paths work unchanged; this map
@@ -1510,7 +1604,7 @@ function nativeExtensionId(): string | undefined {
 const wsOutboundQueues = new Map<string, string[]>()
 const WS_QUEUE_CAP = 50
 
-function resolveExtensionWs(contextId?: string): { send: (data: string) => void } | null {
+function resolveExtensionWs(contextId?: string): ContextSocket | null {
   if (contextId) return extensionWsMap.get(contextId) ?? null
   if (extensionWsMap.size === 1) return [...extensionWsMap.values()][0]
   return null
@@ -1542,6 +1636,7 @@ const cdpManager = new CdpManager({
     socket?.close?.(1000, "app context detached")
   },
   mv2ExtensionDir: resolveMv2ExtDir,
+  browserProof: BROWSER_PROOF,
 })
 
 // iOS device surface: our own on-device InterceptorRunner (XCUITest)
@@ -1616,12 +1711,13 @@ const iosDevManager = new IosDevServiceManager({
 function drainWsOutboundQueue(ctxId: string): void {
   const ws = extensionWsMap.get(ctxId)
   if (!ws) return
-  for (const key of [ctxId, "default"]) {
+  // What was sent to no browser by name waits for one that would have been chosen (checkRouting).
+  for (const key of ws.__proven || !provenNames.known ? [ctxId, "default"] : [ctxId]) {
     const queue = wsOutboundQueues.get(key)
     if (!queue) continue
     while (queue.length > 0) {
       const msg = queue.shift()!
-      log(`draining queued ws message [${key}]: ${(() => { try { return outboundLogSummary(JSON.parse(msg)).slice(0, 100) } catch { return msg.slice(0, 100) } })()}`)
+      log(`draining queued ws message [${key}]: ${(() => { try { return outboundLogSummary(JSON.parse(msg)).slice(0, 100) } catch { return "not JSON" } })()}`)
       try { ws.send(msg) } catch (err) { log(`ws drain error: ${(err as Error).message}`) }
     }
     wsOutboundQueues.delete(key)
@@ -1680,11 +1776,7 @@ function sendNativeMessage(msg: unknown, contextId?: string): void {
   if (preferred === "native" && !STANDALONE && stdinAlive) {
     if (failOversizedNativeMessage("native stdio")) return
     log(`forwarding via runtime agent: ${outboundLogSummary(msg)}`)
-    const encoded = Buffer.from(json, "utf-8")
-    const header = Buffer.alloc(4)
-    header.writeUInt32LE(encoded.byteLength, 0)
-    const combined = Buffer.concat([header, encoded])
-    process.stdout.write(combined)
+    writeNativeStdio(json)
     return
   }
 
@@ -1714,11 +1806,7 @@ function sendNativeMessage(msg: unknown, contextId?: string): void {
   if (!STANDALONE && stdinAlive) {
     if (failOversizedNativeMessage("fallback native stdio")) return
     log(`fallback via runtime agent: ${outboundLogSummary(msg)}`)
-    const encoded = Buffer.from(json, "utf-8")
-    const header = Buffer.alloc(4)
-    header.writeUInt32LE(encoded.byteLength, 0)
-    const combined = Buffer.concat([header, encoded])
-    process.stdout.write(combined)
+    writeNativeStdio(json)
     return
   }
 
@@ -1801,6 +1889,12 @@ function handleBinarySinkOpen(
   const validated = validateBinarySinkPath(request.path)
   if (!validated.path) {
     sendWsResult(ws, id, { success: false, error: validated.error || "invalid path" })
+    return true
+  }
+
+  // The sink writes wherever this account can, so only to the file that a save which still runs was asked for.
+  if (!waitsFor("binary_sink_save", ({ action }) => action.out === request.path)) {
+    sendWsResult(ws, id, { success: false, code: "permission_denied", error: "binary_sink_open: no running save asked for this file" })
     return true
   }
 
@@ -1954,7 +2048,7 @@ function handleBinarySinkFrame(ws: { send: (data: string) => unknown }, raw: Buf
 }
 
 // What a trusted browser action needs in order to be sent again.
-type OsRoute = { action: Record<string, unknown>; contextId?: string; sensitiveText?: string; retried?: boolean }
+type OsRoute = { action: Record<string, unknown>; contextId?: string; sensitiveText?: string; link?: BrowserLink; retried?: boolean }
 
 // Calls the daemon makes for a request that already passed the extension's
 // group gate. They are not the caller's: they never change its stored target.
@@ -2034,7 +2128,7 @@ async function handleOsAction(
       const key = action.key as string
       const modifiers = (action.modifiers as string[]) || []
       if (!key) return { success: false, error: "os_key requires key" }
-      log(`[${id.slice(0, 8)}] os_key ${modifiers.join("+")}${modifiers.length ? "+" : ""}${key}`)
+      log(`[${id.slice(0, 8)}] os_key ${[...modifiers, key].map(keyForLog).join("+")}`)
       const result = await osKey(key, modifiers)
       emitEvent("os_action", { requestId: id, action: "os_key", duration: Date.now() - startTime, success: result.success })
       return result
@@ -2043,8 +2137,7 @@ async function handleOsAction(
     case "os_type": {
       const text = action.text as string
       if (!text) return { success: false, error: "os_type requires text" }
-      if (action.sensitive === true) log(`[${id.slice(0, 8)}] os_type (sensitive, ${text.length} chars)`)
-      else log(`[${id.slice(0, 8)}] os_type "${text.slice(0, 50)}"`)
+      log(`[${id.slice(0, 8)}] os_type <redacted>`)
       const result = await osType(text)
       emitEvent("os_action", { requestId: id, action: "os_type", duration: Date.now() - startTime, success: result.success })
       return result
@@ -2077,6 +2170,7 @@ const socketHandlers: Bun.SocketHandler<undefined> = {
         log("cli connected via socket")
       },
       data(socket: Bun.Socket<undefined>, raw: Buffer<ArrayBufferLike>) {
+        if ((socket as any).__framingBroken) return
         let buf = Buffer.concat([socketBuffers.get(socket) || Buffer.alloc(0), Buffer.from(raw)])
 
         while (buf.length >= 4) {
@@ -2084,8 +2178,10 @@ const socketHandlers: Bun.SocketHandler<undefined> = {
           if (msgLen === 0 || msgLen > MAX_UPLOAD_FRAME_BYTES) {
             // Oversized/corrupt frame. Recover the request id from the buffered
             // prefix — it sits at the front of the JSON ({"id":"…","action":…}) —
-            // so the CLI gets an honest error instead of a silent 15s timeout,
-            // then drop the buffer.
+            // so the CLI gets an honest error instead of a silent 15s timeout.
+            // Where the next frame begins is not known any more, so nothing else
+            // is read from this connection and it is closed. A command gets a
+            // moment to read its answer; a relay is replaced as soon as it is gone.
             let recoveredId: string | undefined
             try {
               const prefix = buf.subarray(4, Math.min(buf.length, 4 + 256)).toString("utf-8")
@@ -2096,6 +2192,8 @@ const socketHandlers: Bun.SocketHandler<undefined> = {
             if (recoveredId) {
               socketWriteFramed(socket, JSON.stringify({ id: recoveredId, result: { success: false, error: `payload too large: ${msgLen} bytes exceeds transport limit ${MAX_UPLOAD_FRAME_BYTES} — split the upload or use a smaller file` } }))
             }
+            ;(socket as any).__framingBroken = true
+            setTimeout(() => socket.end(), recoveredId && !(socket as any).__nativeRelay ? 1000 : 0)
             buf = Buffer.alloc(0)
             break
           }
@@ -2104,7 +2202,7 @@ const socketHandlers: Bun.SocketHandler<undefined> = {
           const jsonBuf = buf.subarray(4, 4 + msgLen)
           buf = buf.subarray(4 + msgLen)
 
-          let request: { id?: string; action?: unknown; tabId?: number; contextId?: string; type?: string; vaultToken?: unknown }
+          let request: { id?: string; action?: unknown; tabId?: number; contextId?: string; type?: string; vaultToken?: unknown; macroRun?: unknown }
           try {
             request = JSON.parse(jsonBuf.toString("utf-8"))
           } catch {
@@ -2121,6 +2219,7 @@ const socketHandlers: Bun.SocketHandler<undefined> = {
             nativeRelaySocket = socket
             const origin = (request as { origin?: unknown }).origin
             nativeRelayOrigin = typeof origin === "string" ? origin : undefined
+            ;(socket as any).__relayOrigin = nativeRelayOrigin
             log(`native relay registered via IPC socket${nativeRelayOrigin ? ` (origin ${nativeRelayOrigin})` : ""}`)
             continue
           }
@@ -2132,11 +2231,8 @@ const socketHandlers: Bun.SocketHandler<undefined> = {
             // relay-slot routing state (a superseded slot starved pongs and
             // forced endless 15s-timeout reconnects).
             if (isRelayPing(request)) {
-              // The pong carries this user's WebSocket port on both paths (the
-              // relay here, the in-process host in handleNativeMessage): it is
-              // how the extension learns which per-user daemon it belongs to.
               log(`received ping (relay), sending pong to origin (wsPort ${WS_PORT})`)
-              socketWriteFramed(socket, JSON.stringify({ type: "pong", wsPort: WS_PORT }))
+              socketWriteFramed(socket, pongFor((socket as any).__relayOrigin))
               emitEvent("keepalive_ping")
               continue
             }
@@ -2145,6 +2241,8 @@ const socketHandlers: Bun.SocketHandler<undefined> = {
           }
 
           const id = request.id ?? crypto.randomUUID()
+          const late = lateMacroRequest(request)
+          if (late) { socketWriteFramed(socket, JSON.stringify({ id, result: late })); continue }
           let action = request.action as { type?: string; [key: string]: unknown } | undefined
           if (isSecretBearing(action) && !constantTimeTokenEquals(request.vaultToken, daemonIdentity.shutdownToken)) {
             socketWriteFramed(socket, JSON.stringify({id,result:{success:false,code:"permission_denied",error:"authenticated local vault request required"}}))
@@ -2433,22 +2531,72 @@ function healRuntimeFiles(reason: string): string[] {
   return healed
 }
 
+/** Who opened a WebSocket connection, as far as the handshake tells. */
+type WsPeer = { origin: string | null; port?: number }
+
+/** What a registered browser hears about installs, for its popup. The copy of the extension in an app hears nothing. */
+function setupWord(sock: ContextSocket): SetupWord | undefined {
+  if (!sock.__contextId || extensionWsMap.get(sock.__contextId) !== sock || sock.__contextId.startsWith(APP_CONTEXT_PREFIX)) return undefined
+  return !sock.__proven ? "unconfirmed" : interceptorCli() ? "ready" : "unavailable"
+}
+
+/** The popup asks which AI apps lack Interceptor, or to add it to one. Told to a browser that has proven itself, and to that connection only. */
+async function answerSetup(ws: Bun.ServerWebSocket<WsPeer>, { id, install }: { id?: unknown; install?: unknown }): Promise<void> {
+  const app = SETUP_APP_IDS.find(known => known === install), cli = interceptorCli()
+  const may = setupWord(ws as ContextSocket) === "ready" && (install === undefined || app !== undefined)
+  if (!may) log("setup refused: not a proven browser, or not an app we know")
+  else log(`setup: ${app ? `install ${app}` : "status"}`)
+  const result = may ? await runSetup(cli!, app) : { success: false, error: "refused" }
+  try { ws.send(JSON.stringify({ type: "setup_result", id, result })) } catch {}
+}
+
+function registerExtension(ws: Bun.ServerWebSocket<WsPeer>, request: { contextId?: unknown } & Parameters<typeof recordExtensionIdentity>[1], proven: boolean): void {
+  const ctxId = typeof request.contextId === "string" ? request.contextId : "default"
+  if (!cdpManager.acceptsAppRegistration(ctxId)) {
+    ws.send(JSON.stringify({ type: "context_conflict", contextId: ctxId, error: "app context was detached; explicitly attach it before reconnecting" }))
+    ws.close(1000, "app context detached")
+    return
+  }
+  const sock = ws as ContextSocket
+  sock.__proven = proven
+  const claim = claimContextId(extensionWsMap, sock, ctxId, provenNames)
+  ws.send(JSON.stringify(claim.status === "registered" ? { ...claim.message, setup: setupWord(sock) } : claim.message))
+  if (claim.status === "conflict") {
+    const inUse = extensionWsMap.has(ctxId)
+    if (!inUse) refusedNames.add(ctxId)
+    log(`ws extension refused [context: ${ctxId}] ${inUse ? "the name is in use" : "the name belongs to a browser that proved itself, and this one did not"}`)
+    return
+  }
+  refusedNames.delete(ctxId)
+  // 0.24.x extensions send version only and older ones nothing; every
+  // identity field is optional so they register exactly as before.
+  recordExtensionIdentity(sock, request)
+  const detail = [
+    sock.__version ? `extension ${sock.__version}` : "",
+    sock.__installType ? installTypeLabel(sock.__installType) : "",
+    sock.__extensionId ? `id ${sock.__extensionId}` : "",
+    proven ? "proven" : "unproven",
+  ].filter(Boolean).join(", ")
+  log(`ws extension registered [context: ${ctxId}] ${detail}`)
+  drainWsOutboundQueue(ctxId)
+}
+
 function startWsServer(): ReturnType<typeof Bun.serve> {
-  return Bun.serve<undefined>({
+  return Bun.serve<WsPeer>({
     // Loopback only: the port pair is per OS user now, and Bun.serve binds
     // 0.0.0.0 by default (issue #274 reported the LAN exposure).
     hostname: "127.0.0.1",
     port: WS_PORT,
     fetch(req, server) {
       // A web page can reach a loopback port, and a WebSocket handshake is not
-      // held to the same-origin policy. Only the extension and local programs
-      // are served (issue #274).
+      // held to the same-origin policy. Only Interceptor's own extension and
+      // local programs are served (issue #274).
       const origin = req.headers.get("origin")
       if (!isAllowedWsOrigin(origin)) {
         log(`ws request refused: origin ${String(origin).slice(0, 120)}`)
         return new Response("forbidden: origin not allowed", { status: 403 })
       }
-      if (server.upgrade(req, {})) return
+      if (server.upgrade(req, { data: { origin, port: server.requestIP(req)?.port } })) return
       if (new URL(req.url).pathname === "/health") {
         return Response.json({ service: DAEMON_HEALTH_SERVICE, pid: process.pid, version: VERSION, wsPort: WS_PORT, healed: healRuntimeFiles("health probe") })
       }
@@ -2475,7 +2623,7 @@ function startWsServer(): ReturnType<typeof Bun.serve> {
         }
         const rawStr = typeof raw === "string" ? raw : Buffer.from(raw).toString("utf-8")
         log(`ws recv: ${rawStr.length} bytes`)
-        let request: { id?: string; action?: unknown; tabId?: number; contextId?: string; defaultContextId?: string; type?: string; result?: unknown }
+        let request: { id?: string; action?: unknown; tabId?: number; contextId?: string; defaultContextId?: string; type?: string; result?: unknown; macroRun?: unknown; token?: unknown; proof?: unknown }
         try {
           request = JSON.parse(rawStr)
         } catch {
@@ -2510,30 +2658,18 @@ function startWsServer(): ReturnType<typeof Bun.serve> {
         }
 
         if (request.type === "extension") {
-          const ctxId = request.contextId ?? "default"
-          if (!cdpManager.acceptsAppRegistration(ctxId)) {
-            ws.send(JSON.stringify({ type: "context_conflict", contextId: ctxId, error: "app context was detached; explicitly attach it before reconnecting" }))
-            ws.close(1000, "app context detached")
-            return
-          }
-          const claim = claimContextId(extensionWsMap, ws as ContextSocket, ctxId)
-          ws.send(JSON.stringify(claim.message))
-          if (claim.status === "conflict") {
-            return
-          }
-          // 0.24.x extensions send version only and older ones nothing; every
-          // identity field is optional so they register exactly as before.
-          const sock = ws as ContextSocket
-          recordExtensionIdentity(sock, request as { version?: unknown; extensionId?: unknown; installType?: unknown })
-          const detail = [
-            sock.__version ? `extension ${sock.__version}` : "",
-            sock.__installType ? installTypeLabel(sock.__installType) : "",
-            sock.__extensionId ? `id ${sock.__extensionId}` : "",
-          ].filter(Boolean).join(", ")
-          log(`ws extension registered [context: ${ctxId}]${detail ? ` ${detail}` : ""}`)
-          drainWsOutboundQueue(ctxId)
+          const proven = constantTimeTokenEquals(request.proof, BROWSER_PROOF)
+          if (proven || request.contextId !== "safari" || ws.data.origin) { registerExtension(ws, request, proven); return }
+          void isSafariHandler(ws.data.port).then((ours) => {
+            if (ws.readyState !== WebSocket.OPEN) return
+            // Its handler connects again by itself, and the question is asked again.
+            if (ours === undefined) ws.close(1013, "could not find out who is connecting")
+            else registerExtension(ws, request, ours)
+          })
           return
         }
+
+        if (request.type === "setup") { void answerSetup(ws, request); return }
 
         // Runtime Agent surface: an in-process agent dylib registers
         // here. We store it in extensionWsMap under its runtime:<app> contextId
@@ -2573,7 +2709,12 @@ function startWsServer(): ReturnType<typeof Bun.serve> {
         if (request.type === NATIVE_DELEGATE_TYPE) {
           const id = request.id ?? crypto.randomUUID()
           const action = (request.action as Record<string, unknown> | undefined) ?? { type: "unknown" }
-          const ctxId = (ws as any).__contextId ?? "runtime:?"
+          const ctxId = (ws as any).__contextId
+          if (!(ws as any).__native || !waitsFor("native_delegate", ({ contextId }) => contextId === ctxId)) {
+            log("ws delegate refused: no command asked this connection for one")
+            ws.send(JSON.stringify({ id, result: { success: false, code: "permission_denied", error: "only a runtime agent that a command asked to delegate may do so" } }))
+            return
+          }
           forwardDelegateToBridge(id, action, ws, ctxId)
           return
         }
@@ -2621,6 +2762,14 @@ function startWsServer(): ReturnType<typeof Bun.serve> {
         }
 
         const id = request.id ?? crypto.randomUUID()
+        // An Origin can be left out or made up, so a command also needs what only this account can read.
+        if (!constantTimeTokenEquals(request.token, WS_COMMAND_TOKEN)) {
+          log("ws command refused: no valid proof")
+          ws.send(JSON.stringify({ id, result: { success: false, code: "permission_denied", error: "this command carries no valid proof that it comes from the interceptor command; use the installed interceptor command, which takes the proof from the daemon's lock file" } }))
+          return
+        }
+        const late = lateMacroRequest(request)
+        if (late) { ws.send(JSON.stringify({ id, result: late })); return }
         log(`ws request: ${id} ${actionLogSummary(request.action)}`)
 
         const actionType = (request.action as { type?: string })?.type || "unknown"
@@ -2691,14 +2840,7 @@ function startWsServer(): ReturnType<typeof Bun.serve> {
 
         const routed = applyDefaultContext(request.contextId, request.defaultContextId, [...extensionWsMap.keys()])
         request.contextId = routed.contextId
-        const contextValidation = validateContextRouting({
-          contextId: request.contextId,
-          fromDefault: routed.fromDefault,
-          connectedContexts: [...extensionWsMap.keys()],
-          nativeRelayAvailable: !!nativeRelaySocket,
-          cdpContexts: cdpManager.contextIds(),
-          iosContexts: iosManager.contextIds(),
-        })
+        const contextValidation = checkRouting(routed.contextId, routed.fromDefault)
         if (!contextValidation.ok) {
           ws.send(JSON.stringify({ id, result: { success: false, code: contextValidation.code, error: contextValidation.error } }))
           return

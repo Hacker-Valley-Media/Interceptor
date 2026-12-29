@@ -7,16 +7,16 @@
  * each time, so every harness that has an open-connection mode is started in it.
  */
 import { homedir } from "node:os"
-import { join } from "node:path"
+import { isAbsolute, join } from "node:path"
 import { readUserConfig, writeUserConfig, userConfigPath } from "../../shared/user-config"
 
 /** How Interceptor holds the conversation with a harness. */
-export type HarnessKind = "claude" | "codex" | "acp" | "pi" | "oneshot"
+export type HarnessKind = "claude" | "codex" | "acp" | "pi" | "oneshot" | "claude-app"
 
 export type Harness = {
   id: string
   label: string
-  /** Binary names, first match on PATH wins. */
+  /** Binary names, first match on PATH wins. A full path is the program inside a desktop app, and only that one: see `inApp`. */
   bins: string[]
   kind: HarnessKind
   /** Arguments after the binary for the mode that stays open. */
@@ -37,6 +37,8 @@ export type Harness = {
   startLimitMs?: number
   /** Never picked automatically: Interceptor cannot limit what this harness runs, so the person names it. */
   explicitOnly?: boolean
+  /** The same vendor's desktop app: next in turn when this one is signed out and nothing was chosen. */
+  desktopApp?: string
 }
 
 /**
@@ -50,6 +52,10 @@ export const CLAUDE_ALLOWED_TOOLS = [
 ]
 
 const INTERCEPTOR_ONLY = "interceptor commands only; other actions that need approval are refused"
+const CODEX_GUARD = INTERCEPTOR_ONLY + " (other commands run read-only inside Codex's sandbox)"
+// Measured: from inside Codex's sandbox the CLI cannot reach its daemon socket, with or
+// without network access, so the command must be one Codex asks us to approve.
+const CODEX_HINT = "The interceptor CLI cannot reach the Mac from inside your sandbox. Run every interceptor command with escalated permissions (outside the sandbox) from the first try; those requests are approved at once, and requests for anything else are declined."
 const WHEN_ASKED = "interceptor commands only when the agent asks first; an agent set to approve its own tools never asks"
 
 export const HARNESSES: Harness[] = [
@@ -58,16 +64,13 @@ export const HARNESSES: Harness[] = [
     args: model => ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
       ...(model ? ["--model", model] : []), "--allowedTools", ...CLAUDE_ALLOWED_TOOLS],
     defaultModel: "sonnet", modelWhy: "picked for its speed and pass rate on the ACC benchmark",
-    guard: INTERCEPTOR_ONLY,
+    guard: INTERCEPTOR_ONLY, desktopApp: "claude-desktop",
   },
   {
     id: "codex", label: "Codex", bins: ["codex"], kind: "codex",
     args: () => ["app-server"], modelVia: "protocol",
     defaultModel: "gpt-6.1-terra", modelWhy: "picked for its speed and pass rate on the ACC benchmark",
-    guard: INTERCEPTOR_ONLY + " (other commands run read-only inside Codex's sandbox)",
-    // Measured: from inside Codex's sandbox the CLI cannot reach its daemon socket, with or
-    // without network access, so the command must be one Codex asks us to approve.
-    hint: "The interceptor CLI cannot reach the Mac from inside your sandbox. Run every interceptor command with escalated permissions (outside the sandbox) from the first try; those requests are approved at once, and requests for anything else are declined.",
+    guard: CODEX_GUARD, hint: CODEX_HINT, desktopApp: "chatgpt",
   },
   {
     id: "antigravity", label: "Antigravity", bins: ["agy"], kind: "acp",
@@ -130,7 +133,25 @@ export const HARNESSES: Harness[] = [
     oneshot: (prompt, model) => ["-p", prompt, "--output-format", "text", "--trust", ...(model ? ["--model", model] : [])],
     guard: "Cursor's own rules: a headless run blocks shell commands unless you save --force as an extra flag (interceptor live use cursor --args \"--force\"); a new process per request, so no memory between requests",
   },
+  ...(process.platform !== "darwin" ? [] : [{
+    // The Chat tab of the Claude app, used through its window by the helper app. The model is the one picked there.
+    id: "claude-desktop", label: "Claude", kind: "claude-app" as const,
+    bins: ["/Applications", join(homedir(), "Applications")].map(dir => join(dir, "Claude.app", "Contents", "MacOS", "Claude")),
+    args: () => [],
+    guard: "Interceptor's tools; when Claude asks about anything else, you answer it in Claude",
+  }, {
+    // The engine inside the ChatGPT desktop app speaks Codex's protocol and answers with the app closed.
+    // Only that program: a Codex on PATH is the row above, with its own version and settings.
+    id: "chatgpt", label: "ChatGPT", kind: "codex" as const,
+    bins: ["/Applications", join(homedir(), "Applications")].map(dir => join(dir, "ChatGPT.app", "Contents", "Resources", "codex-cli", "CodexCLI.app", "Contents", "MacOS", "codex")),
+    args: () => ["app-server"], modelVia: "protocol" as const,
+    defaultModel: "gpt-6.1-terra", modelWhy: "picked for its speed and pass rate on the ACC benchmark",
+    guard: CODEX_GUARD, hint: CODEX_HINT,
+  }]),
 ]
+
+/** Found by its app alone. A path of the person's own could be another program under the app's name. */
+export const inApp = (harness: Harness) => isAbsolute(harness.bins[0] ?? "")
 
 export function harnessById(id: string): Harness | undefined {
   return HARNESSES.find(h => h.id === id)
@@ -174,6 +195,10 @@ export type Found = { harness: Harness; path: string; saved: SavedHarness }
 
 export function findHarness(harness: Harness, live: LiveConfig, which: (bin: string) => string | null = Bun.which): Found | null {
   const saved = live.harnesses?.[harness.id] ?? {}
+  if (inApp(harness)) {
+    const path = harness.bins.map(bin => which(bin)).find(Boolean)
+    return path ? { harness, path, saved } : null
+  }
   // Bun.which on a path is null for a folder, a file without execute permission, and nothing at all.
   if (saved.path) return Bun.which(saved.path) ? { harness, path: saved.path, saved } : null
   for (const bin of harness.bins) {
@@ -185,6 +210,7 @@ export function findHarness(harness: Harness, live: LiveConfig, which: (bin: str
 
 /** Why findHarness came back empty. The commands come before the path: the pill shows the first 200 characters. */
 export function notFound(harness: Harness, live: LiveConfig): string {
+  if (inApp(harness)) return `${harness.label} is not installed (looked for the app in the Applications folder)`
   const path = live.harnesses?.[harness.id]?.path
   return path
     ? `the path saved for ${harness.label} cannot be run; change it with interceptor live use ${harness.id} --path <binary>, or clear it with --path "" (saved: ${path})`
@@ -193,6 +219,12 @@ export function notFound(harness: Harness, live: LiveConfig): string {
 
 export function installedHarnesses(live: LiveConfig, which: (bin: string) => string | null = Bun.which): Found[] {
   return HARNESSES.map(h => findHarness(h, live, which)).filter((f): f is Found => f !== null)
+}
+
+/** With nothing chosen, who comes after an agent that is signed out: its own desktop app, then the others in table order. */
+export function nextHarness(after: Harness, passed: Harness[], live: LiveConfig, which: (bin: string) => string | null = Bun.which): Found | undefined {
+  const left = installedHarnesses(live, which).filter(found => !found.harness.explicitOnly && !passed.includes(found.harness))
+  return left.find(found => found.harness.id === after.desktopApp) ?? left[0]
 }
 
 /**

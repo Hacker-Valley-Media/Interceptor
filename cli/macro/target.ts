@@ -20,7 +20,7 @@ export type Target = { source: Source; what: string; app: string; url?: string; 
 type Tab = { id: number; url?: string; title?: string; active: boolean; managed?: boolean }
 type BrowserWindow = { id: number; type?: string; state?: string; focused?: boolean; left?: number; top?: number; width?: number; height?: number; tabs?: Tab[] }
 
-async function contexts(): Promise<string[]> {
+export async function contexts(): Promise<string[]> {
   const list = (await sendCommand({ type: "contexts" }, undefined, undefined, true)).result.data
   return (Array.isArray(list) ? list.map(String) : []).filter(id => !/^(?:runtime|cdp|ios|app):/.test(id))
 }

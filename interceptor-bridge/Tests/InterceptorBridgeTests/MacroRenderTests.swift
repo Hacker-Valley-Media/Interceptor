@@ -50,6 +50,63 @@ final class MacroRenderTests: XCTestCase {
 
     private func read<T: Decodable>(_ type: T.Type, _ json: String) throws -> T { try JSONDecoder().decode(type, from: Data(json.utf8)) }
 
+    /// Every line about an install for the Claude app, with the buttons that stand beside it.
+    func testTheWordsAboutAnInstallForClaudeFit() throws {
+        LiveTheme.brandFolder = Self.repo.appendingPathComponent("assets/brand")
+        func app(_ mcp: String, _ skills: String, _ there: Int) throws -> SetupApp {
+            try read(SetupApp.self, #"{"id":"claude-desktop","ids":["claude-desktop"],"label":"Claude","missing":\#(mcp == "missing" || skills == "missing"),"mcp":{"state":"\#(mcp)"},"skills":{"state":"\#(skills)","there":\#(there),"onlyIn":"Code tab"}}"#)
+        }
+        var heads: [PillHead] = []
+        for before in [try app("missing", "missing", 0), try app("there", "missing", 1), try app("missing", "there", 5)] {
+            heads += [MacroHeads.offer(before), MacroHeads.added(before, now: nil, live: true)]
+            for mcp in ["there", "missing", "yours", "unreadable"] { for skills in ["there", "missing", "yours"] { for there in [0, 3] { heads.append(MacroHeads.added(before, now: try app(mcp, skills, there), live: true)) } } }
+        }
+        XCTAssertTrue(heads.contains { $0.line == "Only some skills added. Quit and reopen Claude." })
+        for head in heads {
+            let pill = LivePill(onPick: { _ in }, onClose: {}, onVoice: { _ in })
+            pill.set(harnesses: [("claude-desktop", "Claude"), ("codex", "Codex")], selected: "claude-desktop")
+            pill.live = true
+            pill.carry(head, tray: nil, width: 580, height: 0)
+            func all(_ view: NSView) -> [NSView] { view.isHidden ? [] : [view] + view.subviews.flatMap(all) }
+            let line = try XCTUnwrap(all(try XCTUnwrap(pill.content)).compactMap { $0 as? NSTextField }.first { $0.stringValue == head.line }, head.line)
+            XCTAssertGreaterThanOrEqual(line.frame.width + 0.5, line.intrinsicContentSize.width, "cut off: \(head.line)")
+        }
+    }
+
+    /// What only the person can do for the Claude app: the whole sentence, and its button beside it.
+    func testTheWordsAndTheButtonForClaudeDraw() throws {
+        LiveTheme.brandFolder = Self.repo.appendingPathComponent("assets/brand")
+        for (name, text, need) in [("claude-closed", "Claude isn't open", LiveNeed.claude), ("claude-accessibility", "To use Claude, turn on interceptor-bridge", .accessibility),
+                                   ("claude-different", "Claude looks different than expected. Update Interceptor.", nil)] as [(String, String, LiveNeed?)] {
+            let pill = LivePill(onPick: { _ in }, onClose: {}, onVoice: { _ in })
+            pill.set(harnesses: [("claude-desktop", "Claude"), ("codex", "Codex")], selected: "claude-desktop")
+            pill.live = true
+            pill.set(state: "error", text: text, need: need)
+            let view = try XCTUnwrap(pill.content)
+            func all(_ view: NSView) -> [NSView] { view.isHidden ? [] : [view] + view.subviews.flatMap(all) }
+            let line = try XCTUnwrap(all(view).compactMap { $0 as? NSTextField }.first { $0.stringValue == text }, name)
+            XCTAssertGreaterThanOrEqual(line.frame.width + 0.5, line.intrinsicContentSize.width, "cut off: \(text)")
+            try save(view, name)
+        }
+    }
+
+    func testTheOfferDraws() throws {
+        LiveTheme.brandFolder = Self.repo.appendingPathComponent("assets/brand")
+        let app = try read(SetupApp.self, #"{"id":"claude","ids":["claude"],"label":"Claude Code","missing":true,"mcp":{"state":"missing"},"skills":{"state":"missing"}}"#)
+        let there = try read(SetupApp.self, #"{"id":"claude","ids":["claude"],"label":"Claude Code","missing":false,"mcp":{"state":"there"},"skills":{"state":"there"}}"#)
+        let unread = try read(SetupApp.self, #"{"id":"claude","ids":["claude"],"label":"Claude Code","missing":false,"mcp":{"state":"unreadable"},"skills":{"state":"there"}}"#)
+        try draw("offer", MacroHeads.offer(app), .note, tray: false)
+        try draw("offer-added", MacroHeads.added(app, now: there, live: true), .note, tray: false)
+        try draw("offer-failed", MacroHeads.added(app, now: app, live: true), .note, tray: false)
+        let part = try read(SetupApp.self, #"{"id":"claude","ids":["claude"],"label":"Claude Code","missing":true,"mcp":{"state":"there"},"skills":{"state":"missing","there":4}}"#)
+        try draw("offer-part", MacroHeads.added(app, now: part, live: true), .note, tray: false)
+        try draw("offer-unread", MacroHeads.added(app, now: unread, live: true), .note, tray: false)
+        var tray = MacroHeads.macros()
+        (tray.eyebrow, tray.line, tray.tone) = (MacroHeads.offer(app).eyebrow, MacroHeads.offer(app).line, .ask)
+        tray.tools.insert(MacroHeads.add, at: 1)
+        try draw("offer-tray", tray, .macros)
+    }
+
     func testEveryFaceDraws() throws {
         LiveTheme.brandFolder = Self.repo.appendingPathComponent("assets/brand")
         let done = picture("done.png") ?? "", settings = picture("settings.png") ?? ""
@@ -80,6 +137,7 @@ final class MacroRenderTests: XCTestCase {
         try draw("3-recording", MacroHeads.recording(recording("recording"), now: 42_000, sure: false), .recording, tray: false)
         try draw("3b-recording-paused-discard", MacroHeads.recording(recording("paused", ",\"pausedAt\":42000"), now: 99_000, sure: true), .recording, tray: false)
         try draw("3c-recording-warning", MacroHeads.recording(recording("recording", ",\"warning\":\"Video ends in 1 minute\""), now: 42_000, sure: false), .recording, tray: false)
+        try draw("3d-recording-finishing", MacroHeads.recording(recording("finishing"), now: 42_000, sure: false), .recording, tray: false)
         try draw("4-review", MacroHeads.review(MacroReview(read(MacroDraft.self, draft + "]}"))), .review) { $0.review = (try? self.read(MacroDraft.self, draft + "]}")).map(MacroReview.init) }
         let slip = draft + ",{\"n\":6,\"label\":\"Type a password in Password\",\"command\":\"\",\"suggest\":[\"drop\"],\"problem\":\"The password was not recorded. Save this login in the vault, or type it yourself when the macro runs.\"}]}"
         try draw("4b-review-problem", MacroHeads.review(MacroReview(read(MacroDraft.self, slip))), .review) { $0.review = (try? self.read(MacroDraft.self, slip)).map(MacroReview.init); $0.problem = "A macro named file-an-expense is already saved. Choose another name." }
@@ -95,6 +153,19 @@ final class MacroRenderTests: XCTestCase {
         try draw("12b-live-on-macros", MacroHeads.macros(), .macros, live: "idle") { $0.rows = rows; $0.bytes = 48_211_004 }
         try draw("12c-live-listening-macros", MacroHeads.macros(), .macros, live: "listening") { $0.rows = rows; $0.bytes = 48_211_004 }
         try draw("7-ask-inputs", MacroHeads.run(run("starting", fields, step: 0)), .ask) { $0.ask = try? run("starting", fields, step: 0).ask; $0.values = ["amount": "18.40"] }
+        // However many values it asks for, its buttons stay on the screen.
+        func values(_ count: Int) throws -> CGFloat {
+            let many = ask("inputs", "What's different this time?", "Run", ",\"fields\":[" + (1...count).map { "{\"id\":\"v\($0)\",\"label\":\"Value \($0)\",\"value\":\"\($0)\"}" }.joined(separator: ",") + "]")
+            try draw("7a-ask-\(count)-inputs", MacroHeads.run(run("starting", many, step: 0)), .ask) { $0.ask = try? run("starting", many, step: 0).ask; $0.values = Dictionary(uniqueKeysWithValues: (1...count).map { ("v\($0)", "\($0)") }) }
+            let model = MacroTrayModel()
+            model.face = .ask
+            model.ask = try run("starting", many, step: 0).ask
+            return MacroTrayHost(model).height(for: model.width)
+        }
+        let few = try values(3), seven = try values(7), many = try values(40)
+        XCTAssertEqual(seven - few, 4 * 44, accuracy: 1, "none of a few is hidden")
+        XCTAssertEqual(try values(120), many, accuracy: 1)
+        XCTAssertLessThan(many, 450)
         let start = ask("start", "Run File weekly expenses?", "Run it", ",\"detail\":\"5 steps in Harbor. It asks before it submits.\"")
         try draw("7b-ask-start", MacroHeads.run(run("starting", start, step: 0)), .ask) { $0.ask = try? run("starting", start, step: 0).ask }
         try draw("7c-ask-step", MacroHeads.run(run("running", ask("step", "Ready to submit $18.40 to Harbor?", "Submit"))), .ask, tray: false)

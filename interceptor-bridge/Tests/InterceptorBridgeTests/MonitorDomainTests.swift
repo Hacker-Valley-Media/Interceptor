@@ -19,7 +19,64 @@ private final class ResultHolder: @unchecked Sendable {
     func set(_ v: [String: Any]) { lock.lock(); stored = v; lock.unlock() }
 }
 
+/// An app that answers, and takes reports, only when it is told to.
+private final class Starting: FakeAXTransport, @unchecked Sendable {
+    var up = false, ready = false, set = 0, asked = 0
+    override func copyAttributeValue(_ element: AXUIElement, _ attribute: String) -> (AXError, CFTypeRef?) { up ? (.success, kCFBooleanTrue) : (.cannotComplete, nil) }
+    override func observerCreate(pid: pid_t, callback: @escaping AXObserverCallback) -> (AXError, AXObserver?) {
+        var observer: AXObserver?
+        asked += 1
+        return (AXObserverCreate(getpid(), callback, &observer), observer)
+    }
+    override func observerAddNotification(_ observer: AXObserver, _ element: AXUIElement, _ notification: String, _ refcon: UnsafeMutableRawPointer?) -> AXError {
+        guard ready else { return .cannotComplete }
+        set += 1
+        return .success
+    }
+}
+
 final class MonitorDomainTests: XCTestCase {
+    func testAnAppThatTookNoReportsIsAskedAgainAndThenListenedToOnce() throws {
+        let app = Starting(), bridge = MonitorAxBridge(transport: app), all = MonitorAxBridge.defaultNotifications
+        XCTAssertEqual(bridge.attach(pid: 7), [])
+        XCTAssertEqual(bridge.attachedPids(), [])
+        app.ready = true
+        XCTAssertEqual(bridge.attach(pid: 7), all)
+        XCTAssertEqual(bridge.attach(pid: 7), all)
+        XCTAssertEqual(bridge.attachedPids(), [7])
+        XCTAssertEqual(app.set, all.count, "one observer")
+        bridge.detachAll()
+    }
+
+    func testAnAppOpenedDuringARecordingIsListenedToOnceItAnswersAndHoldsNothingUpUntilThen() throws {
+        let pid = try XCTUnwrap(NSWorkspace.shared.runningApplications.first { $0.activationPolicy == .regular }).processIdentifier
+        let domain = MonitorDomain(), sid = String(UUID().uuidString.prefix(8)).lowercased(), app = Starting()
+        let session = MonitorSession(id: sid, instruction: nil, startTime: Date(), scope: .all(), includes: [], excludes: [], tcc: MonitorTccSnapshot(accessibility: true, screenRecording: true, microphone: nil))
+        let runtime = MonitorRuntime(session: session, domain: domain, axBridge: MonitorAxBridge(transport: app))
+        runtime.skipTalking = true
+        defer { runtime.axBridge.detachAll(); try? FileManager.default.removeItem(atPath: Platform.sessionDir(sid)) }
+        func taken() -> [Int] { runtime.captureLock.lock(); defer { runtime.captureLock.unlock() }; return session.attachments.map(\.axNotifications.count) }
+        func front() -> XCTestExpectation {
+            let done = expectation(description: "tried")
+            DispatchQueue.global().async { domain.attachIfNew(runtime: runtime, pid: pid); done.fulfill() }
+            return done
+        }
+        let first = front()
+        Thread.sleep(forTimeInterval: 0.4)
+        XCTAssertTrue(runtime.captureLock.try(), "what is recorded meanwhile does not wait")
+        runtime.captureLock.unlock()
+        XCTAssertEqual(app.asked, 0)
+        app.up = true
+        wait(for: [first], timeout: 5)
+        XCTAssertEqual(taken(), [0], "it answers and takes nothing yet")
+        app.ready = true
+        wait(for: [front()], timeout: 5)
+        XCTAssertEqual(taken(), [22], "it came to the front again")
+        wait(for: [front(), front()], timeout: 5)
+        XCTAssertEqual([app.asked, app.set], [2, 22])
+        XCTAssertEqual(runtime.axBridge.attachedPids(), [pid])
+    }
+
     private func dispatch(_ domain: MonitorDomain, sub: String, extra: [String: Any] = [:]) -> [String: Any] {
         var action: [String: Any] = ["type": "macos_monitor", "sub": sub]
         for (k, v) in extra { action[k] = v }

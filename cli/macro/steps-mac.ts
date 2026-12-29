@@ -13,6 +13,8 @@ const str = (v: unknown): string => typeof v === "string" ? v : ""
 /** Clicking in these only puts the cursor there; what is typed is its own step. */
 const TEXT = /^AX(?:TextArea|TextField|SearchField|ComboBox)$/
 const MENU = /^AX(?:MenuBarItem|MenuItem|Menu|MenuBar)$/
+/** Pressed for itself: never a choice in a list. */
+const CONTROL = /^AX(?:Button|PopUpButton|MenuButton|RadioButton|CheckBox|TextField|ComboBox)$/
 /** The app's own background. */
 const NOTHING = /^AX(?:Window|ScrollArea|SplitGroup|Splitter|Application|ScrollBar|WebArea|Unknown)$/
 /** A browser says this of a click anywhere in a page while nothing has asked for the page's controls. */
@@ -45,12 +47,15 @@ export function macSteps(events: RecEvent[], skip: (ev: RecEvent) => boolean = (
   const steps: RecStep[] = []
   const list = [...events].sort((a, b) => (a.t ?? 0) - (b.t ?? 0) || (a.s ?? 0) - (b.s ?? 0))
   let app = "", menu = "", shortcutAt = -Infinity, choiceAt = -Infinity, secret = false
-  let typing: { step: RecStep; text: string } | undefined
+  // `field`: where it is typed, as the field's own report says it, or before that the click or focus that led there.
+  // `said`: its last report. `due`: what it will report after each key since, if it takes them at its end.
+  let typing: { step: RecStep; text: string; field: string; said?: string; due: string[] } | undefined, left: typeof typing, into = ""
+  const leave = (): void => { left = typing ?? left; typing = undefined }
 
   const add = (ev: RecEvent, argv: string[], label: string, more: Partial<RecStep> = {}): RecStep => {
     const step: RecStep = { key: `${str(ev.sid)}:mac:${ev.s ?? ev.t}`, t: ev.t ?? 0, until: ev.t ?? 0, argv, label, where: app || undefined, settle: false, native: true, net: [], notes: [], ...boxOf(ev), ...(argv.length ? { asks: askRule(argv) } : {}), ...more }
     steps.push(step)
-    typing = undefined
+    leave()
     return step
   }
   const inApp = (argv: string[]): string[] => app ? [...argv, "--app", app] : argv
@@ -59,10 +64,12 @@ export function macSteps(events: RecEvent[], skip: (ev: RecEvent) => boolean = (
     step.argv = inApp(["macos", "type", text])
     step.label = labelFor(["type", text]).replace(/^Type (.*)$/s, "Type $1")
     step.until = ev.t ?? step.until
-    typing = { step, text }
+    const { text: before = "", field = into, said, due = [] } = typing ?? {}, last = due.at(-1) ?? said ?? ""
+    typing = { step, text, field, said, due: [...due.slice(-99), text.length > before.length ? last + text.slice(before.length) : [...last].slice(0, -1).join("")] }
   }
 
-  const focused = (ev: RecEvent): void => { const r = str(ev.r); if (r && !MENU.test(r)) secret = /Secure/.test(r) || /Secure/.test(str(ev.sr)) }
+  const goInto = (r: string, n: string): void => { into = TEXT.test(r) && n ? `${r}:${n}` : "" }
+  const focused = (ev: RecEvent): void => { const r = str(ev.r); goInto(r, str(ev.n).trim()); if (r && !MENU.test(r)) secret = /Secure/.test(r) || /Secure/.test(str(ev.sr)) }
 
   for (const ev of list) {
     // What the page's own recorder has is no step here. That the field hides its text still counts for the keys that come after.
@@ -71,6 +78,7 @@ export function macSteps(events: RecEvent[], skip: (ev: RecEvent) => boolean = (
     let role = str(ev.r), name = str(ev.n).trim()
     if (now && now !== app && ["click", "rclick", "dblclick", "key", "frontmost"].includes(str(ev.event))) {
       app = now
+      into = ""
       // Not on a key: it can be the first one into a password field of an app that just came to the front.
       if (ev.event !== "key") secret = false
       add(ev, ["macos", "open", app], `Open ${app}`)
@@ -86,10 +94,9 @@ export function macSteps(events: RecEvent[], skip: (ev: RecEvent) => boolean = (
           else add(ev, [], `Choose ${name || "from a menu"}`, { todo: `enter this choice by hand: ${name || "it"} came from a menu that has no name` })
           break
         }
-        // An icon or a word inside a button is the button.
-        if (!name && ev.pn) { role = str(ev.pr); name = str(ev.pn).trim() }
+        ;({ role, name } = pressed(ev))
         const page = PAGE.test(role) && isBrowser(ev.bundleId)
-        if (MENU.test(role) || (NOTHING.test(role) && !page) || (TEXT.test(role) && ev.event === "click")) { typing = undefined; break }
+        if (MENU.test(role) || (NOTHING.test(role) && !page) || (TEXT.test(role) && ev.event === "click")) { goInto(role, name); leave(); break }
         const flags = ev.event === "dblclick" ? ["--double"] : ev.event === "rclick" ? ["--right"] : []
         if (ev.event === "dblclick" && steps.at(-1)?.argv[2] === `${role}:${name}` && t - steps.at(-1)!.t < 700) steps.pop()
         const words = ev.event === "dblclick" ? "Double-click" : ev.event === "rclick" ? "Right-click" : ""
@@ -119,9 +126,20 @@ export function macSteps(events: RecEvent[], skip: (ev: RecEvent) => boolean = (
           break
         }
         // A named field says its whole value, which is surer than the keys that made it.
-        if (!typing || !TEXT.test(role) || !name || t - typing.step.until > VALUE_MS || value.endsWith("…") && value.length > 256) break
-        typing.step.argv = inApp(["macos", "type", `${role}:${name}`, value])
-        typing.step.label = labelFor(["type", `textbox:${name}`, value])
+        if (!TEXT.test(role) || !name || value.endsWith("…") && value.length > 256) break
+        // Its last report can come after the person has left it, and while the next field is being typed into. That one
+        // counts when it says no more than the keys did.
+        const field = `${role}:${name}`, soon = (it: typeof typing): boolean => !!it && t - it.step.until <= VALUE_MS
+        const late = soon(left) && left!.field === field && left!.due.at(-1) === value
+        const isLefts = left?.field === field && (typing?.field !== "" || value === left.said || left.due.includes(value))
+        const now = late ? left! : soon(typing) && (typing!.field === field || !typing!.said && !isLefts) ? typing! : undefined
+        if (!now) break
+        // It can be a letter or two behind the keys. The first one may also hold what was there before them.
+        let i = now.due.lastIndexOf(value), head = ""
+        if (i < 0 && now.said === undefined) { i = now.due.findLastIndex(d => d !== "" && value.endsWith(d)); if (i >= 0) head = value.slice(0, value.length - now.due[i].length) }
+        Object.assign(now, { field, said: value, due: i < 0 ? [] : now.due.slice(i + 1).map(d => head + d) })
+        now.step.argv = ["macos", "type", field, value, ...(now.step.where ? ["--app", now.step.where] : [])]
+        now.step.label = labelFor(["type", `textbox:${name}`, value])
         break
       }
       case "key": {
@@ -133,6 +151,7 @@ export function macSteps(events: RecEvent[], skip: (ev: RecEvent) => boolean = (
         if (held.length === 1 && held[0] === "Alt" && k.char) { typed(ev, (typing?.text ?? "") + k.char); typing!.step.todo ??= undefined; break }
         if (!k.mods.length && k.key === "Backspace" && typing && typing.text) { typed(ev, [...typing.text].slice(0, -1).join("")); if (!typing!.text) { steps.pop(); typing = undefined } break }
         if (held.length) shortcutAt = t
+        if (k.key === "Tab") into = ""
         const combo = [...k.mods, k.char ? k.key.toLowerCase() : k.key].join("+")
         add(ev, inApp(["macos", "keys", combo]), `Press ${keyWords(combo, "darwin")}`)
         break
@@ -140,6 +159,45 @@ export function macSteps(events: RecEvent[], skip: (ev: RecEvent) => boolean = (
     }
   }
   return steps
+}
+
+/** What a press says it was on. An icon or a word inside a button is the button. */
+const pressed = (e: RecEvent): { role: string; name: string } => str(e.n).trim() || !e.pn ? { role: str(e.r), name: str(e.n).trim() } : { role: str(e.pr), name: str(e.pn).trim() }
+
+/**
+ * Presses of the Mac in the page's browser that the page did not hear, such as one in the tab bar right after one in the
+ * page. Each press the page heard stands for one of the Mac's, in order: first for one on the page as a whole, then for
+ * the nearest. What is left over counts when it names a control that the page did not, and when all presses around it
+ * that stand for one of the page's were on the page as a whole. A name proves nothing, since the bar can have the same
+ * one, and a press must never be written twice. One that the helper app saw in the page (`web`) is always the page's.
+ */
+function besidePage(pageEvents: RecEvent[], macs: Array<{ e: RecEvent; at: number }>, within: number): Set<RecEvent> {
+  const heard = pageEvents.filter(e => (e.event === "click" || e.event === "rclick") && e.tr !== false).sort((a, b) => (a.t ?? 0) - (b.t ?? 0))
+  const onPage = (i: number): boolean => macs[i].e.web === true || PAGE.test(pressed(macs[i].e).role)
+  const worth = (i: number, j: number): number => {
+    const off = Math.abs(macs[i].at - (heard[j].t ?? 0))
+    return off > within ? -Infinity : 1e6 + (onPage(i) ? 1e4 : 0) - off
+  }
+  // A table of all pairs, 8 bytes each: cut it at pauses if recordings ever hold tens of thousands of clicks.
+  const best = Array.from({ length: macs.length + 1 }, () => new Float64Array(heard.length + 1))
+  for (let i = macs.length - 1; i >= 0; i--) for (let j = heard.length - 1; j >= 0; j--) best[i][j] = Math.max(best[i + 1][j], best[i][j + 1], best[i + 1][j + 1] + worth(i, j))
+  const standsFor = new Map<number, number>(), left: number[] = []
+  for (let i = 0, j = 0; i < macs.length;) {
+    if (j < heard.length && best[i][j] === best[i + 1][j + 1] + worth(i, j)) standsFor.set(j++, i++)
+    else if (j < heard.length && best[i][j] === best[i][j + 1]) j++
+    else left.push(i++)
+  }
+  // Followed from press to press: a wrong pair further on can have pushed the others along.
+  const certain = (at: number, seen: Set<number>): boolean => heard.every((p, j) => {
+    const i = standsFor.get(j)
+    if (Math.abs((p.t ?? 0) - at) > within || seen.has(j) || i === undefined) return true
+    seen.add(j)
+    return onPage(i) && certain(macs[i].at, seen)
+  })
+  return new Set(left.filter(i => {
+    const { e, at } = macs[i], { role, name } = pressed(e), near = pageEvents.filter(p => Math.abs((p.t ?? 0) - at) <= within)
+    return role && name && !onPage(i) && near.some(p => heard.includes(p)) && !near.some(p => str(p.n).trim() === name || str(p.v).trim() === name) && certain(at, new Set())
+  }).map(i => macs[i].e))
 }
 
 /**
@@ -153,9 +211,15 @@ export function mergeSteps(page: RecStep[], pageEvents: RecEvent[], mac: RecEven
   acts.sort((a, b) => a - b)
   // The page hears a click when the button is let go, which can be long after it was pressed.
   const ups = mac.filter(e => e.event === "mouseup").map(e => e.t ?? 0).sort((a, b) => a - b)
+  const upOf = (e: RecEvent): number | undefined => ups.find(t => t >= (e.t ?? 0))
+  const presses = browser ? mac.filter(e => /click$/.test(str(e.event)) && str(e.bundleId) === browser.bundleId).map(e => ({ e, at: upOf(e) ?? e.t ?? 0 })).sort((a, b) => a.at - b.at) : []
+  // Outside the page too: a choice in something that the browser shows for a field, a color for example. The page says what it got from it.
+  const fills = ({ e, at }: { e: RecEvent; at: number }): boolean => !CONTROL.test(pressed(e).role) && pageEvents.some(p => p.event === "input" && (p.t ?? 0) >= (e.t ?? 0) && (p.t ?? 0) <= at + 400)
+  const beside = besidePage(pageEvents, presses.filter(p => p.e.web !== false), 400)
+  for (const p of presses) if (p.e.web === false && !fills(p)) beside.add(p.e)
   const own = (e: RecEvent): boolean => {
-    if (!browser || !acts.length) return false
-    const up = /click$/.test(str(e.event)) ? ups.find(t => t >= (e.t ?? 0)) : undefined
+    if (!browser || !acts.length || beside.has(e)) return false
+    const up = /click$/.test(str(e.event)) ? upOf(e) : undefined
     if (up !== undefined && str(e.bundleId) === browser.bundleId && seen(up, 400)) return true
     if (str(e.bundleId) === browser.bundleId || (!e.bundleId && ["input", "change", "focus"].includes(str(e.event)))) return seen(e.t ?? 0, str(e.event) === "input" ? 1000 : 400)
     return false

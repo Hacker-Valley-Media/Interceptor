@@ -3,7 +3,8 @@ import {mkdtempSync,rmSync,writeFileSync} from "node:fs"
 import {join} from "node:path"
 import {tmpdir} from "node:os"
 
-import { toResult } from "../cli/mcp/output"
+import { _internal, toResult } from "../cli/mcp/output"
+import { runSteps } from "../cli/mcp/server"
 
 const run = (stdout: string, code = 0, stderr = "") => ({ stdout, stderr, code })
 
@@ -180,6 +181,24 @@ describe("toResult — output mapping", () => {
       const raw = await toResult({ surface, verb, run: run(stdout), fenceEnabled: false })
       expect((raw.content[0] as { text: string }).text).toBe(stdout)
     }
+  })
+
+  test("a desktop picture says its size, scale, format and path in words, also as a step, and never its data", async () => {
+    const png = "iVBORw0KGgo=", dir = mkdtempSync(join(tmpdir(), "ic-picture-")), file = join(dir, "shot.png")
+    writeFileSync(file, Buffer.from(png, "base64"))
+    const facts = { width: 256, height: 128, scale: 2, format: "png", path: file }
+    try {
+      for (const data of [{ ...facts, dataUrl: `data:image/png;base64,${png}` }, facts]) {
+        const one = () => toResult({ surface: "desktop", verb: "screenshot", run: run(JSON.stringify(data)), fenceEnabled: true })
+        const asStep = await runSteps([{ verb: "screenshot" }], {} as never, {}, one, "desktop")
+        for (const r of [await one(), asStep]) {
+          const words = r.content.filter(c => c.type === "text").map(c => (c as { text: string }).text)
+          expect(words.filter(t => t === _internal.fence("screenshot", JSON.stringify(facts)))).toHaveLength(1)
+          expect(words.join("\n")).not.toContain(png)
+        }
+        expect(asStep.structuredContent).toBeUndefined()
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }) }
   })
 
   test("native image results retain their dimensions and delivery metadata", async () => {

@@ -1,6 +1,12 @@
 // What a recording's events become: the steps a person would name, and nothing else.
 import { describe, expect, test } from "bun:test"
+import { labelFor, readMacroFile } from "../cli/macro/macro-file"
 import { addSpeech, browserSteps, finishText, keyWords, sameNextTime, stepLines, type RecEvent } from "../cli/macro/steps"
+import { parseActionsCommand } from "../cli/commands/actions"
+import { normalizeArgsSplit } from "../cli/normalize"
+import { macroPlanError } from "../shared/macros"
+import { planProblems } from "../shared/plan-safety"
+import { splitLine } from "../shared/plan-words"
 
 let clock = 0
 const at = (event: string, more: Record<string, unknown> = {}, gap = 1000): RecEvent => ({ event, t: (clock += gap), s: clock, sid: "s1", doc: "d1", tr: true, ...more })
@@ -35,6 +41,7 @@ describe("steps from a page's events", () => {
   test("a control without a name is pressed by its place; one that nothing finds again is flagged, not guessed", () => {
     const steps = browserSteps([start(), at("click", { r: "button", ref: "e4", sel: "#bar > button:nth-of-type(2)", nth: 1 }), at("click", { r: "button", ref: "e5" }), at("click", { ni: true })])
     expect(steps[0].argv).toEqual(["click", "--selector", "#bar > button:nth-of-type(2)", "--nth", "1"])
+    expect(steps[0].asks?.why).toContain("has no name")
     expect(steps[1]).toMatchObject({ argv: [] })
     expect(steps[1].todo).toContain("enter this click by hand")
     expect(steps).toHaveLength(2)
@@ -94,6 +101,106 @@ describe("steps from a page's events", () => {
 
   test("Enter that made a new line in a text is part of the text", () => {
     expect(argv([start(), at("input", { ...field("Notes"), v: "a" }), at("key", { ...field("Notes"), kc: "Enter" }), at("input", { ...field("Notes"), v: "a\nb" }, 10)])).toEqual([["type", "textbox:Notes", "a\nb"]])
+  })
+
+  test("Enter in a field that is already filled in gets the click into it first; Enter after typing does not", () => {
+    const search = field("Search", "searchbox"), enter = (more = {}): RecEvent => at("key", { ...search, kc: "Enter", ...more })
+    const steps = browserSteps([start(), at("click", search), enter(), enter()])
+    expect(steps.map(s => s.argv)).toEqual([["click", "searchbox:Search"], ["keys", "Enter"], ["keys", "Enter"]])
+    expect(new Set(steps.map(s => s.key)).size).toBe(3)
+    expect(argv([start(), ...typed("Notes", "a"), at("key", { ...field("Notes"), kc: "Enter" }), at("mut"), at("key", { ...field("Notes"), kc: "Enter" })])).toEqual([["type", "textbox:Notes", "a"], ["keys", "Enter"], ["keys", "Enter"]])
+    // Something else had the cursor in between: another field, a button, or a new page.
+    expect(argv([start(), at("input", { ...search, v: "a" }), at("click", button("Filter")), at("click", search), enter()])).toEqual([["type", "searchbox:Search", "a"], ["click", "button:Filter"], ["click", "searchbox:Search"], ["keys", "Enter"]])
+    expect(argv([start(), at("input", { ...search, v: "a" }), enter(), at("nav", { typ: "hard", tt: "form_submit", u: "https://harbor.example/?q=a" }, 200), at("click", search), enter()])).toEqual([["type", "searchbox:Search", "a"], ["keys", "Enter"], ["click", "searchbox:Search"], ["keys", "Enter"]])
+    expect(argv([start(), at("click", { r: "textbox", ref: "e4", sel: "#q" }), at("key", { r: "textbox", ref: "e4", sel: "#q", kc: "Enter" })])).toEqual([["click", "--selector", "#q"], ["keys", "Enter"]])
+  })
+
+  test("an Enter that the form refused is a check of the form, and so is one right before the next choice", () => {
+    const order = field("Order"), first = [start(), at("click", order)], enter = at("key", { ...order, kc: "Enter" }), pressed = [...first, enter, at("click", { ...button("Go"), enter: enter.s }, 4), at("invalid", { enter: enter.s }, 4)]
+    const check = [["click", "textbox:Order"], ["act", "textbox:Order", "--keys", "Enter", "--validate"]], steps = browserSteps(pressed)
+    expect(steps.map(s => s.argv)).toEqual(check)
+    // Nothing is sent, so nothing is asked.
+    expect([steps[1].label, steps[1].asks, planProblems(stepLines(steps, { marks: () => [] }).join("\n"), "macro")]).toEqual(["Press Enter", undefined, []])
+    expect(argv([...pressed, at("input", { ...field("Region", "combobox"), kind: "select" }, 40), at("change", { ...field("Region", "combobox"), kind: "select", v: "East" }, 1)])).toEqual([...check, ["select", "combobox:Region", "East"]])
+    // Without a name there is no check, and never a bare key in its place, which a page could send on. What the page showed then is needed later.
+    const unnamed = [first[0], { ...enter, q: undefined, n: undefined, sel: "#q" }, pressed[4]]
+    expect(argv([...unnamed, at("click", button("Next"))])).toEqual([["click", "button:Next"]])
+    expect(browserSteps([...unnamed, at("mut"), at("click", button("Use last town"))])).toMatchObject([{ argv: [], label: "Press Enter", todo: expect.stringMatching(/^enter this by hand: press Enter in textbox/) }, { argv: ["click", "button:Use last town"] }])
+  })
+
+  test("a list with several choices is one step with all of them, kept up to date while it is changed", () => {
+    const teams = { ...field("Teams", "listbox"), kind: "select" }, choose = (more: object, ...vals: string[]): RecEvent => at("change", { ...teams, v: vals[0], opt: vals.map(v => v.toUpperCase()).join(", "), many: vals.length, vals, ...more })
+    const three = browserSteps([start(), choose({}, "sales"), choose({}, "sales", "finance"), choose({}, "sales", "finance", "design"), at("click", button("Save"))])
+    expect(three.map(s => [s.argv, s.label])).toEqual([[["select", "listbox:Teams", "sales", "finance", "design"], "Choose SALES, FINANCE, DESIGN in Teams"], [["click", "button:Save"], "Save"]])
+    const [line] = stepLines(three, { marks: () => [] }), said = normalizeArgsSplit(splitLine(line).slice(1))
+    expect(planProblems(line, "macro")).toEqual([])
+    expect(parseActionsCommand(said.argv, said.positionalCount)).toMatchObject({ type: "select_options", values: ["sales", "finance", "design"] })
+    // A value that looks like a flag is still a value.
+    const odd = browserSteps([start(), choose({}, "-1", "--all")])[0].argv, words = normalizeArgsSplit(odd)
+    expect(parseActionsCommand(words.argv, words.positionalCount)).toMatchObject({ type: "select_options", values: ["-1", "--all"] })
+    // Without a name, or with values that do not say which entries they were, it is still one to do by hand.
+    for (const vals of [undefined, []]) for (const chosen of [["sales", "finance"], ["sales"]]) if (vals || chosen.length > 1) expect(browserSteps([start(), choose({ vals }, ...chosen)])[0]).toMatchObject({ argv: [], todo: expect.stringContaining("SALES") })
+    expect(browserSteps([start(), choose({ q: undefined }, "sales", "finance")])[0]).toMatchObject({ argv: [], todo: expect.stringContaining("Teams") })
+    // All taken back: no command says that.
+    for (const vals of [undefined, []]) expect(browserSteps([start(), choose({}, "sales"), choose({ vals, v: "" })])).toMatchObject([{ argv: [], label: "Choose nothing in Teams", todo: "enter the choices in Teams by hand: all of them were taken back" }])
+  })
+
+  test("a list with several choices in an older recording is one step to do by hand", () => {
+    const teams = { ...field("Teams", "listbox"), kind: "select" }, choose = (opt: string, many: number): RecEvent => at("change", { ...teams, v: opt.split(", ")[0].toLowerCase(), opt, many })
+    const three = browserSteps([start(), choose("Sales", 1), choose("Sales, Finance", 2), choose("Sales, Finance, Design", 3), at("click", button("Save"))])
+    expect(three.map(s => [s.argv, s.label])).toEqual([[[], "Choose Sales, Finance, Design in Teams"], [["click", "button:Save"], "Save"]])
+    const file = stepLines(three, { marks: () => [] }).join("\n")
+    expect(readMacroFile(file).steps.map(s => !!s.problem)).toEqual([true, false])
+    expect(macroPlanError("teams", file)).toContain("Sales, Finance, Design")
+    // Down to one again: a run can do that.
+    expect(argv([start(), choose("Sales", 1), choose("Sales, Finance", 2), choose("Finance", 1)])).toEqual([["select", "listbox:Teams", "finance"]])
+    // An ordinary list: every change is a choice of its own.
+    const meal = { ...field("Meal", "combobox"), kind: "select" }
+    expect(argv([start(), at("change", { ...meal, v: "a", opt: "A" }), at("change", { ...meal, v: "b", opt: "B" })])).toEqual([["select", "combobox:Meal", "a"], ["select", "combobox:Meal", "b"]])
+  })
+
+  describe("arrow keys", () => {
+    const region = { ...field("Region", "combobox"), kind: "select" }, city = field("City", "combobox")
+    const down = (on: Record<string, unknown>, kc = "ArrowDown", gap = 200): RecEvent => at("key", { ...on, kc }, gap)
+    const chose = (v: string): RecEvent[] => [at("input", { ...region, v: "" }, 5), at("change", { ...region, v, opt: v }, 5)]
+
+    test("in the browser's own list are the choice they end on", () => {
+      const four = [start(), at("click", region), down(region), ...chose("East"), at("mut"), down(region), ...chose("South"), down(region), ...chose("West"), down(region), ...chose("Centre")]
+      const steps = browserSteps([...four, at("click", button("Save"))])
+      expect(steps.map(s => [s.argv, s.label])).toEqual([[["select", "combobox:Region", "Centre"], "Choose Centre in Region"], [["click", "button:Save"], "Save"]])
+      // At the end of the list one more press changes nothing.
+      expect(argv([...four, down(region), down(region)])).toEqual([["select", "combobox:Region", "Centre"]])
+      // Chosen with the mouse in between, or gone away and come back: those are choices of their own.
+      expect(argv([...four, at("click", region), ...chose("North")])).toEqual([["select", "combobox:Region", "Centre"], ["select", "combobox:Region", "North"]])
+      expect(argv([...four, at("click", button("Next")), down(region), ...chose("North")])).toEqual([["select", "combobox:Region", "Centre"], ["click", "button:Next"], ["select", "combobox:Region", "North"]])
+    })
+
+    test("in a page's own list are one step that says how often", () => {
+      const steps = browserSteps([start(), down(city), at("mut"), down(city), down(city), at("mut"), down(city, "ArrowUp"), at("key", { ...city, kc: "Enter" }), down(city)])
+      expect(steps.map(s => [s.argv, s.label, s.settle])).toEqual([[["keys", "ArrowDown", "--times", "3"], "Press ArrowDown 3 times", true], [["keys", "ArrowUp"], "Press ArrowUp", false], [["keys", "Enter"], "Press Enter", false], [["keys", "ArrowDown"], "Press ArrowDown", false]])
+      expect(labelFor(["keys", "ArrowDown", "--times", "3"])).toBe("Press ArrowDown 3 times")
+      expect([labelFor(["keys", "2", "--times", "2"]), labelFor(["keys", "ArrowDown", "--times=3"])]).toEqual(["Press 2 2 times", "Press ArrowDown 3 times"])
+      expect(planProblems('interceptor keys "ArrowDown" --times 3', "macro")).toEqual([])
+      // Two frames with a list of the same name, also before their documents have an id.
+      for (const doc of ["d1", undefined]) for (const other of [{ fid: 4 }, { tid: 8 }]) expect(argv([start(), down({ ...city, doc, tid: 7 }), down({ ...city, doc, tid: 7, ...other })])).toEqual([["keys", "ArrowDown"], ["keys", "ArrowDown"]])
+      // The page asked for more entries in between, which the next press has to wait for.
+      const loads = browserSteps([start(), down(city), down(city), at("fetch", { m: "GET", u: "https://a.example/cities?page=2", st: 200 }, 20), at("mut", {}, 20), down(city)])
+      expect(loads.map(s => [s.argv, s.settle])).toEqual([[["keys", "ArrowDown", "--times", "2"], true], [["keys", "ArrowDown"], false]])
+      // Another field, and more than one command sends.
+      expect(argv([start(), down(city), down(field("Street", "combobox"))])).toEqual([["keys", "ArrowDown"], ["keys", "ArrowDown"]])
+      expect(argv([start(), ...Array.from({ length: 120 }, () => down(city))])).toEqual([["keys", "ArrowDown", "--times", "100"], ["keys", "ArrowDown", "--times", "20"]])
+    })
+  })
+
+  test("a character pressed in a text field is no step, also in an editor that writes it by itself and reports no value", () => {
+    const editor = field("Message"), press = (kc: string): RecEvent => at("key", { ...editor, kc }, 200)
+    expect(argv([start(), ...[..."jump"].flatMap(c => [press(c), at("mut", {}, 20)]), at("click", button("Close"))])).toEqual([["click", "button:Close"]])
+  })
+
+  test("two frames that have a field or a list of the same name are two, also before their documents have an id", () => {
+    const colors = { ...field("Colors", "listbox"), kind: "select", many: 1 }, note = field("Note")
+    expect(argv([start(), at("change", { ...colors, v: "red", vals: ["red"], doc: undefined, fid: 1 }), at("change", { ...colors, v: "green", vals: ["green"], doc: undefined, fid: 2 })])).toEqual([["select", "listbox:Colors", "red"], ["select", "listbox:Colors", "green"]])
+    expect(argv([start(), at("input", { ...note, v: "a", doc: undefined, fid: 1 }), at("input", { ...note, v: "b", doc: undefined, fid: 2 })])).toEqual([["type", "textbox:Note", "a"], ["type", "textbox:Note", "b"]])
   })
 
   test("a browser's own empty page is not a step, and a shortcut is named as on the keyboard", () => {

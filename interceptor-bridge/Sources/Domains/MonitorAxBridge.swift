@@ -47,7 +47,7 @@ final class MonitorAxBridge: @unchecked Sendable {
     private let lock = NSLock()
     // observer create/add/remove/run-loop and attribute reads
     // route through the transport (removes the `as! AXValue` casts in mergeFrame).
-    private let transport: any AXTransport = LiveAXTransport()
+    private let transport: any AXTransport
     private var observers: [pid_t: AXObserver] = [:]
     private var registered: [pid_t: [String]] = [:]
     private var callback: EventCallback?
@@ -63,6 +63,8 @@ final class MonitorAxBridge: @unchecked Sendable {
     private var coalesceCounts: [String: Int] = [:]
     private var coalesceTimer: DispatchSourceTimer?
     private let coalesceQueue = DispatchQueue(label: "interceptor.monitor.ax.coalesce")
+
+    init(transport: any AXTransport = LiveAXTransport()) { self.transport = transport }
 
     func setCoalesceMs(_ ms: Int) {
         lock.lock(); defer { lock.unlock() }
@@ -83,9 +85,15 @@ final class MonitorAxBridge: @unchecked Sendable {
         self.callback = cb
     }
 
+    /// Whether an app answers at all. The attribute is one that every app is asked for anyway: a browser that is asked for its role turns its accessibility on.
+    func answers(pid: pid_t) -> Bool {
+        transport.copyAttributeValue(transport.createApplication(pid: pid), kAXFrontmostAttribute as String).0 != .cannotComplete
+    }
+
     /// Returns the list of notifications that successfully registered for `pid`.
-    /// Empty array if observer creation fails (most often because the target
-    /// app has no AX surface or the bridge isn't AX-trusted).
+    /// Empty array if observer creation fails or the app takes none of them (it
+    /// has no AX surface, is still starting, or the bridge isn't AX-trusted).
+    /// Then nothing is kept, and a later call tries again.
     @discardableResult
     func attach(pid: pid_t, notifications: [String] = MonitorAxBridge.defaultNotifications) -> [String] {
         lock.lock()
@@ -110,6 +118,7 @@ final class MonitorAxBridge: @unchecked Sendable {
                 accepted.append(note)
             }
         }
+        guard !accepted.isEmpty else { return [] }
 
         // CFRunLoopAddSource targets the main run loop directly. Per the
         // existing AccessibilityDomain.swift:650 pattern this is called

@@ -14,10 +14,11 @@ import { DaemonGoneError, sendCommand, type Action } from "../transport"
 import { bridgePreflightFailure } from "./macos"
 import { startDaemon } from "../daemon-spawn"
 import {
-  HARNESSES, buildPrompt, chooseHarness, findHarness, harnessById, installedHarnesses, liveHome, modelFor, notFound,
-  readLiveConfig, saveLiveConfig, speakable, splitArgs, type Found, type HarnessKind, type LiveConfig,
+  HARNESSES, buildPrompt, chooseHarness, findHarness, harnessById, inApp, installedHarnesses, liveHome, modelFor, nextHarness, notFound,
+  readLiveConfig, saveLiveConfig, speakable, splitArgs, type Found, type Harness, type HarnessKind, type LiveConfig,
 } from "../live/harnesses"
-import { closeAllSessions, openSession, type Session } from "../live/sessions"
+import { ownCodexHome } from "./setup"
+import { NeedsPerson, SignedOut, closeAllSessions, openSession, type Need, type Session } from "../live/sessions"
 import { resolveStt, whisperHear } from "../live/stt"
 
 const SUBS = new Set(["run", "start", "stop", "toggle", "status", "harnesses", "use", "ask", "say"])
@@ -48,6 +49,7 @@ const KIND_TEXT: Record<HarnessKind, string> = {
   acp: "stays open (ACP)",
   pi: "stays open (Pi RPC)",
   oneshot: "new process per request",
+  "claude-app": "the Claude app's window, a new chat each time Live starts",
 }
 
 type Parsed = { sub: string; words: string[]; values: Record<string, string>; flags: Set<string> }
@@ -147,7 +149,14 @@ function sessionOptions(found: Found, parsed: Parsed, onCommandLine: boolean) {
   mkdirSync(cwd, { recursive: true })
   const args = (onCommandLine ? parsed.values["--args"] : undefined) ?? found.saved.args ?? ""
   const debug = process.env.INTERCEPTOR_LIVE_DEBUG ? (line: string) => console.error(line.length > 1200 ? line.slice(0, 1200) + "…" : line) : undefined
-  return { cwd, model: onCommandLine ? parsed.values["--model"] : undefined, extraArgs: splitArgs(args), debug }
+  // The ChatGPT app is not started from a terminal, so its login is never in a CODEX_HOME that is set there.
+  const env = found.harness.id === "chatgpt" ? { ...process.env, CODEX_HOME: undefined } : undefined
+  return { cwd, model: onCommandLine ? parsed.values["--model"] : undefined, extraArgs: splitArgs(args), debug, env, helper: (action: Action) => bridge(action, true) }
+}
+
+/** No agent on the command line and none saved. Only then may Live take another one by itself. */
+function nothingChosen(parsed: Parsed, live: LiveConfig): boolean {
+  return !parsed.values["--harness"] && !live.harness
 }
 
 // ── harnesses, use, status, stop ──────────────────────────────────────────────
@@ -200,6 +209,7 @@ async function useHarness(parsed: Parsed, jsonMode: boolean): Promise<number> {
   if (id) {
     const harness = harnessById(id)
     if (!harness) throw new Error(`no harness named ${id}; choose one of: ${HARNESSES.map(h => h.id).join(", ")}`)
+    if (inApp(harness) && parsed.values["--path"]) throw new Error(`${harness.label} is always the app in the Applications folder, so it takes no --path; nothing was saved`)
     // Saved in full: live starts the agent later, from another folder.
     if (parsed.values["--path"]) parsed.values["--path"] = resolve(parsed.values["--path"])
     const path = parsed.values["--path"]
@@ -211,7 +221,7 @@ async function useHarness(parsed: Parsed, jsonMode: boolean): Promise<number> {
     // An empty value clears a saved path, also one that no longer exists.
     else if (path === "" && probe.harnesses?.[id]) delete probe.harnesses[id].path
     if (!findHarness(harness, probe)) {
-      missing = notFound(harness, probe) + (probe.harnesses?.[id]?.path ? "" : "; pass --path <binary> if it lives elsewhere")
+      missing = notFound(harness, probe) + (probe.harnesses?.[id]?.path || inApp(harness) ? "" : "; pass --path <binary> if it lives elsewhere")
       // A saved path is cleared all the same; the agent is just not chosen.
       if (!stale) throw new Error(missing)
     }
@@ -393,15 +403,31 @@ async function ask(parsed: Parsed, jsonMode: boolean): Promise<number> {
   }
   if (!text) throw new Error('live ask needs a request: interceptor live ask "open example.com and read me the heading"')
   const live = readLiveConfig()
-  const found = chooseHarness(parsed.values["--harness"], live)
-  const session = await openSession(found, sessionOptions(found, parsed, true))
+  let found = chooseHarness(parsed.values["--harness"], live)
+  // Both would write in the one window Claude has.
+  const usedByLive = (next: Found) => { if (next.harness.kind === "claude-app" && runningLoop()?.agent === next.harness.id) throw new Error(`Interceptor Live is using ${next.harness.label} now. Ask there, or close Live first`) }
+  // Before the request is sent, and only with nothing chosen: an agent that says it is signed out gives way to the next.
+  const checkSignIn = nothingChosen(parsed, live), passed: Harness[] = []
+  let session: Session | undefined
+  while (!session) {
+    usedByLive(found)
+    try { session = await openSession(found, { ...sessionOptions(found, parsed, !passed.length), checkSignIn }) } catch (error) {
+      if (!checkSignIn || !(error instanceof SignedOut)) throw error
+      passed.push(found.harness)
+      const next = nextHarness(found.harness, passed, live)
+      if (!next) throw passed.length > 1 ? new SignedOut() : error
+      console.error(`note: ${found.harness.label} is signed out; asking ${next.harness.label}`)
+      found = next
+    }
+  }
+  const model = modelFor(found, passed.length ? undefined : parsed.values["--model"])
   try {
     if (session.note) console.error(`note: ${session.note}`)
     const started = performance.now()
-    const result = await session.ask(buildPrompt(text, true, found.harness.hint), { onStep: step => console.error(`  → ${step}`) })
+    const result = await session.ask(buildPrompt(text, true, found.harness.hint), { onStep: step => console.error(`  → ${step}`), said: text })
     const seconds = Number(((performance.now() - started) / 1000).toFixed(1))
     for (const refused of result.refused ?? []) console.error(`  refused: ${refused}`)
-    if (jsonMode) console.log(JSON.stringify({ agent: found.harness.id, model: modelFor(found, parsed.values["--model"]) ?? null, mode: session.mode, heard: audio ? text : undefined, reply: result.text, ok: result.ok, error: result.error, refused: result.refused ?? [], seconds }))
+    if (jsonMode) console.log(JSON.stringify({ agent: found.harness.id, model: model ?? null, mode: session.mode, heard: audio ? text : undefined, reply: result.text, ok: result.ok, error: result.error, refused: result.refused ?? [], seconds }))
     else if (result.ok) console.log(result.text)
     else console.error(`error: ${result.error ?? "the agent did not finish"}`)
     if (result.ok && parsed.flags.has("--speak") && speakable(result.text)) {
@@ -490,6 +516,11 @@ async function runLoop(parsed: Parsed, jsonMode: boolean): Promise<number> {
   const say = (line: string, event?: Record<string, unknown>) => console.log(jsonMode ? JSON.stringify(event ?? { note: line }) : line)
   const config = readLiveConfig()
   let found = chooseHarness(parsed.values["--harness"], config)
+  /** Nothing was chosen, so until the first agent is up one that says it is signed out gives way to the next. */
+  let passing = nothingChosen(parsed, config)
+  const passed: Harness[] = []
+  /** Nobody chose the agent that is shown, so a pick of it is the person's first choice. */
+  let tookItself = passing
   const voice = parsed.values["--voice"] ?? config.voice
   // Off for this run with --no-speak, off as a setting with `live use --no-speak`, and the
   // pill's "Respond With Voice" item changes it while live runs.
@@ -505,6 +536,8 @@ async function runLoop(parsed: Parsed, jsonMode: boolean): Promise<number> {
     harnesses: installedHarnesses(readLiveConfig()).map(f => ({ id: f.harness.id, label: f.harness.label })),
     selected: wanted || found.harness.id, vocab, pill: !parsed.flags.has("--no-pill"), keepAudio: stt.engine === "whisper", speak,
     repick: true,
+    // The helper app does not see a CODEX_HOME of this terminal, so it offers nothing for that Codex.
+    ...(ownCodexHome() ? { ownCodexHome: true } : {}),
     // So the pill's close button can end this loop the way `live stop` does.
     pid: process.pid,
     ...(parsed.values["--device"] ? { device: parsed.values["--device"] } : {}),
@@ -562,7 +595,7 @@ async function runLoop(parsed: Parsed, jsonMode: boolean): Promise<number> {
   } catch (error) { forget(); throw error }
 
   /** Tell the pill. True when it was told. A helper app that does not say so must not hold up the loop. */
-  const state = (name: string, text = "") => Promise.race([bridge({ type: "macos_live", sub: "state", state: name, text: text.slice(0, 300) }).then(() => true, () => false), Bun.sleep(2000).then(() => false)])
+  const state = (name: string, text = "", selected?: string, need?: Need) => Promise.race([bridge({ type: "macos_live", sub: "state", state: name, text: text.slice(0, 300), ...(selected && { selected }), ...(need && { need }) }).then(() => true, () => false), Bun.sleep(2000).then(() => false)])
   let session: Session | undefined
   let first = true
   let turn: Promise<void> | undefined
@@ -573,6 +606,8 @@ async function runLoop(parsed: Parsed, jsonMode: boolean): Promise<number> {
   let announced = false
   /** Why no agent is running, when the last one did not start. */
   let failed = ""
+  /** What the person can do about that with the button beside the reason. */
+  let need: Need | undefined
   /** The loop is waiting for an answer of its own to be spoken. */
   let speaking = false
   let attempt = 0
@@ -599,7 +634,7 @@ async function runLoop(parsed: Parsed, jsonMode: boolean): Promise<number> {
     }
     const watchPick = async () => { while (!over) { await Bun.sleep(PICK_CHECK_MS); await checkPick() } }
     const bringUp = async () => {
-      const opened = await openSession(found, sessionOptions(found, parsed, onCommandLine))
+      const opened = await openSession(found, { ...sessionOptions(found, parsed, onCommandLine), checkSignIn: passing })
       if (over) { opened.close(); return }
       session = opened
       first = true
@@ -610,6 +645,7 @@ async function runLoop(parsed: Parsed, jsonMode: boolean): Promise<number> {
           new Promise<null>(done => { late = setTimeout(() => done(null), WARM_UP_LIMIT_MS) }),
         ])
         if (warm === null) { opened.cancel(); throw new Error(`${found.harness.label} did not answer its first message in ${WARM_UP_LIMIT_MS / 1000} s`) }
+        if (warm.signedOut) throw new SignedOut(found.harness.label)
         if (!warm.ok) throw new Error(`${found.harness.label} did not answer: ${(warm.error ?? "no reply").replace(`${found.harness.label} stopped: `, "")}`)
         first = false
       }
@@ -617,14 +653,17 @@ async function runLoop(parsed: Parsed, jsonMode: boolean): Promise<number> {
     // Checked once more when the agent is up: it can start faster than the first look.
     // Also when it did not come up: then the pick is what counts, not the failure.
     const failedToStart = async (error: unknown) => {
-      if (!over) setPhase("failed", errorText(error))
+      // Not said of one that gives way: `live start` would take it for the end.
+      if (!over && !nextFor(error)) setPhase("failed", errorText(error))
       await checkPick()
       throw error
     }
     try { await Promise.race([bringUp().then(checkPick, failedToStart), watchPick()]) } finally { over = true; clearTimeout(late) }
     failed = ""
     setPhase("ready")
-    await state("idle")
+    // The dropdown beside the line shows who it is now. The line says why, in the room it has.
+    const [one, two, ...more] = passed.splice(0).map(h => h.label)
+    await state("idle", !one ? "" : !two ? `${one} is signed out, so this is ${found.harness.label}.` : `${one} and ${more.length ? `${more.length + 1} more` : two} are signed out.`)
     if (announced) return
     announced = true
     // The --model of this run belongs to the agent it was started with, not to one picked since.
@@ -640,13 +679,48 @@ async function runLoop(parsed: Parsed, jsonMode: boolean): Promise<number> {
     }
   }
 
+  /** Who takes the place of an agent that did not start, if anyone may. */
+  const nextFor = (error: unknown) => passing && error instanceof SignedOut ? nextHarness(found.harness, [...passed, found.harness], readLiveConfig()) : undefined
+
+  /**
+   * The first start. With nothing chosen, an agent that says it is signed out gives way to the next one. The pill shows
+   * who it is, nothing is saved, and what was said meanwhile is not handed on: it carries the agent it was said to.
+   */
+  const openFirst = async () => {
+    for (;;) {
+      try { return await open() } catch (error) {
+        const next = nextFor(error)
+        if (!next && error instanceof SignedOut && passed.length) throw new SignedOut()
+        if (!next) throw error
+        closeAllSessions()
+        dropSession()
+        // A dropdown that still showed the old agent would look like the person's pick of it.
+        if (!await state("thinking", `Starting ${next.harness.label}…`, next.harness.id)) throw error
+        say(`note: ${found.harness.label} is signed out; starting ${next.harness.label}`, { event: "passed-over", agent: found.harness.id, next: next.harness.id })
+        passed.push(found.harness)
+        // The flags of this run were for the first agent.
+        onCommandLine = false
+        found = next
+      }
+    }
+  }
+
   /** Close the agent and forget it. (`open` assigns `session` from inside a closure, which the type checker cannot follow.) */
   const dropSession = () => { (session as Session | undefined)?.close(); session = undefined }
+
+  /** The agent's session has ended by itself. The loop goes on, and the person picks an agent again. */
+  const sessionOver = (why: string, what?: Need) => {
+    dropSession()
+    failed = why
+    need = what
+    setPhase("failed", why)
+    say(`error: ${why}`, { event: "error", message: why })
+  }
 
   /** With no agent running, the pill says why, whatever else it was told since. Said again when it was not taken. */
   const sayWhy = async () => {
     if (session || !failed) return
-    if (!await state("error", pillLine(failed))) await state("error", pillLine(failed))
+    if (!await state("error", pillLine(failed), undefined, need)) await state("error", pillLine(failed), undefined, need)
   }
 
   /** The agent did not come up: forget it and say why. The loop goes on, so the person can pick again. */
@@ -660,6 +734,7 @@ async function runLoop(parsed: Parsed, jsonMode: boolean): Promise<number> {
     if (replaced) { wanted = error.by; return }
     say(`error: ${message}`, { event: "error", message })
     failed = message
+    need = error instanceof NeedsPerson ? error.need : undefined
     // With no pill there is no dropdown to pick from, and the loop is about to end.
     if (parsed.flags.has("--no-pill")) return
     await sayWhy()
@@ -734,13 +809,19 @@ async function runLoop(parsed: Parsed, jsonMode: boolean): Promise<number> {
       const asked = current.ask(buildPrompt(text, first, found.harness.hint), {
         onStep: step => { say(`  → ${step}`, { event: "step", step }); void state("working", step) },
         stopped: halted,
+        said: text,
       })
       void state("thinking", text)
       const result = await asked
-      first = false
+      if (!result.unsent) first = false
       const seconds = Number(((performance.now() - started) / 1000).toFixed(1))
       for (const refused of result.refused ?? []) say(`  refused: ${refused}`, { event: "refused", action: refused })
-      if (result.cancelled) { say("stopped", { event: "stopped" }); await state("idle", "Stopped"); return }
+      if (result.over && session === current) {
+        sessionOver(result.error ?? `${label} stopped`, result.over.need)
+        await sayWhy()
+        return
+      }
+      if (result.cancelled) { say(result.stopNote ? `stopped. ${result.stopNote}` : "stopped", { event: "stopped" }); await state("idle", result.stopNote ?? "Stopped"); return }
       if (!result.ok) {
         say(`error: ${result.error ?? "the agent did not finish"}`, { event: "error", message: result.error })
         await state("error", result.error ?? "The agent did not finish")
@@ -779,10 +860,12 @@ async function runLoop(parsed: Parsed, jsonMode: boolean): Promise<number> {
     readChoices(helper)
     if (helper.selected && helper.selected !== found.harness.id) wanted = helper.selected
     // Another agent picked before the first one was started: that one is started instead, from its event.
-    if (!helper.selected || helper.selected === found.harness.id) try { await open() } catch (error) {
+    if (!helper.selected || helper.selected === found.harness.id) try { await openFirst() } catch (error) {
       await startFailed(error)
       if (parsed.flags.has("--no-pill")) return 1
     }
+    passing = false
+    passed.length = 0
 
     let failures = 0
     while (!quitting) {
@@ -797,6 +880,9 @@ async function runLoop(parsed: Parsed, jsonMode: boolean): Promise<number> {
         // key again and carry on. Give up only when it stays down.
         if (++failures > 5) throw error
         say(`note: the helper app did not answer (${error instanceof Error ? error.message.split(".")[0] : error}); reconnecting`)
+        // A request that is on its way hears of it by itself.
+        const over = session?.helperGone?.()
+        if (over && !turn) sessionOver(over)
         await Bun.sleep(1500)
         // One try, and then the poll again: the events that wait there (a stop, the voice switch) are for a request that is
         // on its way, and may not wait for a registration whose answer is lost as well.
@@ -852,11 +938,16 @@ async function runLoop(parsed: Parsed, jsonMode: boolean): Promise<number> {
           if (!speak) void bridge({ type: "macos_speak", sub: "stop" }).catch(() => {})
           break
         case "error": say(`error: ${event.message}`, { event: "error", message: event.message }); break
+        // What the button on the pill was for is done. With an agent running by now there is nothing to try again.
+        case "button": if (session || !failed || !need) break
         case "harness": {
+          if (event.event === "button") event = { event: "harness", id: found.harness.id }
           wanted = ""
           // The agent already running, chosen again: nothing to do. One that did not start is tried again. And one the
           // person came back to from another, whose pick was lost: what was said before that is not wanted any more.
           if (event.id === found.harness.id && session) {
+            if (tookItself) saveLiveConfig(live => { live.harness = found.harness.id })
+            tookItself = false
             if (event.changed) { stopAll(); if (speaking) void bridge({ type: "macos_speak", sub: "stop" }).catch(() => {}); if (turn) session.cancel() }
             break
           }

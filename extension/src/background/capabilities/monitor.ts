@@ -47,6 +47,8 @@ interface TrustedActionRecord {
 interface SessionRecord {
   sessionId: string
   taskId?: string
+  /** The group of the caller that started it. */
+  group?: string
   rootTabId: number
   startedAt: number
   instruction?: string
@@ -750,11 +752,34 @@ async function resolveTabForMonitor(group?: string): Promise<{ tabId?: number; e
   return { error: "no interceptor-managed tab found — use 'interceptor tab new' or pass --tab" }
 }
 
-function resolveSessionWithoutTab(): { tabId: number; sessionId: string } | undefined {
-  for (const [tid, sid] of activeSessionByTab) {
-    return { tabId: tid, sessionId: sid }
+const currentTab = (session: SessionRecord): number => getCurrentAttachment(session)?.tabId ?? session.rootTabId
+
+/**
+ * The recording a stop, pause or resume is about: the one with that id, the one on the tab the caller named, or the
+ * only one of the caller's own group. Never another one instead. The dispatcher picks no tab for these actions, so a
+ * `tabId` that arrives here was named by the caller.
+ */
+function namedSession(
+  action: { type: string; [key: string]: unknown },
+  tabId: number | undefined
+): SessionRecord | { error: string } {
+  if (action.sessionId !== undefined) {
+    return sessions.get(String(action.sessionId)) ?? { error: `recording ${action.sessionId} is not going on` }
   }
-  return undefined
+  if (tabId !== undefined) {
+    return getActiveSessionForTab(tabId) ?? { error: `no active monitor session on tab ${tabId}` }
+  }
+  const all = [...sessions.values()]
+  if (all.length === 0) return { error: "no active monitor session" }
+  const group = typeof action.group === "string" && action.group.length > 0 ? action.group : undefined
+  const own = group ? all.filter((session) => session.group === group) : all
+  if (own.length === 1) return own[0]
+  const list = (own.length > 0 ? own : all)
+    .map((session) => `${session.sessionId} on tab ${currentTab(session)}${session.group ? ` (group '${session.group}')` : ""}`)
+  return {
+    error: `${own.length > 0 ? `${own.length} recordings are` : "no recording is"} going on${group ? ` in group '${group}'` : ""}; ` +
+      `name the one you mean with 'interceptor monitor ${action.type.slice("monitor_".length)} <id>': ${list.join(", ")}`
+  }
 }
 
 function clearPendingChildTabsForSession(sessionId: string): void {
@@ -809,6 +834,7 @@ export async function handleMonitorActions(
       const session: SessionRecord = {
         sessionId,
         taskId,
+        ...(typeof action.group === "string" && action.group.length > 0 ? { group: action.group } : {}),
         rootTabId: resolvedTabId,
         startedAt,
         instruction,
@@ -888,18 +914,14 @@ export async function handleMonitorActions(
     }
 
     case "monitor_stop": {
-      let resolvedTabId = tabId
-      let sid = activeSessionByTab.get(resolvedTabId)
-      if (!sid) {
-        const found = resolveSessionWithoutTab()
-        if (found) { resolvedTabId = found.tabId; sid = found.sessionId }
-      }
-      if (!sid) {
-        return { success: false, error: `no active monitor session on tab ${resolvedTabId || "(none)"}` }
-      }
-      const session = sessions.get(sid)!
+      const session = namedSession(action, tabId)
+      if ("error" in session) return { success: false, error: session.error }
+      const sid = session.sessionId
       const current = getCurrentAttachment(session)
-      const disarmRes = await sendDisarmToTab(resolvedTabId, current?.documentId) as { success?: boolean; counts?: { evt: number; mut: number; net: number } } | null
+      const resolvedTabId = currentTab(session)
+      // Another recording may have followed the person onto this tab: its recorder stays on.
+      const disarmRes = activeSessionByTab.get(resolvedTabId) !== sid ? null
+        : await sendDisarmToTab(resolvedTabId, current?.documentId) as { success?: boolean; counts?: { evt: number; mut: number; net: number } } | null
       const dur = Date.now() - session.startedAt
       const countsSnapshot = { ...session.counts }
       try {
@@ -929,7 +951,7 @@ export async function handleMonitorActions(
       } finally {
         if (session.macro) for (const a of session.attachments.values()) badge(a.tabId, "")
         sessions.delete(sid)
-        activeSessionByTab.delete(resolvedTabId)
+        for (const [tab, on] of activeSessionByTab) if (on === sid) activeSessionByTab.delete(tab)
         clearPendingChildTabsForSession(sid)
       }
       return {
@@ -987,16 +1009,11 @@ export async function handleMonitorActions(
     }
 
     case "monitor_pause": {
-      let resolvedTabId = tabId
-      let sid = activeSessionByTab.get(resolvedTabId)
-      if (!sid) {
-        const found = resolveSessionWithoutTab()
-        if (found) { resolvedTabId = found.tabId; sid = found.sessionId }
-      }
-      if (!sid) return { success: false, error: `no active monitor session on tab ${resolvedTabId || "(none)"}` }
-      const session = sessions.get(sid)!
+      const session = namedSession(action, tabId)
+      if ("error" in session) return { success: false, error: session.error }
+      const sid = session.sessionId
       session.paused = true
-      if (session.macro) badge(resolvedTabId, "II")
+      if (session.macro) badge(currentTab(session), "II")
       sendToHost({
         type: "event",
         event: "mon_pause",
@@ -1011,15 +1028,11 @@ export async function handleMonitorActions(
     }
 
     case "monitor_resume": {
-      let resolvedTabId = tabId
-      let sid = activeSessionByTab.get(resolvedTabId)
-      if (!sid) {
-        const found = resolveSessionWithoutTab()
-        if (found) { resolvedTabId = found.tabId; sid = found.sessionId }
-      }
-      if (!sid) return { success: false, error: `no active monitor session on tab ${resolvedTabId || "(none)"}` }
-      const session = sessions.get(sid)!
+      const session = namedSession(action, tabId)
+      if ("error" in session) return { success: false, error: session.error }
+      const sid = session.sessionId
       const current = getCurrentAttachment(session)
+      const resolvedTabId = currentTab(session)
       session.paused = false
       sendToHost({
         type: "event",
@@ -1031,9 +1044,11 @@ export async function handleMonitorActions(
         t: Date.now(),
         ...(current ? { tid: current.tabId, doc: current.documentId } : {})
       })
-      const armResult = await rearmTabForSession(resolvedTabId, session, current?.documentId)
-      if (!armResult.success) {
-        console.error(`re-arm after resume failed on tab ${resolvedTabId}:`, armResult.error)
+      if (activeSessionByTab.get(resolvedTabId) === sid) {
+        const armResult = await rearmTabForSession(resolvedTabId, session, current?.documentId)
+        if (!armResult.success) {
+          console.error(`re-arm after resume failed on tab ${resolvedTabId}:`, armResult.error)
+        }
       }
       return { success: true, data: { sessionId: sid, paused: false } }
     }

@@ -14,16 +14,19 @@
  * `pageId` is the document's time origin, different for every document. Two
  * reads with different ids read two documents (the page changed in between),
  * and then neither one's status or address is the other's.
+ *
+ * `hidden`: the tab is not showing, and its timers run about once a second.
  */
 export function documentFacts(
-  doc: { location: { href: string } } = document,
+  doc: { location: { href: string }; hidden?: boolean } = document,
   perf: { timeOrigin?: number; getEntriesByType?: (type: string) => unknown[] } = performance
-): { pageUrl: string; pageId?: number; httpStatus?: number } {
+): { pageUrl: string; pageId?: number; httpStatus?: number; hidden?: true } {
   let status: unknown
   try { status = (perf.getEntriesByType?.("navigation")[0] as { responseStatus?: unknown } | undefined)?.responseStatus } catch {}
   return {
     pageUrl: doc.location.href,
     ...(typeof perf.timeOrigin === "number" && Number.isFinite(perf.timeOrigin) ? { pageId: perf.timeOrigin } : {}),
     ...(typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599 ? { httpStatus: status } : {}),
+    ...(doc.hidden === true ? { hidden: true as const } : {}),
   }
 }

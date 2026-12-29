@@ -6,7 +6,7 @@ export const MONITOR_EVENT_NAMES = new Set([
   // Lifecycle (shared)
   "mon_start", "mon_stop", "mon_pause", "mon_resume", "mon_attach", "mon_detach",
   // Input / interaction (shared)
-  "click", "dblclick", "rclick", "input", "change", "submit",
+  "click", "dblclick", "rclick", "input", "change", "submit", "invalid",
   "key", "scroll", "focus", "blur", "copy", "paste",
   "mut", "fetch", "xhr", "sse",
   "ws_opening", "ws_open", "ws_send", "ws_message", "ws_error", "ws_close",

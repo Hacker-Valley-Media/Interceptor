@@ -35,6 +35,9 @@ import {
   readSessionMeta,
   writeSessionMeta,
 } from "../shared/monitor-artifacts"
+import { EVENTS_PATH } from "../shared/platform"
+
+if (!EVENTS_PATH.includes("interceptor-test-log-")) throw new Error("these tests delete the event log: start them in the repository root, where bunfig.toml gives them one of their own")
 
 describe("monitor task envelope", () => {
   let taskRoot: string

@@ -45,6 +45,25 @@ describe("Safari native relay client", () => {
     expect(delivered).toHaveLength(2)
   })
 
+  test("what goes once is sent with the next exchange, and is not kept when that one fails", async () => {
+    const sent: any[] = [], lost: string[] = []
+    let answer: unknown = { connected: false, messages: [], error: "gone" }
+    const relay = new SafariNativeRelayClient({
+      runtime: { sendNativeMessage: async (_app: string, message: unknown) => { sent.push((message as { outbound: unknown[] }).outbound); return answer } } as SafariNativeRelayRuntime,
+      contextId: "safari", onMessage: () => {},
+    })
+    relay.enqueue("kept")
+    relay.sendOnce("install", () => lost.push("install"))
+    await expect(relay.exchangeOnce()).rejects.toThrow("gone")
+    expect(lost).toEqual(["install"])
+    answer = { connected: true, messages: [] }
+    await relay.exchangeOnce()
+    relay.sendOnce("status", () => lost.push("status"))
+    await relay.exchangeOnce()
+    expect(sent).toEqual([["kept", "install"], ["kept"], ["status"]])
+    expect(lost).toEqual(["install"])
+  })
+
   test("retains outbound messages when a native exchange fails", async () => {
     const envelopes: Array<Record<string, unknown>> = []
     let attempt = 0

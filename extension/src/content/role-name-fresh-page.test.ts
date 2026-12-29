@@ -49,6 +49,23 @@ describe("role:name on a page that was never read", () => {
     expect(fired).toEqual(["b"])
   })
 
+  test("focus, hover and drag reach the named control as the CLI sends it, and say so when there is none", async () => {
+    const { handleFocus } = await import("./actions/focus"), { handleHover } = await import("./actions/hover"), { handleDrag } = await import("./actions/drag")
+    const { parseActionsCommand } = await import("../../../cli/commands/actions")
+    render('<button id="a">Archive</button><button id="b">Delete</button>')
+    const fired: string[] = []
+    for (const id of ["a", "b"]) for (const type of ["focus", "mouseover", "mousedown"]) document.getElementById(id)!.addEventListener(type, () => fired.push(`${type}:${id}`))
+    const drag = ["--from", "1,1", "--to", "9,1"]
+    expect((await handleFocus(parseActionsCommand(["focus", "button:Delete"], 1))).success).toBe(true)
+    expect((await handleHover(parseActionsCommand(["hover", "button:Archive"], 1))).success).toBe(true)
+    expect((await handleDrag(parseActionsCommand(["drag", "button:Delete", ...drag], 1))).success).toBe(true)
+    expect(fired).toEqual(["focus:b", "mouseover:a", "mousedown:b"])
+    for (const [act, argv] of [[handleFocus, ["focus"]], [handleHover, ["hover"]], [handleDrag, ["drag"]]] as const) {
+      expect(await act(parseActionsCommand([...argv, "button:Nope", ...(argv[0] === "drag" ? drag : [])], 1))).toMatchObject({ success: false, error: "no element matching button:Nope" })
+      expect((await act(parseActionsCommand([...argv, "e99", ...(argv[0] === "drag" ? drag : [])], 1))).error).toContain("stale element [e99]")
+    }
+  })
+
   test("select finds a list by its name, as the CLI sends it, and refuses anything else of that name", async () => {
     const { handleSelectOption } = await import("./actions/type")
     const { parseActionsCommand } = await import("../../../cli/commands/actions")

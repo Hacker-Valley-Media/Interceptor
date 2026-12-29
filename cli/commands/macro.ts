@@ -13,7 +13,7 @@
 import { FLAG_INVENTORY } from "../normalize"
 import { active, order, type Entry } from "../macro/activity"
 import { sayStarted } from "../macro/detach"
-import { macroDetail, macroRows } from "../macro/facts"
+import { macroDetail, macroRows, readFacts, writeFacts } from "../macro/facts"
 import { commandLine, editMacro, LEVELS, readMacroFile, type Level, type MacroEdits } from "../macro/macro-file"
 import { deleteDraft, nameFor, readDraft, newestDraft, saveDraft } from "../macro/draft"
 import { discardRecording, endWhatIsLeft, recordingState, startRecording, stopRecording, tellRecording } from "../macro/record"
@@ -30,16 +30,14 @@ import { sendCommand } from "../transport"
 import { buildPlan, listSessions } from "./monitor"
 import { parseScript, type Step } from "./run"
 
-/** Every flag of every `macro` subcommand that takes a value. */
-const FLAGS_WITH_VALUE = new Set(["--url", "--set", "--from", "--keep", "--title", "--goal", "--done-when", "--ask", "--no-ask", "--input", "--no-input", "--drop", "--window", "--also", "--key", "--source", "--out", "--browser"])
-const BOOL_FLAGS = new Set(["--force", "--here", "--keep-going", "--full", "--yes", "--detach", "--no-goal", "--no-browser", "--no-done-when", "--screen", "--mic", "--no-mic", "--network", "--no-network", "--no-key", "--describe", "--no-describe"])
+const FLAGS_WITH_VALUE = new Set(FLAG_INVENTORY.value.macro), BOOL_FLAGS = new Set(FLAG_INVENTORY.boolean.macro)
 
 /** Positional words after `macro <sub>`, the flags, and each value flag's values in order. */
 export type MacroArgs = { sub: string; positional: string[]; flags: Set<string>; values: Record<string, string[]>; one: (flag: string) => string | undefined }
 
 /**
- * buildFilteredArgs strips the global value flags (--tab, --frame, ...) and some booleans; the macro command has no
- * normalizer entry, so the global booleans it leaves in `filtered` are skipped here instead of refused as unknown.
+ * The words as normalizeArgsSplit gives them: the subcommand first, wherever the flags stood, and `--flag=value` as two.
+ * It leaves the global booleans in, which are skipped here instead of refused as unknown.
  */
 function parseArgs(filtered: string[]): MacroArgs {
   const positional: string[] = []
@@ -92,6 +90,8 @@ function saveMacro(name: string, sidArg: string | undefined, force: boolean): { 
   if (problem) throw new Error(`session ${session.sid} ${problem}. Nothing was saved.`)
   const text = formatMacro({ name, startUrl: session.url, session: session.sid }, plan)
   const path = writeMacro(name, text, { force })
+  // The tab and the browser of a macro that was replaced say nothing about this one.
+  if (force) writeFacts(name, { leftTab: undefined, recordedIn: undefined })
   // Numbered on the saved text: the header comments shift every line, and run names lines of the file.
   const warnings = planProblems(text, "macro").map(p => p.message)
   const saved = `saved macro '${name}' from session ${session.sid} (${countSteps(plan)} steps) in ${macrosDir()}`
@@ -118,6 +118,7 @@ const choice = <T,>(p: MacroArgs, on: string, off: string, now: T): boolean | T 
 
 async function recordCommand(p: MacroArgs, rawArgs: string[], json: boolean, out: (value: unknown, text: string) => void): Promise<number> {
   const [what, id] = p.positional, end = rawArgs.indexOf("--"), flags = end < 0 ? rawArgs : rawArgs.slice(0, end)
+  if (what !== "start" && flags.includes("--tab")) console.error("note: --tab is for macro record start; there is one recording at a time")
   switch (what) {
     case "start": {
       const keep = p.one("--keep") ?? "pictures"
@@ -168,7 +169,8 @@ function renderList(rows: ReturnType<typeof macroRows>): string {
   const siteW = Math.max(4, ...rows.map(r => (r.site ?? r.app ?? "-").length))
   // Every line that runs is counted here, waits included, as `macro run` counts them.
   const cells = rows.map(r => [pad(r.name, nameW), pad(r.site ?? r.app ?? "-", siteW), pad(String(countSteps(readMacro(r.name))), 5), pad(r.saved ?? "-", 24), r.ran])
-  return [[pad("NAME", nameW), pad("SITE", siteW), "STEPS", pad("SAVED", 24), "LAST RUN"], ...cells].map(c => c.join("  ").trimEnd()).join("\n")
+  const table = [[pad("NAME", nameW), pad("SITE", siteW), "STEPS", pad("SAVED", 24), "LAST RUN"], ...cells].map(c => c.join("  ").trimEnd())
+  return [...table, ...rows.flatMap(r => r.problem ? [`warning: '${r.name}' cannot be read: ${r.problem}`] : [])].join("\n")
 }
 
 /** The changes `macro set` and `macro save` take, from their flags. */
@@ -190,6 +192,8 @@ function setMacro(name: string, p: MacroArgs): { title: string; warnings: string
   if (Object.values(edits).every(v => v === undefined)) throw new Error("macro set needs a change, for example --keep video, --ask 4, --input 2 or --done-when \"<text>\"")
   const text = editMacro(readMacro(name), edits)
   writeMacro(name, text, { force: true })
+  // Any browser will do, also another one than it was recorded in.
+  if (edits.browser === null && readFacts(name).recordedIn) writeFacts(name, { recordedIn: undefined })
   return { title: readMacroFile(text).title ?? name, warnings: planProblems(text, "macro").map(w => w.message) }
 }
 

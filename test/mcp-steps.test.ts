@@ -20,6 +20,24 @@ test("steps run in order and the first error stops the list", async () => {
   expect(text).toContain("stopped at step 2 of 3")
 })
 
+test("desktop callers can request typed steps without losing warnings or the first refusal", async () => {
+  const fake = async (_surface: string, verb: string) => verb === "screenshot"
+    ? { content: [{ type: "text" as const, text: "warning: cropped" }], structuredContent: { width: 80 } }
+    : { content: [{ type: "text" as const, text: "refused" }], isError: true }
+  const steps = [{ verb: "screenshot" }, { verb: "click" }, { verb: "read" }]
+  const legacy = await runSteps(steps, session, {}, fake, "desktop")
+  const typed = await runSteps(steps, session, { structuredSteps: true }, fake, "desktop")
+  expect(legacy.structuredContent).toBeUndefined()
+  expect(typed.content).toEqual(legacy.content)
+  expect(typed.isError).toBe(true)
+  expect(typed.structuredContent?.steps).toEqual([
+    { verb: "screenshot", isError: false, result: { width: 80 } },
+    { verb: "click", isError: true, result: null },
+  ])
+  expect(typed.structuredContent?.text).toContain("warning: cropped")
+  expect(typed.structuredContent?.text).toContain("stopped at step 2 of 3")
+})
+
 test("an exec-tier step is refused by the real gate and nothing after it runs", async () => {
   const r = await runSteps([{ verb: "eval", args: ["1+1"] }, { verb: "tabs" }], session, {})
   expect(r.isError).toBe(true)
@@ -76,6 +94,7 @@ test("the native tools publish steps, and verb is no longer required", async () 
       const schema = tools.find(t => t.name === name)!.inputSchema as { properties: Record<string, any>; required?: string[] }
       expect(schema.properties.steps.items.properties.verb.enum).toEqual(schema.properties.verb.enum)
       expect(schema.required ?? []).not.toContain("verb")
+      expect("structuredSteps" in schema.properties).toBe(name === "interceptor_desktop")
     }
     const none = await client.callTool({ name: "interceptor_macos", arguments: {} })
     expect(none.isError).toBe(true)

@@ -11,7 +11,7 @@ This workflow should complete in **4 commands**. The user's real-time demo is NO
 
 1. `interceptor monitor start --instruction "..."` → 1 command
 2. (User demonstrates the flow in real time. **You do nothing.** Do not issue `act` / `click` / `type` / `read` calls during recording — synthetic events injected during recording pollute the trace and you'll capture your own actions instead of the user's.)
-3. `interceptor monitor stop` → 1 command
+3. `interceptor monitor stop <sid>` → 1 command (`<sid>` is the `sessionId` that start printed)
 4. `interceptor monitor export <sid> --plan` → 1 command
 5. (Optional) 1 command to replay: the plan's steps as lines of one `interceptor run -` call → 1 command
 
@@ -35,7 +35,7 @@ If you're tempted to run `monitor status` or `monitor tail` mid-recording, don't
 
 4. **Stop when the flow is complete.**
    ```bash
-   interceptor monitor stop
+   interceptor monitor stop <sid>
    ```
    Or pause/resume if the user needs to interrupt:
    ```bash
@@ -68,7 +68,8 @@ interceptor macro run file-expense --set amount=22.10
 ```
 
 - Start a recording only when the person asked for it. It is their own tab, which is what `--any-tab` says. Read the steps back to them before you save.
-- `run` waits for a person before a step that sends, buys, deletes or runs code. Exit code 3 names what it needs: a `--set`, or a person. Do not take the question off with `--no-ask` unless they tell you to.
+- A list in which they chose several entries is recorded as one step to do by hand, since a run can choose only one. `macro run` refuses the macro until that step is settled.
+- `run` waits for a person before a step that sends, buys, deletes, runs code or presses a control without a name. Exit code 3 names what it needs: a `--set`, or a person. Do not take the question off with `--no-ask` unless they tell you to.
 - Exit code 0 with a finish text means the text was on the page. 4 means every step ran and the text was not there: read the page before you say it worked.
 - **When the request goes beyond the saved inputs** ("the episode before that one"), do not bend the macro. Read it with `interceptor macro show <name>` and follow its steps yourself, changing what the request changes.
 
@@ -119,10 +120,10 @@ interceptor monitor status || true    # your sessionId from monitor start, with 
 (exit $result)
 ```
 
-Whether or not a step failed, stop it only when yours is the only recording listed. With others running, a stop can end one of theirs: leave them all and tell the user which session is yours. The export works either way. Your clicks are synthetic events, so the plan needs `--include-synthetic`:
+Whether or not a step failed, stop it by its id, which leaves every other recording alone. Your clicks are synthetic events, so the plan needs `--include-synthetic`:
 
 ```bash
-interceptor monitor stop --tab <tab id>
+interceptor monitor stop <session id>
 interceptor monitor export <session id> --plan --include-synthetic
 ```
 

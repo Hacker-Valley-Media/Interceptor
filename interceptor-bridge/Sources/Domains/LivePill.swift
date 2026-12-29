@@ -57,6 +57,12 @@ enum LiveTheme {
     @MainActor static var logo: NSImage? { brandURL("interceptor-logo", "png").flatMap { NSImage(contentsOf: $0) } }
 }
 
+/// What only the person can do before the agent can be used. The pill has a button for it beside Live's words.
+enum LiveNeed: String, Sendable {
+    case claude, accessibility
+    var label: String { self == .claude ? "Open Claude" : "Open Settings" }
+}
+
 /// The status pill for `interceptor live`: the logo, a state dot, one line of text and the
 /// agent dropdown. It is a non-activating panel, so clicking it never brings the helper app
 /// forward. It cannot become key, except while macros show a face to type into (`mayBeKey`).
@@ -132,7 +138,15 @@ final class LivePill: NSObject {
     private let label = NSTextField(labelWithString: "")
     private let popup = PopUp(frame: .zero, pullsDown: false)
     private let arrow = NSImageView()
-    private var selected = ""
+    /// The agent the dropdown shows.
+    private(set) var selected = "" { didSet { if selected != oldValue, !selected.isEmpty { onShown?(selected) } } }
+    var onShown: ((String) -> Void)?
+    /// Live's own line has changed, or Live has come to the pill. Heard before it is drawn, so its words never stand beside an offer's buttons.
+    var onLine: (() -> Void)?
+    /// Live has no words of its own on the line. Only then may an offer have the row.
+    var quiet: Bool { !live || liveState.state == "idle" && liveState.text.isEmpty }
+    /// In this run of Live, Codex has a settings folder that `interceptor setup` does not see from this app.
+    var ownCodexHome = false
     private let chip = NSView(frame: NSRect(x: 400, y: 11, width: 168, height: 28))
     private var voiceOn = true
     private let closeButton = CloseButton(frame: NSRect(x: 1, y: LivePill.size.height - 19, width: 18, height: 18))
@@ -148,7 +162,17 @@ final class LivePill: NSObject {
     static var onMake: ((LivePill) -> Void)?
     /// Live has the pill: from `show()` to `close()`.
     var live = false
-    private var liveState = (state: "idle", text: "")
+    private var liveState: (state: String, text: String, need: LiveNeed?) = ("idle", "", nil) {
+        didSet {
+            guard liveState.need != oldValue.need else { return }
+            needButton?.removeFromSuperview()
+            needButton = liveState.need.map { need in PillChip(words: need.label, label: need.label, style: .main) { [weak self] in self?.onNeed?(need) } }
+            if let needButton { needButton.autoresizingMask = [.minXMargin]; row.addSubview(needButton) }
+            layoutRow()
+        }
+    }
+    private var needButton: PillChip?
+    var onNeed: ((LiveNeed) -> Void)?
 
     /// Where the pointer is now. Not kept from the mouse coming and going: a pill that goes away under the pointer hears of no leaving.
     static var pointer: () -> NSPoint = { NSEvent.mouseLocation }
@@ -303,12 +327,12 @@ final class LivePill: NSObject {
         Self.onMake?(self)
     }
 
-    func show() { live = true; layoutRow(); paint(); present() }
+    func show() { live = true; onLine?(); layoutRow(); paint(); present() }
 
     /// Live lets go of the pill. It stays while macros show something in it.
     func close() {
         live = false
-        liveState = ("idle", "")
+        liveState = ("idle", "", nil)
         if head == nil { panel.orderOut(nil); panel.close() } else { layoutRow(); paint() }
     }
 
@@ -325,7 +349,12 @@ final class LivePill: NSObject {
         NotificationCenter.default.addObserver(self, selector: #selector(moved), name: NSWindow.didMoveNotification, object: panel)
     }
 
-    @objc private func moved() { if !placing { growing?.invalidate(); growing = nil; anchor = NSPoint(x: panel.frame.midX, y: panel.frame.maxY) } }
+    @objc private func moved() {
+        guard !placing else { return }
+        anchor = NSPoint(x: panel.frame.midX, y: panel.frame.maxY)
+        // Moved while it was growing: it goes on from here at its full size, for nothing else would bring it there.
+        if growing != nil { growing?.invalidate(); growing = nil; place(home) }
+    }
 
     func set(harnesses: [(id: String, label: String)], selected: String) {
         popup.removeAllItems()
@@ -396,9 +425,11 @@ final class LivePill: NSObject {
     /// through an update, would start its agent anew.
     var repicks = true
 
-    func set(state: String, text: String) {
-        liveState = (state, text)
+    func set(state: String, text: String, need: LiveNeed? = nil) {
+        // First: it puts away what is on the pill now.
         if state == "listening" { onListening?() }
+        liveState = (state, text, need)
+        if live { onLine?() }
         paint()
     }
 
@@ -406,7 +437,7 @@ final class LivePill: NSObject {
     /// comes first only with "Listening…" (the talk key is held), or, when nothing is being
     /// recorded or run, with anything it is doing.
     private func paint() {
-        let (state, text) = liveState
+        let (state, text, _) = liveState
         let liveFirst = live && (state == "listening" || state != "idle" && head?.steady == false)
         if let head, !liveFirst { paint(head); return }
         let color = LiveTheme.stateColor(state)
@@ -528,10 +559,11 @@ final class LivePill: NSObject {
         // Two rows are always there, the line and the voice switch.
         chip.isHidden = popup.numberOfItems <= 2 || !(resting || head?.tools.contains(.agents) == true)
         macrosButton.isHidden = !resting || chip.isHidden
+        needButton?.isHidden = !resting
         // The voice switch is Live's: with Live off there is only the agent to choose.
         popup.itemArray.suffix(2).forEach { $0.isHidden = !resting && !live }
         var x = width - (resting ? 12 : 11)
-        for view in (resting ? [macrosButton, chip] : tools).reversed() where !view.isHidden {
+        for view in (resting ? [needButton, macrosButton, chip].compactMap { $0 } : tools).reversed() where !view.isHidden {
             x -= view.frame.width
             view.setFrameOrigin(NSPoint(x: x, y: 11))
             x -= 7
@@ -550,12 +582,17 @@ final class LivePill: NSObject {
         return NSRect(x: x, y: top - size.height, width: size.width, height: size.height)
     }
 
+    /// Where the pill hangs at the size it has, or is growing to.
+    private var home: NSRect {
+        let screen = panel.screen ?? NSScreen.screens.first { $0.frame.contains(anchor) } ?? NSScreen.screens.first
+        return screen.map { Self.frame(shown, hungFrom: anchor, in: $0.visibleFrame) } ?? NSRect(origin: panel.frame.origin, size: shown)
+    }
+
     private func resize(_ size: NSSize) {
         tray?.frame = NSRect(x: 0, y: card.bounds.height - size.height, width: size.width, height: size.height - Self.size.height)
         guard size != shown else { layoutRow(); return }
         shown = size
-        let home = panel.screen ?? NSScreen.screens.first { $0.frame.contains(anchor) } ?? NSScreen.screens.first
-        let frame = home.map { Self.frame(size, hungFrom: anchor, in: $0.visibleFrame) } ?? NSRect(origin: panel.frame.origin, size: size)
+        let frame = home
         growing?.invalidate()
         growing = nil
         guard panel.isVisible, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { place(frame); return }
@@ -584,6 +621,18 @@ final class LivePill: NSObject {
 
     /// For a picture of the pill without putting it on a screen (tests).
     var content: NSView? { panel.contentView }
+
+    /// An accessibility tool sets the text of a field without typing. The field shows it, and SwiftUI does not hear of
+    /// it. So before what is in the fields is used, each one is told that its text has changed.
+    func readFields() {
+        func read(_ view: NSView) {
+            if let field = view as? NSTextField, field.isEditable {
+                field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
+            }
+            view.subviews.forEach(read)
+        }
+        content.map(read)
+    }
 
     /// The mouse is over the pill, or has left it.
     func set(hovering: Bool) {

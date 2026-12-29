@@ -47,6 +47,8 @@ describe("classify — tier by (surface, verb, sub-verb)", () => {
     expect([tier("record", "stop"), tier("export", "4f9c2a71"), tier("keep", "4f9c2a71")]).toEqual(["mutate", "mutate", "mutate"])
     // The value of a flag cannot make a recording look like a question about one.
     expect([tier("record", "--title", "status", "start"), tier("record", "--title", "status", "discard"), tier("record", "--title", "show", "stop")]).toEqual(["exec", "destructive", "mutate"])
+    // Flags may stand before the subcommand, and their values are no subcommand. What the command would refuse is no read.
+    expect([tier("--title", "status", "rm", "x"), tier("--title=status", "rm", "x"), tier("--here", "run", "x"), tier("--keep", "records", "record", "start"), tier("--url", "--bogus", "records"), tier("--bogus", "records")]).toEqual(["destructive", "destructive", "exec", "exec", "read", "exec"])
     // A macro called "record" or "set" does not change what is asked for.
     expect([tier("run", "record"), tier("show", "set")]).toEqual(["exec", "mutate"])
   })

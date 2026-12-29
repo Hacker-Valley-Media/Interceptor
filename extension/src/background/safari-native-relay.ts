@@ -49,6 +49,7 @@ export class SafariNativeRelayClient {
   private readonly onError: (error: Error) => void
   private readonly sleep: (milliseconds: number) => Promise<void>
   private readonly outbound: unknown[] = []
+  private once: { message: unknown; lost: () => void }[] = []
   private running = false
 
   constructor(options: SafariNativeRelayClientOptions) {
@@ -69,6 +70,11 @@ export class SafariNativeRelayClient {
     this.outbound.push(message)
   }
 
+  /** For what must not happen twice: it goes with the next exchange, and is not kept when that one fails. */
+  sendOnce(message: unknown, lost: () => void): void {
+    this.once.push({ message, lost })
+  }
+
   start(): void {
     if (this.running) return
     this.running = true
@@ -80,11 +86,21 @@ export class SafariNativeRelayClient {
   }
 
   async exchangeOnce(): Promise<{ connected: boolean; received: number }> {
+    const once = this.once.splice(0)
+    try {
+      return await this.exchange(once.map(({ message }) => message))
+    } catch (error) {
+      for (const { lost } of once) lost()
+      throw error
+    }
+  }
+
+  private async exchange(once: unknown[]): Promise<{ connected: boolean; received: number }> {
     const outboundCount = this.outbound.length
     const response = await this.sendNativeMessage({
       type: SAFARI_NATIVE_RELAY_MESSAGE_TYPE,
       contextId: this.contextId,
-      outbound: this.outbound.slice(0, outboundCount),
+      outbound: [...this.outbound.slice(0, outboundCount), ...once],
       waitMilliseconds: this.waitMilliseconds,
     })
 

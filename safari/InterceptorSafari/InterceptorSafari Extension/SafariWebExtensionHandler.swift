@@ -68,6 +68,7 @@ private actor SafariDaemonRelay {
         var hello: [String: Any] = ["type": "extension", "contextId": contextId]
         if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
             hello["version"] = version
+            hello["builtVersion"] = version
         }
         try await send(hello, over: task)
     }

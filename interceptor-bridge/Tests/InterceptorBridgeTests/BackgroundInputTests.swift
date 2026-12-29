@@ -107,6 +107,20 @@ final class BackgroundInputTests: XCTestCase {
         XCTAssertEqual(problem(BackgroundInput.pick(from: list, pid: nil, request: WindowRequest(title: "overlay", bounds: CGRect(x: 0, y: 0, width: 800, height: 600)), point: nil))?.contains("no on-screen window matches"), true)
     }
 
+    func testAWindowIsAskedForTheFocusUntilItHasItAndNotForEver() {
+        var asked = 0, looks = 0
+        XCTAssertTrue(BackgroundInputSession.takesFocus(ask: { asked += 1 }, hasIt: { true }))
+        XCTAssertEqual(asked, 0, "it had the focus already")
+        // The app is slow: the focus is there some looks after it was asked.
+        XCTAssertTrue(BackgroundInputSession.takesFocus(ask: { asked += 1 }, hasIt: { looks += 1; return looks > 4 }))
+        XCTAssertEqual(asked, 1)
+        // It let the first request go by.
+        asked = 0
+        XCTAssertTrue(BackgroundInputSession.takesFocus(ask: { asked += 1 }, hasIt: { asked == 2 }))
+        XCTAssertFalse(BackgroundInputSession.takesFocus(atMost: 0.05, ask: { asked += 1 }, hasIt: { false }))
+        XCTAssertEqual(asked, 3)
+    }
+
     func testFocusPlan() {
         // Target app in the background: tell both processes, restore after.
         XCTAssertEqual(FocusPlan.decide(targetIsFrontProcess: false, target: 22, frontAppKeyWindow: nil), .crossApp)

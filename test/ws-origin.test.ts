@@ -5,8 +5,9 @@ import { join } from "node:path"
 
 // Issue #274, against the REAL daemon: a web page can reach a loopback port,
 // and the same-origin policy does not hold a WebSocket handshake back. The
-// daemon answers by the Origin header: the extension and local programs are
-// served, a web origin is refused before the upgrade.
+// daemon answers by the Origin header: Interceptor's own extension and local
+// programs are served, a web page or another extension is refused before the
+// upgrade.
 
 const REPO_ROOT = join(import.meta.dir, "..")
 // Ports distinct from the live daemon (19221/19222) and from the other
@@ -114,10 +115,15 @@ describe("the daemon's WebSocket port and the Origin header (daemon integration)
     expect(await handshake()).toBe(101)
   })
 
-  test("the extension is upgraded", async () => {
+  test("Interceptor's extension is upgraded, under its store id and its id from before the store", async () => {
     expect(await handshake("chrome-extension://gomcpnagjjlhehnkoobkjgnkbleiooed")).toBe(101)
-    expect(await handshake("moz-extension://0b1f3c4e-9f6a-4d1b-8a52-3c2d1e0f9a8b")).toBe(101)
-    expect(await handshake("safari-web-extension://A1B2C3D4-0000-1111-2222-333344445555")).toBe(101)
+    expect(await handshake("chrome-extension://hkjbaciefhhgekldhncknbjkofbpenng")).toBe(101)
+  })
+
+  test("another extension is refused before the upgrade", async () => {
+    for (const origin of [`chrome-extension://${"a".repeat(32)}`, "moz-extension://0b1f3c4e-9f6a-4d1b-8a52-3c2d1e0f9a8b", "safari-web-extension://A1B2C3D4-0000-1111-2222-333344445555"]) {
+      expect(await handshake(origin)).toBe(403)
+    }
   })
 
   test("a web page is refused before the upgrade", async () => {

@@ -42,9 +42,44 @@ function drawnParent(el: Element): Element | null {
 // These make a box the containing block of fixed and absolute descendants, so its clipping applies to them.
 function containsPositioned(style: CSSStyleDeclaration): boolean {
   const set = (v: string | undefined) => !!v && v !== "none" && v !== "auto" && v !== "normal"
-  return set(style.transform) || set(style.perspective) || set(style.filter) || set((style as CSSStyleDeclaration & { backdropFilter?: string }).backdropFilter)
-    || /paint|layout|strict|content/.test(style.contain ?? "") || /transform|perspective|filter/.test(style.willChange ?? "")
+  return set(style.transform) || set(style.translate) || set(style.rotate) || set(style.scale) || set(style.offsetPath) || style.transformStyle === "preserve-3d" || set(style.perspective) || set(style.filter) || set((style as CSSStyleDeclaration & { backdropFilter?: string }).backdropFilter)
+    || /paint|layout|strict|content/.test(style.contain ?? "") || /transform|translate|rotate|scale|offset-path|perspective|filter/.test(style.willChange ?? "")
     || set((style as CSSStyleDeclaration & { containerType?: string }).containerType)
+}
+
+// Borders and clip margins are local CSS lengths. Client rects include every enclosing scale, and CSS zoom
+// where the browser has currentCSSZoom.
+function clipEdges(el: Element, style: CSSStyleDeclaration) {
+  const box = el.getBoundingClientRect()
+  const margin = style.getPropertyValue("overflow-clip-margin")
+  const extra = parseFloat(margin.match(/[\d.]+px/)?.[0] ?? "0")
+  const inset = (side: string, overflow: string) => {
+    const width = (prop: string) => parseFloat(style.getPropertyValue(prop)) || 0
+    const border = width(`border-${side}-width`)
+    if (overflow !== "clip") return border
+    if (margin.includes("border-box")) return -extra
+    return border + (margin.includes("content-box") ? width(`padding-${side}`) : 0) - extra
+  }
+  let left = inset("left", style.overflowX), right = inset("right", style.overflowX)
+  let top = inset("top", style.overflowY), bottom = inset("bottom", style.overflowY)
+  if (!left && !right && !top && !bottom) return box
+  let x = (el as Element & { currentCSSZoom?: number }).currentCSSZoom ?? 1, y = x
+  for (let p: Element | null = el; p; p = drawnParent(p)) {
+    const s = p === el ? style : getComputedStyle(p)
+    if (s.transform && s.transform !== "none") {
+      const m = new DOMMatrixReadOnly(s.transform)
+      if (!m.b && !m.c) { x *= m.a; y *= m.d }
+    }
+    if (s.scale && s.scale !== "none") {
+      const [sx, sy = sx] = s.scale.split(" ").map(Number)
+      x *= sx
+      y *= sy
+    }
+  }
+  if (x < 0) [left, right] = [right, left]
+  if (y < 0) [top, bottom] = [bottom, top]
+  return { left: box.left + left * Math.abs(x), right: box.right - right * Math.abs(x),
+    top: box.top + top * Math.abs(y), bottom: box.bottom - bottom * Math.abs(y) }
 }
 
 /**
@@ -72,11 +107,13 @@ export function inView(el: Element): boolean {
     const paint = /paint|strict|content/.test(style.contain ?? "")
     const clipsY = paint || (!!style.overflowY && style.overflowY !== "visible"), clipsX = paint || (!!style.overflowX && style.overflowX !== "visible")
     if (!clipsX && !clipsY) continue
-    const box = p.getBoundingClientRect()
+    const box = clipEdges(p, style)
     if (clipsY) { top = Math.max(top, box.top); bottom = Math.min(bottom, box.bottom) }
     if (clipsX) { left = Math.max(left, box.left); right = Math.min(right, box.right) }
   }
-  return bottom > top && right > left && r.bottom > top && r.top < bottom && r.right > left && r.left < right
+  // Browsers place boxes in steps of 1/64 px, so on a zoomed page two edges that only touch can overlap by less than this.
+  const e = 1 / 32
+  return bottom > top && right > left && r.bottom > top + e && r.top < bottom - e && r.right > left + e && r.left < right - e
 }
 
 export async function handleGetPageDimensions(_action: Action): Promise<ActionResult> {

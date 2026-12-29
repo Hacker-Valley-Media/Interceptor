@@ -16,7 +16,7 @@
  */
 
 import { IOS_RUNNER_OPS } from "../../shared/ios-device"
-import { beforeIosDispatch, remainingIosBudget } from "./deadline"
+import { beforeIosDispatch, callerExpired, remainingIosBudget } from "./deadline"
 
 export type IosWindowSize = { x: number; y: number; width: number; height: number }
 
@@ -53,6 +53,9 @@ export type RunnerSocket = { send: (data: string) => unknown; close?: () => void
 /** Result frame the runner replies with for every op. */
 export type RunnerResult = { success: boolean; data?: unknown; error?: string }
 
+/** The phone's answer to an op that is too late by its own clock. It looks before it does anything. */
+const TOO_LATE = "expired before it ran; nothing was done"
+
 // A phone-started helper can outlive the daemon. Keep the existing r<digits> wire format.
 let nextId = BigInt("0x" + crypto.randomUUID().replaceAll("-", ""))
 
@@ -63,13 +66,80 @@ let nextId = BigInt("0x" + crypto.randomUUID().replaceAll("-", ""))
  */
 export class RunnerChannel implements IosDeviceChannel {
   private registeredAt = performance.now()
+  private clockSetup?: { deadline: number; promise: Promise<boolean>; resolve: (ready: boolean) => void }
+  /** This connection's registration ack. The phone sends its clock each time it gets it. */
+  private ack?: string
+  private sampled = new Set<() => void>()
   private pending = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>()
   private readonly sessionId = "runner"
 
-  constructor(private ws: RunnerSocket, private timeoutMs = 60_000) {}
+  constructor(private ws: RunnerSocket, private timeoutMs = 60_000, clockDeadline?: number) {
+    if (clockDeadline !== undefined) this.clockSetup = { deadline: clockDeadline, ...Promise.withResolvers<boolean>() }
+  }
 
-  /** Send an op and await the runner's `{ id, result }` reply (data on success). */
-  private send<T = unknown>(op: string, args: Record<string, unknown> = {}, expired = false): Promise<T> {
+  /** For a phone that confirms its clock: what the daemon answered to its registration, word for word. */
+  keepAck(ack: string): void { this.ack = ack }
+
+  confirmClock(elapsedMs: unknown): void {
+    const setup = this.clockSetup
+    const now = performance.now()
+    if (setup && now >= setup.deadline || typeof elapsedMs !== "number" || !Number.isFinite(elapsedMs) || elapsedMs < 0) return
+    // Both receipts give upper bounds on the Mac time when the phone started
+    // its clock. Use the tighter bound so either frame can be slow. One asked
+    // for later is another bound, from a connection of any age.
+    this.registeredAt = Math.min(this.registeredAt, now - (setup ? Math.min(elapsedMs, this.timeoutMs) : elapsedMs))
+    for (const done of this.sampled) done()
+    if (!setup) return
+    this.clockSetup = undefined
+    setup.resolve(true)
+  }
+
+  private async waitForClock(setup: NonNullable<RunnerChannel["clockSetup"]>): Promise<void> {
+    const socket = this.ws
+    const waitMs = Math.min(setup.deadline - performance.now(), remainingIosBudget() ?? Infinity)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      if (waitMs > 0 && await Promise.race([
+        setup.promise,
+        new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), waitMs) }),
+      ]) && this.ws === socket) return
+      throw new Error("ios runner did not finish clock registration; nothing was sent")
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /** Asks the phone for its clock once more, for no longer than the caller still waits. True when that corrected it. */
+  private async clockCorrected(): Promise<boolean> {
+    const { ws, ack, registeredAt } = this
+    const left = remainingIosBudget() ?? this.timeoutMs
+    if (!ack || left <= 0) return false
+    let done = () => {}
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await new Promise<void>((resolve) => {
+      done = resolve
+      this.sampled.add(done)
+      timer = setTimeout(done, left)
+      try { ws.send(ack) } catch { done() }
+    })
+    clearTimeout(timer)
+    this.sampled.delete(done)
+    return this.ws === ws && this.registeredAt < registeredAt && !callerExpired()
+  }
+
+  /**
+   * Send an op and await the runner's `{ id, result }` reply (data on success). When both clock samples of the
+   * registration were late, every op looks older to the phone than it is. So its refusal is checked, once.
+   */
+  private async send<T = unknown>(op: string, args: Record<string, unknown> = {}, expired = false): Promise<T> {
+    try { return await this.sendOnce<T>(op, args, expired) } catch (err) {
+      if (expired || (err as Error).message !== TOO_LATE || !await this.clockCorrected()) throw err
+      return this.sendOnce<T>(op, args)
+    }
+  }
+
+  private async sendOnce<T = unknown>(op: string, args: Record<string, unknown> = {}, expired = false): Promise<T> {
+    if (this.clockSetup) await this.waitForClock(this.clockSetup)
     const id = `r${nextId++}`
     const elapsed = performance.now() - this.registeredAt
     return new Promise<T>((resolve, reject) => {
@@ -79,8 +149,8 @@ export class RunnerChannel implements IosDeviceChannel {
       }, this.timeoutMs)
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer })
       try {
-        // The phone starts measuring before it registers. This includes transit
-        // and queue time without assuming matching wall clocks on the two devices.
+        // The phone started its clock at or before this origin, so elapsed time
+        // includes transit and queue time without synced wall clocks.
         const budgetMs = remainingIosBudget()
         const expiresAfterRegistrationMs = elapsed + Math.min(budgetMs ?? this.timeoutMs, this.timeoutMs)
         const frame = JSON.stringify({ ...args, id, op, budgetMs: expired ? 0 : budgetMs, expiresAfterRegistrationMs })
@@ -120,6 +190,9 @@ export class RunnerChannel implements IosDeviceChannel {
 
   /** Reject every in-flight op (their replies died with the socket) but keep the channel usable. */
   failInflight(reason = "ios runner disconnected"): void {
+    this.clockSetup?.resolve(false)
+    this.ack = undefined
+    for (const done of this.sampled) done()
     for (const p of this.pending.values()) {
       clearTimeout(p.timer)
       p.reject(new Error(reason))
@@ -128,9 +201,14 @@ export class RunnerChannel implements IosDeviceChannel {
   }
 
   /** Point future ops at the socket a re-dialing runner registered on (same runner, same token). */
-  rebind(ws: RunnerSocket): void {
+  rebind(ws: RunnerSocket, clockDeadline?: number): void {
     this.registeredAt = performance.now()
+    this.clockSetup?.resolve(false)
+    this.clockSetup = clockDeadline === undefined
+      ? undefined
+      : { deadline: clockDeadline, ...Promise.withResolvers<boolean>() }
     this.checked = undefined
+    this.ack = undefined
     this.ws = ws
   }
 

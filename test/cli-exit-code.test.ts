@@ -22,6 +22,7 @@ const ENV = {
   // only to a terminal or with INTERCEPTOR_DEBUG=1.
   INTERCEPTOR_DEBUG: "1",
   INTERCEPTOR_TEMP: TEMP,
+  INTERCEPTOR_DATA_DIR: join(TEMP, "data"),
   INTERCEPTOR_WS_PORT: String(WS_PORT),
   INTERCEPTOR_IPC_PORT: String(IPC_PORT),
   INTERCEPTOR_TIMEOUT: "500",
@@ -201,6 +202,18 @@ describe("CLI exit codes follow the action result (issue #237)", () => {
     expect(run.code).toBe(1)
   })
 
+  test("a refused tab keepalive names the reload that replaces an old worker (#393)", async () => {
+    const [named, only, json] = await Promise.all([
+      cli("tab", "keepalive", "7", "--context", CONTEXT), cli("tab", "keepalive", "7"), cli("tab", "keepalive", "7", "--json"),
+    ])
+    const hint = `reload the tab and retry; if it still fails on a normal page, run 'interceptor reload --context ${CONTEXT}'`
+    for (const run of [named, only]) {
+      expect(run.stdout).toContain(hint)
+      expect(run.code).toBe(1)
+    }
+    expect(JSON.parse(json.stdout).error).toContain(hint)
+  })
+
   test("the stale-snapshot hint path exits 1 too", async () => {
     // An action the fake does not know answers "unknown action type: …", the
     // symptom of a browser still running an older extension snapshot.
@@ -228,4 +241,36 @@ describe("CLI exit codes follow the action result (issue #237)", () => {
     expect(run.stdout).toContain("extension snapshot 0.0.0-fake ≠ CLI")
     expect(run.stdout).toContain(`interceptor reload --context ${CONTEXT}`)
   })
+
+  // Last: it ends the browser the tests above use.
+  test("reload never reaches Safari, whether it is named, the saved default, or the only browser (#394)", async () => {
+    const config = join(TEMP, "config.json")
+    const reload = (...args: string[]) => {
+      const run = captureShell(process.execPath, ["run", "cli/index.ts", "reload", ...args], { env: { ...ENV, INTERCEPTOR_CONTEXT: "", INTERCEPTOR_CONFIG: config }, timeout: 30_000 })
+      return { code: run.status, stderr: run.stderr }
+    }
+    const reloads = () => readFileSync(ENV.FAKE_EXT_ACTIONS, "utf8").split("\n").filter(l => l.includes("reload_extension")).length
+    const refused = { code: 1, stderr: expect.stringContaining("Interceptor Safari package") }
+    writeFileSync(config, "{}")
+    reload("--context", CONTEXT)
+    expect(reloads()).toBe(1)
+    // One that names no browser asks which are connected first, and ends with that answer, not when the question's 2 s are over.
+    let took = 2000
+    for (let i = 0; i < 3 && took >= 2000; i++) { const from = Date.now(); reload(); took = Date.now() - from }
+    expect(took).toBeLessThan(2000)
+    const sent = reloads()
+    const safari = spawn({ cmd: ["bun", "run", "test/fixtures/fake-extension.ts"], env: { ...ENV, FAKE_EXT_WS_PORT: String(WS_PORT), FAKE_EXT_CONTEXT: "safari" }, stdout: "ignore", stderr: "inherit" })
+    try {
+      expect(await waitFor(() => logHas("ws extension registered [context: safari]"))).toBe(true)
+      expect(reload("--context", "safari")).toMatchObject(refused)
+      writeFileSync(config, JSON.stringify({ defaultContext: "safari" }))
+      expect(reload()).toMatchObject(refused)
+      writeFileSync(config, "{}")
+      fakeExt?.kill()
+      await fakeExt?.exited
+      await Bun.sleep(300)
+      expect(reload()).toMatchObject(refused)
+      expect(reloads()).toBe(sent)
+    } finally { safari.kill() }
+  }, 30_000)
 })

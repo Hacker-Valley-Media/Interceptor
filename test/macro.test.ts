@@ -81,8 +81,12 @@ describe("save, list, show, rename, rm", () => {
     expect(again.code).toBe(1)
     expect(again.stderr).toContain("already exists")
     expect(readFileSync(file, "utf8")).toContain("# edited by hand")
+    const facts = join(MACROS, "sort-newest.json")
+    writeFileSync(facts, JSON.stringify({ uses: 2, leftTab: 7, recordedIn: "another" }))
     expect(cli("macro", "save", "sort-newest", "sess-save", "--force").code).toBe(0)
     expect(readFileSync(file, "utf8")).not.toContain("# edited by hand")
+    const kept = JSON.parse(readFileSync(facts, "utf8"))
+    expect([kept.uses, kept.leftTab, kept.recordedIn]).toEqual([2, undefined, undefined])
   })
 
   test("without a session id, save saves nothing and lists recent stopped sessions to pick from", () => {
@@ -136,7 +140,27 @@ describe("save, list, show, rename, rm", () => {
     expect(out.stdout).toMatch(/sort-newest\s+groups\.example\.test\s+5\s+\d{4}-\d{2}-\d{2}T/)
     expect(cli("macro", "show", "sort-newest").stdout).toContain("# Macro: sort-newest")
     expect(cli("macro", "list", "--no-skills-hint").code).toBe(0)
-    expect(cli("macro", "list", "--bogus").stderr).toContain("unknown flag --bogus")
+    expect(cli("macro", "list", "--bogus").stderr).toContain("unknown flag '--bogus' for 'macro'")
+    // Every spelling of one command says the same.
+    const right = cli("macro", "show", "sort-newest", "--title", "x")
+    expect(right.stdout).toContain("# Macro: sort-newest")
+    for (const same of [["show", "sort-newest", "--title=x"], ["--title=x", "show", "sort-newest"], ["--title", "x", "--full", "show", "sort-newest"]]) expect(cli("macro", ...same)).toEqual(right)
+  })
+
+  test("a macro that cannot be read stays in the list, with the reason and every field the tray reads", () => {
+    const files = { "bad-quote": 'interceptor click "button:OK\n', "bad-line": "interceptor ios shot --out\n" }
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(MACROS, `${name}.plan`), text)
+    // What is kept beside a macro can be spoiled too, and takes nothing out of the list.
+    writeFileSync(join(MACROS, "bad-line.json"), "null")
+    try {
+      const out = cli("macro", "list")
+      expect(out.code).toBe(0)
+      expect(out.stdout).toMatch(/^bad-quote +- +1 +- +Needs a look$/m)
+      expect(out.stdout).toMatch(/^warning: 'bad-quote' cannot be read: line 1: .*unterminated/m)
+      expect(out.stdout).toContain("warning: 'bad-line' cannot be read: --out requires a value")
+      expect(JSON.parse(cli("macro", "list", "--json").stdout).data.find((r: { name: string }) => r.name === "bad-line"))
+        .toMatchObject({ name: "bad-line", title: "bad-line", steps: 1, keep: "steps", asks: 0, inputs: [], ran: "Needs a look", problem: expect.stringContaining("--out requires a value") })
+    } finally { for (const name of Object.keys(files)) rmSync(join(MACROS, `${name}.plan`)); rmSync(join(MACROS, "bad-line.json")) }
   })
 
   test("a rename that cannot write says why, not that the name exists", () => {

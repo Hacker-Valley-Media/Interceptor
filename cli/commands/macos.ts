@@ -267,7 +267,13 @@ export async function runMacosCommand(
   }
   if (!action) process.exit(1)
   // `AXButton:Save` from a recorded macro: looked up in the app now, and refused unless exactly one control is that.
-  if ((action.type === "macos_click" || action.type === "macos_type") && isMacName(action.ref)) action = await refByName(action)
+  if ((action.type === "macos_click" || action.type === "macos_type") && isMacName(action.ref)) {
+    try { action = await refByName(action) } catch (error) {
+      if (!opts.jsonMode) throw error
+      console.log(JSON.stringify({ success: false, error: (error as Error).message }))
+      process.exitCode = 1; return
+    }
+  }
   const screenshotTarget = action.type === "macos_screenshot" && !opts.desktop ? macosScreenshotOut(filtered) : undefined
   if (action.type === "macos_screenshot" && !opts.desktop) {
     for (const line of screenshotNotes(filtered, screenshotTarget)) console.error(line)
@@ -849,7 +855,8 @@ export function parseMacosCommand(filtered: string[], extensionPrefixes?: Set<st
         for (let i = 2; i < filtered.length; i++) {
           const word = filtered[i]
           if (word === "--per-char" || (desktop && word === "--background-only")) continue
-          const target = TARGET_FLAGS.has(word) && (desktop || REF.test(typeValues[0]))
+          // Behind a field's name a flag needs its own value to count, so "--app" as the text still arrives.
+          const target = TARGET_FLAGS.has(word) && (desktop || REF.test(typeValues[0]) || (isMacName(typeValues[0]) && TARGET_FLAGS.get(word)!.test(filtered[i + 1] ?? "")))
           if (target || (desktop && (word === "--window-title" || word === "--window-bounds"))) {
             i++
             continue
@@ -857,6 +864,7 @@ export function parseMacosCommand(filtered: string[], extensionPrefixes?: Set<st
           typeValues.push(word)
         }
         if (typeValues.length === 1 && REF.test(typeValues[0]) && filtered.length > 3) throw new Error("type requires text after a ref")
+        if (typeValues.length === 1 && !desktop && isMacName(typeValues[0]) && filtered.some(word => TARGET_FLAGS.has(word))) throw new Error("type requires text after a field's name")
       }
       const refOrText = typeValues[0]
       if (!refOrText) { if (desktop) throw new Error("type requires text or ref + text"); console.error("error: interceptor macos type requires text or ref + text"); process.exit(1) }
@@ -1316,6 +1324,8 @@ export function parseMacosCommand(filtered: string[], extensionPrefixes?: Set<st
     // ── Clipboard ──
     case "clipboard": {
       const op = filtered[2] || "read"
+      // Nothing is sent: with "write" forgotten this word is the text itself, and the daemon logs a subcommand.
+      if (!op.startsWith("--") && !["read", "write", "tail", "history", "clear", "types"].includes(op)) throw new Error("unknown clipboard subcommand. Use: read | write <text> | tail | history | clear | types")
       const text = op === "write" ? filtered[3] : undefined
       // Clipboard writes are text-only on every host; never write a flag name as the text.
       if (op === "write" && (text === undefined || text.startsWith("--"))) throw new Error("clipboard write requires the text to write; image writes are not supported")
@@ -3045,6 +3055,7 @@ function collectMulti(args: string[], flag: string): string[] {
 // accepts, a count has no leading zero and stays far inside what a number holds.
 type Sound = { test(value: string): boolean }
 const NAME = /^(?!--)\s*\S/, REF = /^e\d+$/, INT = /^(?:0|[1-9]\d{0,8})$/
+const namesField = (word: string): boolean => REF.test(word) || isMacName(word)
 const PID: Sound = { test: value => /^[1-9]\d{0,9}$/.test(value) && Number(value) <= 0x7fffffff }
 const WINDOW: Sound = { test: value => /^[1-9]\d{0,9}$/.test(value) && Number(value) <= 0xffffffff }
 const TARGET: [string, Sound][] = [["--app", NAME], ["--pid", PID], ["--window", WINDOW]]
@@ -3056,8 +3067,8 @@ const one = (plain: string[]) => plain.length === 1
 const MAC_LEADING_FLAGS = new Map<string, LeadingFlags>([
   ["find", { values: new Map<string, Sound>([["--app", NAME], ["--pid", PID], ["--role", NAME], ["--max-nodes", INT], ["--max-ms", INT]]), shape: one, aimed: () => true }],
   ["click", { values: TARGET_FLAGS, booleans: ["--double", "--right"], equals: true, shape: one, aimed: plain => REF.test(plain[0]) }],
-  // Text alone, or a ref and its text. A lone argument that looks like a ref is neither.
-  ["type", { values: TARGET_FLAGS, booleans: ["--per-char"], shape: plain => plain.length === 1 ? !REF.test(plain[0]) : plain.length === 2 && REF.test(plain[0]), aimed: plain => plain.length === 2 }],
+  // Text alone, or a field (its ref or its name) and its text. A lone argument that looks like a ref is neither.
+  ["type", { values: TARGET_FLAGS, booleans: ["--per-char"], shape: plain => plain.length === 1 ? !REF.test(plain[0]) : plain.length === 2 && namesField(plain[0]), aimed: plain => plain.length === 2 }],
   ["keys", { values: TARGET_FLAGS, equals: true, shape: one, aimed: () => false }],
   ["scroll", {
     values: new Map<string, Sound>([...TARGET, ["--ref", REF], ["--times", INT], ["--interval-ms", INT]]), equals: true,
@@ -3089,7 +3100,7 @@ function flagsLast(args: string[]): string[] {
   }
   if (!takeFlags(spec.equals === true) || !flags.length) return args
   const plain: string[] = []
-  if (args[1] === "type" && REF.test(args[i])) {
+  if (args[1] === "type" && namesField(args[i])) {
     plain.push(args[i++])
     if (!takeFlags(false)) return args
   }

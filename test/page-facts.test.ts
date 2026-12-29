@@ -16,6 +16,13 @@ describe("what a document says about itself", () => {
     expect(documentFacts(doc("https://a.test/"), perf({ responseStatus: 200 }, 7))).toEqual({ pageUrl: "https://a.test/", pageId: 7, httpStatus: 200 })
   })
 
+  test("that its tab is hidden, and nothing about one that is showing", () => {
+    expect(documentFacts({ ...doc("https://a.test/"), hidden: true }, {})).toEqual({ pageUrl: "https://a.test/", hidden: true })
+    expect(documentFacts({ ...doc("https://a.test/"), hidden: false }, {})).toEqual({ pageUrl: "https://a.test/" })
+    expect(pageOfRead(read({ pageUrl: "https://a.test/", hidden: true }))).toEqual({ url: "https://a.test/", hidden: true })
+    expect(pageOfRead(read({ pageUrl: "https://a.test/", hidden: "yes" }))).toEqual({ url: "https://a.test/" })
+  })
+
   test("no status where the browser reports none (Safari), reports zero (about:blank, a file), or reports nonsense", () => {
     for (const entry of [undefined, {}, { responseStatus: 0 }, { responseStatus: "404" }, { responseStatus: 99 }, { responseStatus: 600 }, { responseStatus: 404.5 }, { responseStatus: NaN }]) {
       expect(documentFacts(doc("about:blank"), perf(entry))).toEqual({ pageUrl: "about:blank", pageId: 1000.5 })
