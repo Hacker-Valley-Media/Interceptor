@@ -232,3 +232,22 @@ test("the extension relays only while armed, answers with the daemon's reply, an
     expect(store).toEqual({})
   } finally { g.chrome = before; spy.mockRestore() }
 })
+
+test("an enrollment that timed out in one browser does not stand in the way of a live one in another", async () => {
+  const c = new Ceremonies(() => {}, 5)
+  const start = (contextId: string) => c.start({ contextId, name: "k", host: HOST, mode: "enroll" })
+  start("one")
+  await Bun.sleep(20)
+  // Alone it is still found, so the person is told that the time was over.
+  expect(c.enrolling("k")).toMatchObject({ contextId: "one", outcome: "expired" })
+  const live = start("two")
+  expect(c.enrolling("k")).toBe(live)
+  const other = start("three")
+  expect(c.enrolling("k")).toBeUndefined()
+  // Of two live ones, the one whose page created the passkey is meant.
+  other.passkey = createPasskey(createRequest, HOST).passkey
+  expect(c.enrolling("k")).toBe(other)
+  live.passkey = other.passkey
+  expect(c.enrolling("k")).toBeUndefined()
+  for (const it of ["one", "two", "three"]) c.end(it)
+})

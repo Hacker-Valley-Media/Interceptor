@@ -60,16 +60,19 @@ const transferringTabs = new Map<number, string>()
 export function transferringTabOwner(tabId: number): string | undefined {
   return transferringTabs.get(tabId)
 }
-let namedGroupsHydrated = false
+let namedGroupsHydrated: Promise<void> | undefined
 
 function sessionArea(): chrome.storage.StorageArea | undefined {
   const storage = chrome.storage as typeof chrome.storage & { session?: chrome.storage.StorageArea }
   return storage.session
 }
 
-export async function hydrateNamedGroups(): Promise<void> {
-  if (namedGroupsHydrated) return
-  namedGroupsHydrated = true
+/** Read once, and everybody who asks meanwhile waits for it. */
+export function hydrateNamedGroups(): Promise<void> {
+  return namedGroupsHydrated ??= readNamedGroups()
+}
+
+async function readNamedGroups(): Promise<void> {
   try {
     const area = sessionArea()
     if (!area) return
@@ -332,6 +335,8 @@ export async function adoptPopup(tabId: number, openerTabId: number): Promise<vo
   if (!opener) return
   await hydrateNamedGroups()
   if (interceptorGroupId === null) await ensureInterceptorGroup()
+  // A group that moved to another window or was restored has a new id until somebody looks for it by its title.
+  if (opener.groupId !== -1 && opener.groupId !== interceptorGroupId && labelForGroupId(opener.groupId) === null) await readoptNamedGroups()
   const owner = opener.groupId !== -1 && opener.groupId === interceptorGroupId
     ? "" : labelForGroupId(opener.groupId) ?? await popupOwner(openerTabId)
   if (owner === undefined) return
@@ -538,10 +543,14 @@ export async function ungroupBeforeClose(tabIds: number[]): Promise<void> {
   }
 }
 
-/** chrome.tabs.remove that deletes, rather than saves, a managed group it empties. */
-export async function removeTabsAndEmptiedGroups(tabIds: number[]): Promise<void> {
+/** chrome.tabs.remove that deletes, rather than saves, a managed group it empties. `popups` have their group's label. Returns how many tabs were closed. */
+export async function removeTabsAndEmptiedGroups(tabIds: number[], popups: Map<number, string> = new Map()): Promise<number> {
   await ungroupBeforeClose(tabIds)
-  await chrome.tabs.remove(tabIds)
+  // A popup that the person made a normal window meanwhile is theirs, whoever noticed it first.
+  const owners = await Promise.all([...popups.keys()].map(popupOwner))
+  const ids = [...tabIds, ...[...popups].filter(([, label], i) => owners[i] === label).map(([id]) => id)]
+  if (ids.length > 0) await chrome.tabs.remove(ids)
+  return ids.length
 }
 
 export async function isTabInInterceptorGroup(tabId: number): Promise<boolean> {

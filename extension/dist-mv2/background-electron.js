@@ -1,8 +1,8 @@
 // extension/src/background/electron-compat.ts
 function installElectronCompat(c) {
   const lastError = () => c.runtime?.lastError?.message;
-  const call = (fn, self, args) => new Promise((resolve, reject) => {
-    fn.apply(self, [...args, (value) => {
+  const call = (fn, self2, args) => new Promise((resolve, reject) => {
+    fn.apply(self2, [...args, (value) => {
       const err = lastError();
       if (err)
         reject(new Error(err));
@@ -205,15 +205,15 @@ var transferringTabs = new Map;
 function transferringTabOwner(tabId) {
   return transferringTabs.get(tabId);
 }
-var namedGroupsHydrated = false;
+var namedGroupsHydrated;
 function sessionArea2() {
   const storage = chrome.storage;
   return storage.session;
 }
-async function hydrateNamedGroups() {
-  if (namedGroupsHydrated)
-    return;
-  namedGroupsHydrated = true;
+function hydrateNamedGroups() {
+  return namedGroupsHydrated ??= readNamedGroups();
+}
+async function readNamedGroups() {
   try {
     const area = sessionArea2();
     if (!area)
@@ -576,9 +576,13 @@ async function ungroupBeforeClose(tabIds) {
     console.warn("ungroupBeforeClose: the closed group may stay behind as a saved group:", err);
   }
 }
-async function removeTabsAndEmptiedGroups(tabIds) {
+async function removeTabsAndEmptiedGroups(tabIds, popups = new Map) {
   await ungroupBeforeClose(tabIds);
-  await chrome.tabs.remove(tabIds);
+  const owners = await Promise.all([...popups.keys()].map(popupOwner));
+  const ids = [...tabIds, ...[...popups].filter(([, label], i) => owners[i] === label).map(([id]) => id)];
+  if (ids.length > 0)
+    await chrome.tabs.remove(ids);
+  return ids.length;
 }
 async function isTabInInterceptorGroup(tabId) {
   if (!hasTabGroupApi())
@@ -2371,7 +2375,8 @@ async function handleOsInputActions(action, tabId) {
           index: action.index,
           ref: action.ref,
           sensitive: action.sensitive,
-          focused: action.index === undefined && !action.ref
+          focused: action.index === undefined && !action.ref,
+          checkedSite: action.checkedSite
         }, frameId);
         if (!focused.success)
           return focused;
@@ -2459,7 +2464,7 @@ async function handleCaptureStreamActions(action, tabId) {
 }
 
 // extension/src/page-channel.ts
-var prefix = "ldctfjotsi";
+var prefix = "etqpcarxgg";
 var CH = {
   net: `${prefix}.n`,
   captureRequest: `${prefix}.br`,
@@ -3455,16 +3460,14 @@ async function handleTabActions(action, tabId) {
       }
       await setReopenFloor(label);
       const groupId = await ensureNamedGroup(label);
-      const popups = await popupsOf(label);
-      if (groupId === -1 && popups.length === 0) {
+      const popups = new Map((await popupsOf(label)).map((id) => [id, label]));
+      if (groupId === -1 && popups.size === 0) {
         return { success: false, error: `group '${label}' not found` };
       }
       const groupTabs = groupId === -1 ? [] : await chrome.tabs.query({ groupId });
       const ids = groupTabs.map((t) => t.id).filter((id) => typeof id === "number");
-      ids.push(...popups);
-      if (ids.length > 0)
-        await removeTabsAndEmptiedGroups(ids);
-      return { success: true, data: { label, groupId, closedTabs: ids.length } };
+      const closedTabs = await removeTabsAndEmptiedGroups(ids, popups);
+      return { success: true, data: { label, groupId, closedTabs } };
     }
     case "tab_duplicate": {
       const dup = await chrome.tabs.duplicate(tabId);
@@ -7551,6 +7554,14 @@ async function managedTabGateError(tabId, groupLabel, groupHard) {
     return `tab ${tabId} is unavailable; run 'interceptor tabs${groupArg}' to refresh tab IDs and retry`;
   }
 }
+async function foreignGroupError(tabId, label) {
+  if (!hasTabGroupApi())
+    return null;
+  await readoptNamedGroups();
+  if (!await managedTabGateError(tabId, label, true))
+    return null;
+  return transferringTabOwner(tabId) || await isTabInAnyManagedGroup(tabId).catch(() => true) ? `tab ${tabId} is in another group than '${label}', and --any-tab does not take a secret there; nothing was typed. Pass the owning group` : null;
+}
 function softFallbackError(actionType, label, tabId, host) {
   if (isReadAction(actionType))
     return null;
@@ -7649,7 +7660,7 @@ async function handleDaemonMessage(msg) {
   const fail = (error) => {
     clearTimeout(requestTimer);
     pendingRequests.delete(msg.id);
-    sendToHost({ id: msg.id, result: { success: false, error } }, respondViaWs);
+    sendToHost({ id: msg.id, result: { success: false, error, ...action.sensitive === true ? { delivered: false } : {} } }, respondViaWs);
   };
   const { label: groupLabel, soft: groupSoft, hard: groupHard } = resolveGroupDispatchScope(action);
   if (groupLabel && !GROUP_LABEL_RE.test(groupLabel)) {
@@ -7755,6 +7766,14 @@ async function handleDaemonMessage(msg) {
         fail(softFallbackRefusal ?? membershipError);
         return;
       }
+    }
+  }
+  if (tabId && action.sensitive === true) {
+    const outside = action.anyTab === true && groupLabel && !groupSoft ? await foreignGroupError(tabId, groupLabel) : null;
+    const moved = typeof action.checkedTab === "number" && action.checkedTab !== tabId ? `the page was checked in tab ${action.checkedTab}, and the text would go to tab ${tabId}; nothing was typed. Name the tab with --tab` : null;
+    if (outside ?? moved) {
+      fail(outside ?? moved);
+      return;
     }
   }
   if (groupSoft && action.anyTab !== true && hasTabGroupApi() && (action.type === "group_close" || action.type === "tab_close" || moveTabId !== undefined)) {

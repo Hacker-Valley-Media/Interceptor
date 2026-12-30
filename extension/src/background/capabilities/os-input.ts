@@ -259,7 +259,7 @@ export async function handleOsInputActions(
       if (action.index !== undefined || action.ref || action.sensitive === true) {
         const focused = await sendToContentScript(tabId, {
           type: "focus", index: action.index, ref: action.ref,
-          sensitive: action.sensitive, focused: action.index === undefined && !action.ref
+          sensitive: action.sensitive, focused: action.index === undefined && !action.ref, checkedSite: action.checkedSite
         }, frameId) as ActionResult
         if (!focused.success) return focused
         await new Promise(r => setTimeout(r, 50))

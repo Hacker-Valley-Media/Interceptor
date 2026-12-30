@@ -4,14 +4,14 @@
  * Seeds here are the published RFC 6238 test keys or generated on the spot.
  */
 
-import { afterAll, describe, expect, test } from "bun:test"
+import { afterAll, beforeEach, describe, expect, test } from "bun:test"
 import { randomBytes } from "node:crypto"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { parseMacosCommand } from "../cli/commands/macos"
-import { SecretError, listSecrets, loadMeta, removeSecret, resolveSecret, saveMeta, storeSecret, type Vault } from "../daemon/secrets"
-import { canonicalTotp, freshTotpCode, parseTotp, totpCode } from "../daemon/totp"
+import { SecretError, listSecrets, loadMeta, removeSecret, resolveSecret, saveMeta, storeSecret, targetAllowed, type Vault } from "../daemon/secrets"
+import { canonicalTotp, freshTotpCode, parseTotp, totpCode, keyWarning } from "../daemon/totp"
 import { desktopSecretActionError, desktopSecretResultError } from "../shared/desktop-secret-validation"
 
 const dir = mkdtempSync(join(tmpdir(), "interceptor-totp-"))
@@ -26,6 +26,7 @@ const vault: Vault = {
   delete: async (name) => items.delete(name),
 }
 const approve = async () => ({ ok: true })
+const empty = () => { items.clear(); saveMeta({ version: 1, secrets: {} }, metaPath) }
 
 // RFC 6238 appendix B: ASCII "1234567890" repeated to 20, 32 and 64 bytes.
 const RFC = {
@@ -97,8 +98,12 @@ describe("vault", () => {
   const seed = canonicalTotp("otpauth://totp/x?secret=" + Array.from(randomBytes(32), (b) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"[b & 31]).join(""))
   const key = new URL(seed).searchParams.get("secret")!
 
-  test("releases a code to an allowed host and nothing to another", async () => {
+  beforeEach(async () => {
+    empty()
     await storeSecret(vault, "site-otp", key, { totp: true, targets: ["browser:example.com"], metaPath })
+  })
+
+  test("releases a code to an allowed host and nothing to another", async () => {
     const before = totpCode(parseTotp(seed), Date.now())
     const res = await resolveSecret(vault, "site-otp", { kind: "browser", id: "login.example.com" }, { gate: approve, metaPath })
     expect([before, totpCode(parseTotp(seed), Date.now())]).toContain(res.value)
@@ -136,6 +141,28 @@ describe("vault", () => {
     expect(loadMeta(metaPath).secrets["looked-at"]).toEqual(before)
   })
 
+  test("a look at the page that takes long gets the code of the period it ends in, and is the last thing that waits", async () => {
+    await storeSecret(vault, "slow-look", key, { totp: true, targets: ["browser:example.com"], metaPath })
+    for (const [start, took, steps] of [[25_000, 6_000, ["look"]], [20_000, 8_500, ["look", "wait", "look"]], [28_000, 28_500, ["wait", "look", "wait", "look"]]] as [number, number, string[]][]) {
+      let now = start
+      const done: string[] = []
+      const clock = { now: () => now, sleep: async (ms: number) => { now += ms; done.push("wait") } }
+      const beforeRelease = async () => { if (!done.includes("look")) now += took; done.push("look") }
+      const { value } = await resolveSecret(vault, "slow-look", { kind: "browser", id: "example.com" }, { gate: approve, metaPath, clock, beforeRelease })
+      expect([value, done], String(start)).toEqual([totpCode(parseTotp(key), now), steps])
+    }
+  })
+
+  test("a setup key that lost its end is stored with a warning, a whole one without", () => {
+    const whole = ["GEZDGNBVGY3TQOJQ", "JBSW Y3DP-ehpk3pxp", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "GEZDGNBVGY3TQOJQGEZDGNBVGY======", "otpauth://totp/A:me?secret=JBSWY3DPEHPK3PXP&issuer=A"]
+    for (const key of whole) expect(keyWarning(key), key).toBe("")
+    for (const key of ["GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJ", "GEZDGNBVGY3TQOJQGEZDGNBVG", "otpauth://totp/A:me?secret=JBSWY3DPEHPK3PXPJBS"]) {
+      expect(() => canonicalTotp(key)).not.toThrow()
+      expect(keyWarning(key), key).toContain("may be cut off")
+      expect(keyWarning(key)).not.toContain(key.slice(-6))
+    }
+  })
+
   test("a stored seed is never released as a plain value, even if the metadata lost its kind", async () => {
     const file = loadMeta(metaPath)
     delete file.secrets["site-otp"].kind
@@ -171,6 +198,8 @@ describe("a setup key has a vault name of its own", () => {
   const own = () => [...items.keys()].filter((item) => /(^|:)two$/.test(item)).sort()
   const read = async () => (await resolveSecret(vault, "two", site, { gate: approve, metaPath })).value
 
+  beforeEach(empty)
+
   test("an Interceptor that reads the plain name finds nothing, and names shown to people stay plain", async () => {
     const meta = await storeSecret(vault, "two", RFC.SHA1, { totp: true, targets, metaPath })
     expect([meta.kind, items.has("two"), own()]).toEqual(["totp", false, ["totp:two"]])
@@ -182,6 +211,7 @@ describe("a setup key has a vault name of its own", () => {
   test("changing the kind leaves one item, the new one; the same kind deletes nothing", async () => {
     const deleted: string[] = []
     const watched: Vault = { ...vault, delete: async (name) => { deleted.push(name); return vault.delete(name) } }
+    await storeSecret(vault, "two", RFC.SHA1, { totp: true, targets, metaPath })
     await storeSecret(watched, "two", "plain-1", { targets, metaPath })
     expect([own(), await read()]).toEqual([["two"], "plain-1"])
     await storeSecret(watched, "two", "plain-2", { targets, metaPath })
@@ -203,11 +233,107 @@ describe("a setup key has a vault name of its own", () => {
   })
 
   test("rm clears the name under every kind", async () => {
+    await storeSecret(vault, "two", RFC.SHA1, { totp: true, targets, metaPath })
+    items.set("two", "plain-3")
     expect(own()).toEqual(["totp:two", "two"])
     expect(await removeSecret(vault, "two", metaPath)).toBe(true)
     expect(own()).toEqual([])
     expect(loadMeta(metaPath).secrets.two).toBeUndefined()
     expect(await removeSecret(vault, "two", metaPath)).toBe(false)
+  })
+
+  test("an item that the vault would not delete is never read again, and the next change of the name clears it", async () => {
+    await removeSecret(vault, "two", metaPath)
+    const refuses: Vault = { ...vault, delete: async (name) => { if (name === "totp:two") throw new Error("vault is locked"); return vault.delete(name) } }
+    const left = async () => {
+      await storeSecret(vault, "two", RFC.SHA1, { totp: true, targets: ["browser:old.example"], metaPath })
+      await expect(storeSecret(refuses, "two", "plain-5", { targets, metaPath })).rejects.toThrow("vault is locked")
+      expect([own(), await read()]).toEqual([["totp:two", "two"], "plain-5"])
+    }
+    await left()
+    // Refused a second time, on the way out: the name leads to nothing, not to the old key with the new sites.
+    await expect(removeSecret(refuses, "two", metaPath)).rejects.toThrow("vault is locked")
+    expect(own()).toEqual(["totp:two"])
+    await expect(read()).rejects.toMatchObject({ code: "not_found" })
+    expect(listSecrets(metaPath).find((s) => s.name === "two")).not.toHaveProperty("left")
+    // The next store of any kind clears it, and so does a removal.
+    await storeSecret(vault, "two", "plain-6", { targets, metaPath })
+    expect([own(), await read(), loadMeta(metaPath).secrets.two.left]).toEqual([["two"], "plain-6", undefined])
+    await left()
+    await storeSecret(vault, "two", RFC.SHA256, { totp: true, targets, metaPath })
+    expect([own(), loadMeta(metaPath).secrets.two.left]).toEqual([["totp:two"], undefined])
+    await left()
+    expect(await removeSecret(vault, "two", metaPath)).toBe(true)
+    expect(own()).toEqual([])
+    // One that can never go is reported once, by the change that replaced it. It is tried again each time, and stays written down.
+    await left()
+    await storeSecret(refuses, "two", "plain-8", { targets, metaPath })
+    expect([own(), await read(), loadMeta(metaPath).secrets.two.left]).toEqual([["totp:two", "two"], "plain-8", ["totp:two"]])
+    await removeSecret(vault, "two", metaPath)
+    // A key that an earlier version left behind, with nothing written down about it.
+    await storeSecret(vault, "two", "plain-7", { targets, metaPath })
+    items.set("totp:two", canonicalTotp(RFC.SHA1))
+    await expect(removeSecret(refuses, "two", metaPath)).rejects.toThrow("vault is locked")
+    await expect(read()).rejects.toMatchObject({ code: "not_found" })
+    await removeSecret(vault, "two", metaPath)
+  })
+
+  test("of two changes at once the later one stands as a whole, and a later one that fails leaves the one before", async () => {
+    for (const slow of ["set", "delete"] as const) {
+      let first = true
+      const late: Vault = { ...vault, [slow]: async (name: string, value: string) => { if (first) { first = false; await Bun.sleep(20) } return vault[slow](name, value) } }
+      await storeSecret(vault, "two", RFC.SHA1, { totp: true, targets, metaPath })
+      const both = [storeSecret(late, "two", "older", { gate: "touchid", targets: ["browser:old.example"], metaPath }), storeSecret(late, "two", RFC.SHA256, { totp: true, targets, metaPath })]
+      await Promise.all(both)
+      expect([own(), await read()], slow).toEqual([["totp:two"], expect.stringMatching(/^\d{6}$/)])
+      expect(loadMeta(metaPath).secrets.two, slow).toMatchObject({ kind: "totp", gate: "none", targets })
+      // A removal and a store after it.
+      first = true
+      await Promise.all([removeSecret(late, "two", metaPath), storeSecret(late, "two", "newer", { targets, metaPath })])
+      expect([own(), await read()], slow).toEqual([["two"], "newer"])
+      // Another name does not wait for this one.
+      first = true
+      const order: string[] = []
+      await Promise.all([storeSecret({ ...late, delete: vault.delete }, "two", "newest", { targets, metaPath }).then(() => order.push("two")), storeSecret(vault, "three", "x", { targets, metaPath }).then(() => order.push("three"))])
+      if (slow === "set") expect(order).toEqual(["three", "two"])
+    }
+    const full: Vault = { ...vault, set: async () => { throw new Error("vault is full") } }
+    const [stored, failed] = await Promise.allSettled([storeSecret(vault, "two", "kept", { targets, metaPath }), storeSecret(full, "two", RFC.SHA1, { totp: true, targets, metaPath })])
+    expect([stored.status, failed.status, await read()]).toEqual(["fulfilled", "rejected", "kept"])
+    await removeSecret(vault, "three", metaPath)
+    await removeSecret(vault, "two", metaPath)
+  })
+
+  test("a read waits for a change that is under way, and nothing waits for a read that hangs", async () => {
+    await storeSecret(vault, "two", "older", { targets, metaPath })
+    const slow: Vault = { ...vault, set: async (name, value) => { await Bun.sleep(20); await vault.set(name, value) } }
+    const [, seen] = await Promise.all([storeSecret(slow, "two", "newer", { targets, metaPath }), read().catch((err) => (err as SecretError).code)])
+    // The policy changed while the read waited, so it is refused, and the older value does not go out.
+    expect(seen).toBe("gate_denied")
+    let answer = (_: string | null) => {}
+    const hangs: Vault = { ...vault, get: () => new Promise((resolve) => { answer = resolve }) }
+    const waiting = resolveSecret(hangs, "two", site, { gate: approve, metaPath })
+    await Bun.sleep(1)
+    await storeSecret(vault, "two", "newest", { targets, metaPath })
+    expect(await read()).toBe("newest")
+    answer("newer")
+    await expect(waiting).rejects.toMatchObject({ code: "gate_denied" })
+  })
+
+  test("a value that is just being stored does not go out under the policy of the one before", async () => {
+    await storeSecret(vault, "two", "older", { targets, metaPath })
+    let read = () => {}
+    const waits: Vault = { ...vault, get: async (name) => { await new Promise<void>((resolve) => { read = resolve }); return vault.get(name) } }
+    // The vault has the new value, and the policy that goes with it is not written yet.
+    const slow: Vault = { ...vault, set: async (name, value) => { await vault.set(name, value); await Bun.sleep(20) } }
+    const release = resolveSecret(waits, "two", site, { gate: approve, metaPath })
+    await Bun.sleep(1)
+    const change = storeSecret(slow, "two", "for another site", { targets: ["browser:other.example"], metaPath })
+    await Bun.sleep(1)
+    read()
+    await expect(release).rejects.toMatchObject({ code: "gate_denied", message: expect.stringContaining("changed while its release was pending") })
+    await change
+    expect(loadMeta(metaPath).secrets.two).toMatchObject({ releases: 0, targets: ["browser:other.example"] })
   })
 
   test("a seed stored under the plain name still gives codes, and a password found there does not stand in for one", async () => {
@@ -217,6 +343,40 @@ describe("a setup key has a vault name of its own", () => {
     expect(await read()).toMatch(/^\d{6}$/)
     items.set("two", "plain-4")
     await expect(read()).rejects.toMatchObject({ code: "not_found" })
+  })
+})
+
+describe("frames, and releases that are taken back", () => {
+  test("a frame needs its own site allowed, and one whose site cannot be told is refused under every policy", () => {
+    const page = { kind: "browser", id: "site.example" } as const
+    for (const targets of [["any"], ["browser:*"], ["browser:site.example"], ["browser:site.example", "browser:pay.example"]]) {
+      expect(targetAllowed(targets, page), targets.join()).toBe(true)
+      expect(targetAllowed(targets, { ...page, frame: "pay.example" }), targets.join()).toBe(targets.join() !== "browser:site.example")
+      expect(targetAllowed(targets, { ...page, frame: "" }), targets.join()).toBe(false)
+    }
+  })
+
+  test("releases that are refused in any order leave the count and the time of the last one that was not", async () => {
+    const items = new Map([["counted", "x"]]), metaPath = join(dir, "count.json")
+    const vault: Vault = { backend: "memory", set: async (n, v) => { items.set(n, v) }, get: async (n) => items.get(n) ?? null, delete: async (n) => items.delete(n) }
+    const release = () => resolveSecret(vault, "counted", { kind: "sudo" }, { gate: async () => ({ ok: true }), metaPath })
+    const now = () => { const { releases, lastReleasedAt } = loadMeta(metaPath).secrets.counted; return [releases, lastReleasedAt] }
+    await storeSecret(vault, "counted", "x", { metaPath })
+    for (const earlier of [false, true]) {
+      if (earlier) await release()
+      const before = now()
+      for (const order of [[0, 1, 2], [2, 1, 0], [1, 0, 2], [1, 2, 0]]) {
+        const all = [await release(), await release(), await release()]
+        for (const i of order) all[i].refused()
+        expect(now(), JSON.stringify([earlier, order])).toEqual(before)
+      }
+      // The middle one stands.
+      const [a, b, c] = [await release(), await release(), await release()], times = b.meta.lastReleasedAt
+      a.refused(); c.refused()
+      expect(now()).toEqual([(before[0] as number) + 1, times])
+      b.refused()
+      expect(now()).toEqual(before)
+    }
   })
 })
 

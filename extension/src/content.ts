@@ -31,10 +31,10 @@ import { handleModals, handlePanels } from "./content/inspection/modals"
 import { handleFindElement, handleSemanticResolve, handleFindAndClick, handleFindAndType, handleFindAndCheck } from "./content/find"
 import { handleCanvasAction } from "./content/scene/engine"
 import { handleDomScreenshot } from "./content/dom-screenshot"
-import { watchCredentialReveals } from "./content/sensitive"
+import { leftSite, watchCredentialReveals } from "./content/sensitive"
 
 type Action = { type: string; [key: string]: unknown }
-type ActionResult = { success: boolean; error?: string; warning?: string; data?: unknown; changes?: unknown }
+type ActionResult = { success: boolean; delivered?: boolean; error?: string; warning?: string; data?: unknown; changes?: unknown }
 
 // Idempotency guard. content.js is injected by the manifest at document_idle AND
 // re-injected programmatically (chrome.scripting.executeScript) on retry / eager
@@ -73,6 +73,7 @@ if (!__interceptorContentAlreadyLoaded) chrome.runtime.onMessage.addListener((ms
 })
 
 async function handleAction(action: Action): Promise<ActionResult> {
+  if (leftSite(action.checkedSite)) return { success: false, delivered: false, error: "the page changed to another site; nothing was typed" }
   // The stale-refs note only matters to an input aimed at a ref or index
   // picked from an earlier read. On reads it was noise on nearly every call
   // (478 hits in 119 sessions).

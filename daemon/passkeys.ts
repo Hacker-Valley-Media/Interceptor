@@ -190,8 +190,21 @@ export class Ceremonies {
 
   /** The enrollment under this name, whichever browser it runs in. A name that two browsers enroll needs the browser named. */
   enrolling(name: string): Ceremony | undefined {
-    const found = [...this.byContext.values()].filter((c) => c.mode === "enroll" && c.name === name)
-    return found.length === 1 ? found[0] : undefined
+    const found = this.enrollments(name), live = found.filter((c) => c.outcome !== "expired")
+    const created = live.filter((c) => c.passkey)
+    // The one that the page created, before one that waits, before one that timed out.
+    const [only, another] = created.length === 1 ? created : live.length ? live : found
+    return another ? undefined : only
+  }
+
+  enrollments(name: string): Ceremony[] {
+    return [...this.byContext.values()].filter((c) => c.mode === "enroll" && c.name === name)
+  }
+
+  /** What the person is told while another name in this browser still waits for its click. The same name starts over. */
+  busy(contextId: string | undefined, name: string): string | undefined {
+    const c = this.get(contextId)
+    return c?.outcome === "waiting" && c.name !== name ? `the passkey '${c.name}' is waiting for its click in this browser, and only one can. Wait until its time is over, ${ARMED_MS / 1000} seconds at most. If it is your own, 'interceptor passkey done' ends it` : undefined
   }
 
   end(contextId?: string): Ceremony | undefined {

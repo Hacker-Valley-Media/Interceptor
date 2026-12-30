@@ -289,8 +289,8 @@ export async function handleTabActions(
       await setReopenFloor(label)
       const groupId = await ensureNamedGroup(label)
       // The popups its tabs opened go too, also when the last of those tabs is gone: nothing else would ever close them.
-      const popups = await popupsOf(label)
-      if (groupId === -1 && popups.length === 0) {
+      const popups = new Map((await popupsOf(label)).map((id) => [id, label]))
+      if (groupId === -1 && popups.size === 0) {
         return { success: false, error: `group '${label}' not found` }
       }
       const groupTabs = groupId === -1 ? [] : await chrome.tabs.query({ groupId })
@@ -300,9 +300,8 @@ export async function handleTabActions(
       // closed saved group (issue #301), and the tabGroups.onRemoved listener
       // purges the registry entry + per-group auto-target. Nothing outside this
       // id list is touched (issue #124's "3a" isolation guarantee).
-      ids.push(...popups)
-      if (ids.length > 0) await removeTabsAndEmptiedGroups(ids)
-      return { success: true, data: { label, groupId, closedTabs: ids.length } }
+      const closedTabs = await removeTabsAndEmptiedGroups(ids, popups)
+      return { success: true, data: { label, groupId, closedTabs } }
     }
 
     case "tab_duplicate": {

@@ -35,12 +35,15 @@ export type SecretMeta = {
   targets: string[]
   lastReleasedAt?: number
   releases: number
+  /** Vault items of an earlier kind that the vault would not delete. They are never read, and the next change of the name tries again. */
+  left?: string[]
 }
 
 export type SecretsFile = { version: 1; secrets: Record<string, SecretMeta> }
 
 export type SecretTargetKind = "sudo" | "macos" | "browser" | "ios" | "any" | "reveal" | "windows" | "linux"
-export type SecretTarget = { kind: SecretTargetKind; id?: string }
+/** `frame` is the site of the frame that holds the field, when it is another one than the page's; "" when it cannot be told. */
+export type SecretTarget = { kind: SecretTargetKind; id?: string; frame?: string }
 
 export interface Vault {
   readonly backend: string
@@ -54,7 +57,7 @@ export const SECRET_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 export const SECRET_GATES: ReadonlyArray<SecretGate> = ["none", "touchid", "biometry"]
 
 export class SecretError extends Error {
-  constructor(public code: "invalid_name" | "not_found" | "target_denied" | "gate_denied" | "vault_error" | "invalid_target" | "invalid_gate" | "invalid_totp", message: string) {
+  constructor(public code: "invalid_name" | "not_found" | "target_denied" | "gate_denied" | "vault_error" | "invalid_target" | "invalid_gate" | "invalid_totp" | "name_taken", message: string) {
     super(message)
   }
 }
@@ -137,6 +140,8 @@ function hostMatches(pattern: string, host: string): boolean {
 /** `reveal` is never target-checked (it is always OS-gated instead). */
 export function targetAllowed(targets: string[], target: SecretTarget): boolean {
   if (target.kind === "reveal") return true
+  // A frame whose site cannot be told is nobody's, whatever the secret allows.
+  if (target.frame === "") return false
   if (targets.includes("any")) return true
   switch (target.kind) {
     case "sudo": return targets.includes("sudo")
@@ -146,8 +151,8 @@ export function targetAllowed(targets: string[], target: SecretTarget): boolean 
       return targets.some((t) => t.startsWith("macos:") && (t.slice(6) === "*" || t.slice(6).toLowerCase() === id))
     }
     case "browser": {
-      const host = (target.id || "").toLowerCase()
-      return targets.some((t) => t.startsWith("browser:") && hostMatches(t.slice(8), host))
+      const allowed = (host: string) => targets.some((t) => t.startsWith("browser:") && hostMatches(t.slice(8), host.toLowerCase()))
+      return allowed(target.id || "") && (target.frame === undefined || allowed(target.frame))
     }
     case 'windows':
     case 'linux': {
@@ -162,7 +167,7 @@ export function describeTarget(target: SecretTarget): string {
   switch (target.kind) {
     case "sudo": return "sudo"
     case "macos": return `macOS app ${target.id || "(unknown)"}`
-    case "browser": return `browser page on ${target.id || "(unknown host)"}`
+    case "browser": return `browser page on ${target.id || "(unknown host)"}${target.frame === undefined ? "" : `, in a frame of ${target.frame || "an unknown site"}`}`
     case "ios": return "iPhone"
     case 'windows': return `Windows executable ${target.id || '(unknown)'}`
     case 'linux': return `Linux executable ${target.id || '(unknown)'}`
@@ -223,7 +228,7 @@ export class BunSecretsVault implements Vault {
 
 // ── store operations ─────────────────────────────────────────────────────────
 
-export type StoreOptions = { totp?: unknown; passkey?: boolean; gate?: unknown; targets?: unknown; reuseSeconds?: unknown; metaPath?: string }
+export type StoreOptions = { totp?: unknown; passkey?: boolean; /** Refuse a name that is taken. */ fresh?: boolean; gate?: unknown; targets?: unknown; reuseSeconds?: unknown; metaPath?: string }
 
 /** A second factor must name where it may go: the `any` default is for the caller to choose, not to inherit. */
 export function assertTotpTargets(targets: unknown): void {
@@ -240,12 +245,22 @@ export function assertTotpTargets(targets: unknown): void {
 const itemName = (name: string, kind: SecretMeta["kind"]) => kind ? `${kind}:${name}` : name
 const KINDS: ReadonlyArray<SecretMeta["kind"]> = [undefined, "totp", "passkey"]
 
+const turns = new Map<string, Promise<unknown>>()
+/** One store or removal of a name at a time, in the order they came. Other names do not wait, and nothing waits for a read. */
+function inTurn<T>(name: string, work: () => Promise<T>): Promise<T> {
+  const turn = (turns.get(name) ?? Promise.resolve()).then(work, work)
+  const done = () => { if (turns.get(name) === turn) turns.delete(name) }
+  turns.set(name, turn)
+  turn.then(done, done)
+  return turn
+}
+
 /** Another kind's name counts only for a value that shows its own kind: the metadata lost it, or it was stored before the names were apart. */
-async function readItem(vault: Vault, name: string, kind: SecretMeta["kind"]): Promise<string | null> {
+async function readItem(vault: Vault, name: string, { kind, left = [] }: SecretMeta): Promise<string | null> {
   const value = await vault.get(itemName(name, kind))
   if (value !== null) return value
   for (const other of KINDS) {
-    const moved = other === kind ? null : await vault.get(itemName(name, other))
+    const moved = other === kind || left.includes(itemName(name, other)) ? null : await vault.get(itemName(name, other))
     if (moved !== null && (isOtpauthUri(moved) || isPasskeyValue(moved))) return moved
   }
   return null
@@ -266,47 +281,80 @@ export async function storeSecret(vault: Vault, name: string, value: string, opt
     try { value = canonicalTotp(value) } catch (err) { throw new SecretError("invalid_totp", (err as Error).message) }
   }
   const kind = totp ? "totp" as const : opts.passkey ? "passkey" as const : undefined
-  await vault.set(itemName(name, kind), value)
-  const file = loadMeta(opts.metaPath)
-  const prev = file.secrets[name]
-  const now = Date.now()
-  const meta: SecretMeta = {
-    ...(kind ? { kind } : {}),
-    createdAt: prev?.createdAt ?? now,
-    updatedAt: prev ? now : undefined,
-    gate,
-    reuseSeconds: reuse,
-    targets,
-    lastReleasedAt: prev?.lastReleasedAt,
-    releases: prev?.releases ?? 0,
-  }
-  file.secrets[name] = meta
-  saveMeta(file, opts.metaPath)
-  // Last, so a write that failed above leaves the old item and its policy as they were.
-  if (prev && prev.kind !== kind) {
-    try { await vault.delete(itemName(name, prev.kind)) }
-    catch (err) { throw new SecretError("vault_error", `'${name}' was stored, but the value it replaces is still in the vault: ${(err as Error).message}. Remove '${name}' and store it again`) }
-  }
-  return meta
+  return inTurn(name, async () => {
+    if (opts.fresh && loadMeta(opts.metaPath).secrets[name]) throw new SecretError("name_taken", `a secret named '${name}' already exists; choose another name or remove it first`)
+    const item = itemName(name, kind)
+    await vault.set(item, value)
+    const file = loadMeta(opts.metaPath)
+    const prev = file.secrets[name]
+    const now = Date.now()
+    const replaced = prev && prev.kind !== kind ? itemName(name, prev.kind) : undefined
+    const left = [...new Set([...(prev?.left ?? []), ...(replaced ? [replaced] : [])])].filter((it) => it !== item)
+    const meta: SecretMeta = {
+      ...(kind ? { kind } : {}),
+      createdAt: prev?.createdAt ?? now,
+      updatedAt: prev ? now : undefined,
+      gate,
+      reuseSeconds: reuse,
+      targets,
+      lastReleasedAt: prev?.lastReleasedAt,
+      releases: prev?.releases ?? 0,
+      ...(left.length ? { left } : {}),
+    }
+    file.secrets[name] = meta
+    saveMeta(file, opts.metaPath)
+    // Last, so a write that failed above leaves the old item and its policy as they were.
+    const stay: string[] = []
+    let failed: Error | undefined
+    for (const old of left) {
+      try { await vault.delete(old) }
+      catch (err) {
+        stay.push(old)
+        // One from an earlier change was reported then. It is tried again each time.
+        if (old === replaced) failed = err as Error
+      }
+    }
+    if (stay.length < left.length) {
+      meta.left = stay.length ? stay : undefined
+      const later = loadMeta(opts.metaPath)
+      later.secrets[name] = { ...later.secrets[name], left: meta.left }
+      saveMeta(later, opts.metaPath)
+    }
+    if (failed) throw new SecretError("vault_error", `'${name}' was stored, but the value it replaces is still in the vault: ${failed.message}. It is not used any more; store or remove '${name}' again to clear it`)
+    return meta
+  })
 }
 
 export async function removeSecret(vault: Vault, name: string, metaPath?: string): Promise<boolean> {
   assertName(name)
-  let deleted = false
-  for (const kind of KINDS) deleted = await vault.delete(itemName(name, kind)) || deleted
-  const file = loadMeta(metaPath)
-  const had = name in file.secrets
-  delete file.secrets[name]
-  saveMeta(file, metaPath)
-  lock(name)
-  return deleted || had
+  return inTurn(name, async () => {
+    let deleted = false
+    for (const kind of KINDS) {
+      try { deleted = await vault.delete(itemName(name, kind)) || deleted }
+      catch (err) {
+        // An older item that the vault keeps must not take the place of the one that is gone.
+        const file = loadMeta(metaPath), meta = file.secrets[name]
+        if (deleted && meta) {
+          meta.left = KINDS.filter((it) => it !== meta.kind).map((it) => itemName(name, it))
+          saveMeta(file, metaPath)
+        }
+        throw err
+      }
+    }
+    const file = loadMeta(metaPath)
+    const had = name in file.secrets
+    delete file.secrets[name]
+    saveMeta(file, metaPath)
+    lock(name)
+    return deleted || had
+  })
 }
 
 export function listSecrets(metaPath?: string): Array<{ name: string } & SecretMeta & { unlocked: boolean }> {
   const file = loadMeta(metaPath)
   return Object.entries(file.secrets)
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([name, meta]) => ({ name, ...meta, unlocked: isUnlocked(name) }))
+    .map(([name, { left: _, ...meta }]) => ({ name, ...meta, unlocked: isUnlocked(name) }))
 }
 
 // ── release ──────────────────────────────────────────────────────────────────
@@ -332,6 +380,9 @@ export type ResolveOptions = {
   passkey?: boolean
 }
 
+/** Releases that the receiver refused, by name and time, and the time of the one before each. */
+const takenBack = new Map<string, { at: number; before?: number }>()
+
 export function gateReason(name: string, target: SecretTarget, session?: string): string {
   const who = session ? ` (session ${session})` : ""
   return `Interceptor: release "${name}" to ${describeTarget(target)}${who}`
@@ -344,7 +395,7 @@ export function gateReason(name: string, target: SecretTarget, session?: string)
  * secret resolves to its current code, for every target including reveal; the
  * seed is not returned to any caller.
  */
-export async function resolveSecret(vault: Vault, name: string, target: SecretTarget, opts: ResolveOptions): Promise<{ value: string; meta: SecretMeta; gated: boolean }> {
+export async function resolveSecret(vault: Vault, name: string, target: SecretTarget, opts: ResolveOptions): Promise<{ value: string; meta: SecretMeta; gated: boolean; refused: () => void }> {
   assertName(name)
   let file = loadMeta(opts.metaPath)
   let meta = file.secrets[name]
@@ -374,25 +425,49 @@ export async function resolveSecret(vault: Vault, name: string, target: SecretTa
   }
   let value: string | null
   await opts.beforeRead?.()
-  try { value = await readItem(vault, name, meta.kind) } catch (err) { throw new SecretError("vault_error", `keychain read failed for '${name}': ${(err as Error).message}`) }
+  try {
+    // A change that is under way is let through. One that begins during the read changes the policy, which is looked at below.
+    await turns.get(name)?.catch(() => {})
+    value = await readItem(vault, name, meta)
+  } catch (err) { throw new SecretError("vault_error", `keychain read failed for '${name}': ${(err as Error).message}`) }
   if (value === null) throw new SecretError("not_found", `secret '${name}' has metadata but no keychain item (re-register it)`)
   if (isPasskeyValue(value) !== (opts.passkey === true)) throw wrongKind()
   // Decided by the stored value, not by `kind`: a seed must never be delivered
   // as a plain value, whatever the metadata file says.
-  if (isOtpauthUri(value)) {
-    try { value = await freshTotpCode(value, opts.clock, opts.afterWait) }
+  const seed = isOtpauthUri(value) ? value : undefined
+  if (seed !== undefined) {
+    try { value = await freshTotpCode(seed, opts.clock, opts.afterWait) }
     catch (err) { throw err instanceof SecretError ? err : new SecretError("invalid_totp", (err as Error).message) }
   }
   await opts.beforeRelease?.()
+  // That look can take longer than the code lives. A wait for the next one ends with another look.
+  if (seed !== undefined && opts.beforeRelease) value = await freshTotpCode(seed, opts.clock, opts.beforeRelease)
   // The prompt can stay open for minutes. Release only under the policy that
   // was checked, and never write a stale copy back over a newer one.
   file = loadMeta(opts.metaPath)
   meta = file.secrets[name]
-  if (!meta || policy(meta) !== checked) throw new SecretError("gate_denied", `secret '${name}' changed while its release was pending; nothing was released`)
-  meta.lastReleasedAt = Date.now()
+  // A change that is under way may have written its value already, and not yet the policy that goes with it.
+  if (!meta || policy(meta) !== checked || turns.has(name)) throw new SecretError("gate_denied", `secret '${name}' changed while its release was pending; nothing was released`)
+  const { createdAt, lastReleasedAt: before } = meta
+  // A time of its own for each release, so that one can be told from another.
+  let at = Math.max(Date.now(), (before ?? 0) + 1)
+  while (takenBack.has(`${name} ${at}`)) at++
+  meta.lastReleasedAt = at
   meta.releases = (meta.releases ?? 0) + 1
   saveMeta(file, opts.metaPath)
-  return { value, meta, gated }
+  // Counted first, so an answer that never comes counts. Only a receiver that says it took nothing takes this one back.
+  const refused = () => {
+    const now = loadMeta(opts.metaPath), its = now.secrets[name]
+    if (!its?.releases || its.createdAt !== createdAt) return
+    its.releases -= 1
+    // Back to the last one that was not taken back, in whichever order the receivers refuse.
+    takenBack.set(`${name} ${at}`, { at, before })
+    for (let it; (it = takenBack.get(`${name} ${its.lastReleasedAt}`));) its.lastReleasedAt = it.before
+    // No delivery that began before one of these is still open after ten minutes.
+    for (const [key, it] of takenBack) if (it.at < at - 600_000) takenBack.delete(key)
+    saveMeta(now, opts.metaPath)
+  }
+  return { value, meta, gated, refused }
 }
 
 // ── sudo delivery leg ────────────────────────────────────────────────────────

@@ -398,7 +398,7 @@ Actions:
   interceptor act "button:Save"              If several buttons match, use read and act on the intended ref.
                                              A name that matches no control exactly sends nothing: use the full name, or the ref.
   interceptor type <index|ref> --secret <name>   Type a vault secret by name (resolved in daemon; tree/forms reads mask it)
-                                             A secret stored with --totp types its current code. One box per digit: name the first box.
+                                             A secret stored with --totp types its current code. One box per digit: name the first box${process.platform === "darwin" ? ", without --trusted" : ""}.
   interceptor type <index|ref> --browser-login <host> [--user] [--browser <key>]   Fill a saved login from any installed Chromium browser (password, or username with --user)
   interceptor passkey enroll <name>          Get ready to create a passkey the vault will hold; then click the site's create-passkey control
   interceptor passkey save <name> [--gate none|touchid|biometry]   Move the new passkey into the vault

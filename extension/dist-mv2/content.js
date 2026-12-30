@@ -11,7 +11,7 @@ var __esm = (fn, res, err) => () => {
 };
 
 // extension/src/page-channel.ts
-var prefix = "ldctfjotsi", CH;
+var prefix = "etqpcarxgg", CH;
 var init_page_channel = __esm(() => {
   CH = {
     net: `${prefix}.n`,
@@ -47,6 +47,15 @@ var init_page_channel = __esm(() => {
 });
 
 // extension/src/content/sensitive.ts
+function leftSite(checked, at = { href: location.href, origin: self.origin, top: window.top === window }) {
+  if (typeof checked !== "string")
+    return false;
+  let host = "";
+  try {
+    host = new URL(at.top ? at.href : at.origin).hostname;
+  } catch {}
+  return (host || at.href) !== checked;
+}
 function markSensitive(el) {
   sensitiveElements.add(el);
 }
@@ -1708,11 +1717,179 @@ function isSubmittableField(el) {
     return true;
   return !!form.querySelector("button:not([type]), button[type=submit], input[type=submit], input[type=image]");
 }
-function codeBoxes(el, count) {
-  const root = el.form ?? el.getRootNode();
-  const inputs = Array.from(root.querySelectorAll("input")).filter((i) => i.type !== "hidden" && !i.disabled);
-  const run = inputs.slice(inputs.indexOf(el), inputs.indexOf(el) + count);
-  return run.every((i) => i.maxLength === 1) ? run : [];
+function around(el) {
+  const all = [];
+  for (let up = el;up = up.parentElement ?? up.getRootNode().host ?? null; )
+    all.push(up);
+  return all;
+}
+function laidOut(i) {
+  if (!isVisible(i))
+    return false;
+  const { right, bottom } = i.getBoundingClientRect(), left = right + scrollX, top = bottom + scrollY;
+  if (left > 0 && top > 0)
+    return true;
+  const scrolled = around(i).filter((up) => up !== document.scrollingElement), by = (way) => scrolled.reduce((sum, up) => sum + up[way], 0);
+  return left + by("scrollLeft") > 0 && top + by("scrollTop") > 0;
+}
+function siblings(el) {
+  const found = [];
+  walkWithShadow(document, (i) => {
+    if (i.tagName === "INPUT" && i.type !== "hidden" && i.form === el.form)
+      found.push(i);
+  });
+  return found;
+}
+function singleRuns(el) {
+  const all = siblings(el), laid = laidOut(el), clear = textBoxVisible(el), shown = (i) => laidOut(i) === laid;
+  const later = (i) => !isVisible(i) && getComputedStyle(i).visibility !== "hidden";
+  const ways = [(i) => shown(i) && textBoxVisible(i) === clear && !i.matches(":disabled"), (i) => shown(i) && textBoxVisible(i) === clear, shown, (i) => shown(i) || later(i)];
+  return ways.map((fits) => {
+    const some = all.filter((i) => i === el || fits(i)), at = some.indexOf(el), end = some.findIndex((i, k) => k > at && i.maxLength !== 1);
+    return some.slice(some.findLastIndex((i, k) => k < at && i.maxLength !== 1) + 1, end === -1 ? undefined : end);
+  });
+}
+var SAYS_DIGIT = /\b(digit|ziffer|stelle|chiffre|cifra|d[ií]gito|cijfer)\b|цифр|位|桁|자리/i;
+var LENGTH = /\p{Nd}+[-\u2010-\u2013] ?(digit|ziffer|stell|chiffre|cifra|d[ií]gito|cijfer|цифр)\p{L}*/giu;
+var alikeNames = (names) => names.every((name) => SAYS_DIGIT.test(name)) || new Set(names.map((name) => name.replace(/\p{Nd}+/gu, ""))).size === 1;
+var counts = (names) => names.every((name) => SAYS_DIGIT.test(name)) || alikeNames(names) && /\p{Nd}/u.test(names[0]);
+function wantsMore(i) {
+  if (i.minLength > 1 || Number(i.min) > 9 || Number(i.max) > 9)
+    return true;
+  try {
+    return !!i.pattern && ![..."0123456789"].some((digit) => new RegExp(`^(?:${i.pattern})$`, "v").test(digit));
+  } catch {
+    return false;
+  }
+}
+function rowOf(el) {
+  const laid = laidOut(el), clear = textBoxVisible(el), all = siblings(el).filter((i) => laidOut(i) === laid && textBoxVisible(i) === clear);
+  const { offsetWidth: w, offsetHeight: h } = el, { top } = el.getBoundingClientRect();
+  const same = (i) => i.type === el.type && Math.abs(i.offsetWidth - w) <= w * 0.15 && Math.abs(i.offsetHeight - h) <= h * 0.15;
+  const run = (fits) => {
+    let first = all.indexOf(el), end = first + 1;
+    while (first > 0 && fits(all[first - 1]))
+      first--;
+    while (end < all.length && fits(all[end]))
+      end++;
+    return all.slice(first, end);
+  };
+  const fieldOf = (i) => (i.name || i.id).replace(LENGTH, ""), nameOf = (i) => getAccessibleName(i).replace(LENGTH, "") || fieldOf(i);
+  const row = run((i) => same(i) && Math.abs(i.getBoundingClientRect().top - top) < h / 2), names = row.map(nameOf), alike = alikeNames(names);
+  const single = (i) => i.maxLength === 1 || /^\^?(\\d|\[0-9\]|\[\\d\])(\{1\})?\$?$/.test(i.pattern);
+  const sure = row.every((i) => single(i) || i === el && i.maxLength > 1);
+  const own = row.some((i) => i.maxLength !== 1 && wantsMore(i) || /\bcc-/.test(i.autocomplete));
+  const narrow = !own && w <= h * (el.maxLength > 1 ? 1.2 : 1.5), wide = !own && w > h * 1.5 && el.maxLength < 0 && alike;
+  const boxes = !own && row.length > 3 && (sure || narrow || wide && (counts(names) || counts(row.map(fieldOf))));
+  const lines = narrow && (row.length === 2 || row.length === 3) ? run(same) : [];
+  return { row, alike, boxes, sure, wide, split: lines.length > 3 && alikeNames(lines.map(nameOf)) ? lines.length : 0 };
+}
+function codeRowSize(el) {
+  if (el.tagName !== "INPUT")
+    return 0;
+  const box = el;
+  if (box.maxLength === 1) {
+    return singleRuns(box).find((run) => run.length > 1)?.length ?? 0;
+  }
+  const { row, alike, boxes, sure, split } = rowOf(box);
+  return boxes && (alike || row[0] === box && (sure || box.maxLength < row.length)) ? row.length : split;
+}
+function codeBoxes(el, text) {
+  const n = text.length;
+  if (el.maxLength === 1 && n > 1) {
+    const laid = laidOut(el);
+    for (const run of singleRuns(el).map((it) => it.slice(it.indexOf(el)).slice(0, n))) {
+      if (run.length === n && !run.some((i, k) => k > 0 && laidOut(i) === laid && laidOut(run[k - 1]) !== laid))
+        return run;
+    }
+    return { error: `this box takes one character and is not the first of ${n} boxes; nothing was typed` };
+  }
+  if (!/^\d{4,8}$/.test(text))
+    return;
+  const { row, alike, boxes, sure, wide, split } = rowOf(el), here = row.indexOf(el);
+  if (boxes && row.length === n && here === 0 && (sure || alike || el.maxLength < n))
+    return row;
+  const unclear = split === n || alike && boxes && el.offsetWidth <= el.offsetHeight * 1.5 || wide && row.length === n;
+  if (!unclear && (el.maxLength < 0 || el.maxLength >= n))
+    return;
+  return { error: `${row.length === 1 ? `this field takes ${el.maxLength} characters, and the value has ${n}` : `this is box ${here + 1} of ${row.length} that look alike, and it is not clear which of them take the ${n} digits`}; nothing was typed. Name the first box of a row with one box for each digit, or the field that takes the whole value` };
+}
+async function typeOneEach(boxes, text) {
+  const laid = laidOut(boxes[0]);
+  let typed = 0, cleared = 0;
+  const left = (box) => [...box.value.replace(/[\s\u200b-\u200f\u2060\ufeff]/g, "")];
+  const shows = (box, k) => {
+    const [only, more] = left(box);
+    return box.value === text[k] || !!only && !more && (only.toLowerCase() === text[k].toLowerCase() || !/[a-z0-9]/i.test(only));
+  };
+  const right = (box, k) => box.isConnected && shows(box, k);
+  const wrong = (box, k) => box.isConnected && left(box).length > 0 && !shows(box, k);
+  const holder = around(boxes[0]).find((el) => boxes.every((box) => around(box).includes(el)));
+  const inside = () => {
+    const found = [], own = getShadowRoot(holder);
+    for (const root of own ? [own, holder] : [holder])
+      walkWithShadow(root, (i) => {
+        if (i.tagName === "INPUT")
+          found.push(i);
+      });
+    return found;
+  };
+  const { type } = boxes[0], before = inside(), places = boxes.map((box) => before.indexOf(box));
+  const find = () => {
+    if (!holder.isConnected || boxes.every((box) => box.isConnected))
+      return;
+    const now = inside();
+    if (now.length !== before.length)
+      return;
+    const next = boxes.map((box, k) => box.isConnected || now[places[k]].type !== type ? box : now[places[k]]);
+    if (!next.slice(0, typed).some(wrong))
+      boxes = next;
+  };
+  const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+  const put = async (el, value) => {
+    markSensitive(el);
+    el.focus();
+    if (!document.hasFocus())
+      for (const name of ["focus", "focusin"])
+        el.dispatchEvent(new FocusEvent(name, { bubbles: name === "focusin", composed: true }));
+    setValue.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    markDocumentEdited();
+    await untilNextTask();
+    if (value)
+      typed++;
+    else
+      cleared++;
+    find();
+  };
+  const stopped = (why) => ({ success: false, ...typed || cleared ? {} : { delivered: false }, error: `${why}; ${typed ? `${typed} of ${text.length} characters were typed. Read the page and clear the boxes before another try` : cleared ? "old characters were cleared, and no character was typed. Read the page before another try" : "nothing was typed"}` });
+  const redrawn = "the page drew its boxes anew or took them away", unkept = (some) => `the page did not keep one character in each box (${some.filter(right).length} of ${some.length} are right)`;
+  const single = boxes.every((box) => box.maxLength === 1);
+  const ready = (k) => boxes[k].isConnected && !boxes[k].matches(":disabled") && (!laid || laidOut(boxes[k]));
+  for (const k of boxes.keys())
+    if (boxes[k].value && ready(k))
+      await put(boxes[k], "");
+  for (const k of [...text].keys()) {
+    for (const end = Date.now() + 2000;!ready(k) && holder.isConnected && Date.now() < end; find())
+      await waitForMutation(100);
+    if (!ready(k))
+      return stopped(boxes[k].isConnected ? `box ${k + 1} of ${boxes.length} is locked` : redrawn);
+    await put(boxes[k], text[k]);
+    if (typed === text.length)
+      break;
+    const kept = boxes.slice(0, typed);
+    if (single ? kept.some(wrong) : !kept.every(right))
+      return stopped(kept.some((box) => !box.isConnected) ? redrawn : unkept(kept));
+  }
+  for (const end = Date.now() + 500;!boxes.every(right) && boxes.some((box) => box.isConnected) && Date.now() < end; find())
+    await waitForMutation(50);
+  const data = { typed: true, elementType: "input", method: "nativeSetter", boxes: boxes.length };
+  if (boxes.every(right))
+    return { success: true, data };
+  if (boxes.every((box) => !box.isConnected || !left(box).length))
+    return { success: true, warning: "the page took or emptied its boxes after the last character; read it to see whether the code was accepted", data };
+  return stopped(unkept(boxes));
 }
 async function handleInputText(action) {
   const el = resolveElement(action.index, action.ref);
@@ -1725,24 +1902,16 @@ async function handleInputText(action) {
   }
   if (action.sensitive === true || isSensitive(el))
     markSensitive(el);
-  el.focus();
   const text = action.text;
   const tag = el.tagName;
+  const boxes = action.sensitive === true && tag === "INPUT" ? codeBoxes(el, text) : undefined;
+  if (boxes)
+    return "error" in boxes ? { success: false, delivered: false, ...boxes } : typeOneEach(boxes, text);
+  el.focus();
   const isContentEditable = el.getAttribute("contenteditable") === "true" || el.isContentEditable;
   const isStandardInput = tag === "INPUT" || tag === "TEXTAREA";
   if (isStandardInput) {
     const inputEl = el;
-    if (action.sensitive === true && tag === "INPUT" && inputEl.maxLength === 1 && text.length > 1) {
-      const boxes = codeBoxes(inputEl, text.length);
-      if (boxes.length !== text.length)
-        return { success: false, error: `this box takes one character and is not the first of ${text.length} boxes; nothing was typed` };
-      for (const [i, box] of boxes.entries()) {
-        const typed = await handleInputText({ type: "input_text", ref: getOrAssignRef(box), text: text[i], clear: true, sensitive: true });
-        if (!typed.success)
-          return typed;
-      }
-      return { success: true, data: { typed: true, elementType: "input", method: "nativeSetter", boxes: boxes.length } };
-    }
     if (action.clear) {
       inputEl.value = "";
       inputEl.dispatchEvent(new Event("input", { bubbles: true }));
@@ -3001,7 +3170,7 @@ function getPageState(full = false) {
   setDomDirty(false);
   const elements = getInteractiveElements();
   const tree = buildElementTree(elements);
-  const scrollY = window.scrollY;
+  const scrollY2 = window.scrollY;
   const scrollHeight = document.documentElement.scrollHeight;
   const viewportHeight = window.innerHeight;
   const active = document.activeElement;
@@ -3017,7 +3186,7 @@ function getPageState(full = false) {
     title: document.title,
     elementTree: tree,
     focused: focusedStr,
-    scrollPosition: { y: scrollY, height: scrollHeight, viewportHeight },
+    scrollPosition: { y: scrollY2, height: scrollHeight, viewportHeight },
     timestamp: Date.now()
   };
   if (full) {
@@ -3729,6 +3898,11 @@ init_ref_registry();
 init_a11y_tree();
 init_sensitive();
 init_element_discovery();
+function rowRefusal(el) {
+  const boxes = codeRowSize(el);
+  if (boxes)
+    return { success: false, error: `this is one of ${boxes} boxes that take one character each, and --trusted types the whole value into one; nothing was typed. Leave out --trusted: a row in one line is filled then` };
+}
 async function handleFocus(action) {
   const focusedSensitive = action.focused === true && action.sensitive === true;
   const found = focusedSensitive ? document.activeElement : targetOf(action, "focused");
@@ -3740,6 +3914,9 @@ async function handleFocus(action) {
   if (action.sensitive === true) {
     if (el === document.body || el === document.documentElement)
       return { success: false, error: "no focused credential field" };
+    const refused = rowRefusal(el);
+    if (refused)
+      return refused;
   }
   if (!focusedSensitive)
     el.focus();
@@ -3752,6 +3929,11 @@ async function handleFocus(action) {
     }
     if (!focused)
       return { success: false, error: "credential target did not receive focus; nothing typed" };
+    if (/^(I?FRAME|FENCEDFRAME|OBJECT|EMBED)$/.test(active.tagName))
+      return { success: false, error: "the focus is inside a frame; nothing typed. Name the field by its ref" };
+    const refused = active !== el && rowRefusal(active);
+    if (refused)
+      return refused;
     markSensitive(focusedSensitive ? active : el);
   }
   return { success: true };
@@ -4264,6 +4446,7 @@ async function handlePageInfo(_action) {
     success: true,
     data: {
       url: location.href,
+      origin: self.origin,
       title: document.title,
       readyState: document.readyState,
       doctype: document.doctype?.name,
@@ -6301,6 +6484,8 @@ if (!__interceptorContentAlreadyLoaded)
     }
   });
 async function handleAction(action) {
+  if (leftSite(action.checkedSite))
+    return { success: false, delivered: false, error: "the page changed to another site; nothing was typed" };
   const warnDirty = getDomDirty() && !isReadAction(action.type) && (action.ref !== undefined || action.index !== undefined);
   if (!isReadAction(action.type)) {
     try {

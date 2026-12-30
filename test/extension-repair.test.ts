@@ -237,9 +237,12 @@ describe("installer hooks", () => {
       expect(block).toContain('if [[ -n "$TARGET_UID" && -n "$TARGET_HOME" && "$FIRST_INSTALL" == 0 ]]; then')
       expect(block).toContain('/bin/launchctl asuser "$TARGET_UID" /usr/bin/sudo -u "$TARGET_USER"')
       expect(block).toContain("/usr/local/bin/interceptor diagnose extension --prompt")
+      // About 20 seconds at most in the package. Here the same loop turns ten times as fast.
+      expect(block).toContain("for _ in {1..40}; do")
+      expect(block).toContain("|| break; /bin/sleep 0.5; done")
       // A check that never comes back: macOS can keep one waiting on a browser's folder.
       const run = (check: string, tries: number) => {
-        const script = block.replace(/\/bin\/launchctl asuser[\s\S]*?--prompt/, () => check).replace("{1..40}", `{1..${tries}}`)
+        const script = block.replace(/\/bin\/launchctl asuser[\s\S]*?--prompt/, () => check).replace("{1..40}", `{1..${tries}}`).replace("/bin/sleep 0.5", "/bin/sleep 0.05")
         expect(script).toContain(check)
         const started = performance.now()
         const { status, stdout } = spawnSync("/bin/bash", ["-euo", "pipefail", "-c", `${script}\necho went on`], { encoding: "utf8", env: { TARGET_UID: "501", TARGET_USER: "me", TARGET_HOME: "/tmp", FIRST_INSTALL: "0", INSTALL_LOG_PATH: "/dev/null" } })
@@ -251,7 +254,7 @@ describe("installer hooks", () => {
       // macOS ends what the script started when the script ends, so a check that does answer is waited for.
       const done = `/tmp/interceptor-check-${process.pid}-${pkg}`
       try {
-        const answered = run(`/bin/bash -c 'sleep 1; touch ${done}'`, 40)
+        const answered = run(`/bin/bash -c 'sleep 0.3; touch ${done}'`, 40)
         expect([answered.status, answered.stdout, existsSync(done)]).toEqual([0, "went on\n", true])
         expect(answered.ms).toBeLessThan(6000)
         expect(run("/usr/bin/false", 40).status).toBe(0)

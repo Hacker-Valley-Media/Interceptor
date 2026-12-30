@@ -44,6 +44,15 @@ function encodeBase32(key: Buffer): string {
   return bits > 0 ? out + BASE32[(acc << (5 - bits)) & 31] : out
 }
 
+/**
+ * What to tell the person about a setup key that is stored, "" for a whole one. A key that lost a character still
+ * gives codes, and all of them are wrong. A key of letters picked at random can look the same, so nothing is refused.
+ */
+export function keyWarning(raw: string): string {
+  const key = (isOtpauthUri(raw) ? new URL(raw.trim()).searchParams.get("secret") ?? "" : raw).replace(/[\s-]/g, "").replace(/=+$/, "").toUpperCase()
+  return encodeBase32(decodeBase32(key)) === key ? "" : "the setup key may be cut off: its end does not fit a whole key. If the site refuses the code, copy the key again, all of it, and store it again"
+}
+
 export function isOtpauthUri(raw: string): boolean {
   return /^\s*otpauth(-migration)?:/i.test(raw)
 }

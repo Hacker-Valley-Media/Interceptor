@@ -27,6 +27,32 @@
 </head>
 <body>
 <main>
+  <section data-sparkle-version="2.1.39">
+    <h2>Interceptor 2.1.39</h2>
+    <time datetime="2026-12-30">December 30, 2026</time>
+    <h3>Login codes</h3>
+    <ul>
+      <li>Your agent can fill the boxes of a login code on many more sites, one digit in each box: boxes that set no length, boxes that open one after the other, boxes that the page draws again after each digit, and the code boxes of widely used web components.</li>
+      <li>After each digit Interceptor checks that it is still in its box, and says so when it is not. When it is not clear which boxes a code belongs to, nothing is typed.</li>
+      <li>The code is made right after the last look at the page. Before, a slow page could get one whose time was over. A setup key that looks cut off is stored as before, and you now get a warning.</li>
+    </ul>
+    <h3>Saved passwords and passkeys</h3>
+    <ul>
+      <li>When you let your agent work in one of your own tabs with <code>--any-tab</code>, saved passwords, codes and passkeys now work there too. They go only to the tab that was checked, and only while its page is still on the site that was checked. For a field in a frame of another site, that site has to be allowed as well.</li>
+      <li>On the Mac, <code>interceptor macos secret set</code> and <code>register</code> now read options such as <code>--target=browser:example.com</code>, and refuse an option they do not know. Before, such an option was left out without a word, and so was a target written without <code>--target</code> in front of it. <strong>Please run <code>interceptor macos secret list</code> once.</strong> If a secret says <code>any</code> or has no gate, though you gave it one, store it again.</li>
+      <li>Two changes of the same secret at the same time no longer mix, and a value that was replaced is never used again.</li>
+      <li>While a passkey waits for its click, a command for another passkey in the same browser is told to wait. The same one starts over, as before. When the name of a new passkey was taken meanwhile, you can save it under another one.</li>
+      <li>A secret counts as released only when it may have arrived. A page or an app that refused it no longer counts.</li>
+    </ul>
+    <h3>Sign-in windows</h3>
+    <ul>
+      <li>A popup that opens while the browser starts, or right after a tab group was moved, belongs to its group as well. One that you turn into a normal window stays open when the group is closed.</li>
+    </ul>
+    <h3>Thank you</h3>
+    <ul>
+      <li><strong>Pedram Amini</strong> sent in the two reports behind most of these changes. Thank you, Pedram.</li>
+    </ul>
+  </section>
   <section data-sparkle-version="2.1.38">
     <h2>Interceptor 2.1.38</h2>
     <time datetime="2026-12-29">December 29, 2026</time>
