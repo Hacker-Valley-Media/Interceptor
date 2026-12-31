@@ -10,6 +10,7 @@ import { join } from "node:path"
 import { secretBed } from "./helpers/secret-bed"
 
 const mac = process.platform === "darwin"
+const CLI = join(import.meta.dir, "../cli/index.ts")
 let bed: Awaited<ReturnType<typeof secretBed>>
 beforeAll(async () => { if (mac) bed = await secretBed() })
 afterAll(async () => { await bed?.close() })
@@ -91,7 +92,9 @@ test.skipIf(!mac)("a delivery that the receiver says it did not take is not coun
   try {
     for (const action of [page, app]) {
       const before = count().releases, last = count().lastReleasedAt
-      for (const answer of [{ success: false, delivered: false, error: "stale element" }, { success: false, error: "the field is read-only; nothing was typed" }, { success: false, error: "ref e5 not found (nothing was delivered)" }, { success: false, error: "target element is disabled; nothing was clicked or typed" }, { success: false, error: "no window", details: { dispatched: false, delivered: 0 } }]) {
+      for (const answer of [{ success: false, delivered: false, error: "stale element" }, { success: false, error: "the field is read-only; nothing was typed" }, { success: false, error: "ref e5 not found (nothing was delivered)" }, { success: false, error: "target element is disabled; nothing was clicked or typed" }, { success: false, error: "no window", details: { dispatched: false, delivered: 0 } },
+        // What the Windows and Linux programs say.
+        { success: false, code: "permission_denied", error: "target is read-only" }, { success: false, code: "unsupported_target", error: "this control has no text value; use action or act to press, toggle or select it; nothing was changed" }]) {
         bed.play.says = answer
         expect(await bed.send(action), action.type).toMatchObject(answer)
         expect([count().releases, count().lastReleasedAt], action.type).toEqual([before, last])
@@ -150,6 +153,15 @@ test.skipIf(!mac)("an authenticator secret is stored for any only when the comma
   }
   expect(await bed.send({ type: "macos_secret", sub: "set", name: "fresh", value: key, totp: true, targets: one })).not.toHaveProperty("warning")
   expect(await bed.send({ type: "macos_secret", sub: "set", name: "fresh", value: cut, targets: one })).not.toHaveProperty("warning")
+  // The person who runs the command reads it, beside an answer that stays as it was.
+  for (const more of [[], ["--json"]]) {
+    const cli = Bun.spawn([process.execPath, CLI, "macos", "secret", "set", "fresh", "--stdin", "--totp", "--target", one[0], ...more], { stdin: new TextEncoder().encode(cut), stdout: "pipe", stderr: "pipe", env: bed.env })
+    const [out, said, code] = await Promise.all([new Response(cli.stdout).text(), new Response(cli.stderr).text(), cli.exited])
+    expect(code, said).toBe(0)
+    expect(JSON.parse(out)).toMatchObject({ stored: true, name: "fresh", kind: "totp" })
+    expect(said).toContain("warning: the setup key may be cut off")
+    expect(out + said).not.toContain(cut.slice(-8))
+  }
   // A password keeps the box's answer, as before.
   for (const box of [["any"], ["browser:site.example", "any"]]) expect(await register("invented-value", box, { targets: one })).toMatchObject({ success: true, data: { targets: box } })
 })

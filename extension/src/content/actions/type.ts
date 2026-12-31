@@ -51,9 +51,11 @@ function siblings(el: HTMLInputElement): HTMLInputElement[] {
 /**
  * The boxes with maxlength=1 around `el`, chosen in four ways, the strict one first: seen and enabled; locked ones too,
  * which wait for their turn; transparent ones too; and at last those that are not displayed yet.
+ * The boxes of one component belong together. Only a box that is alone in its component has its neighbors in others.
  */
 function singleRuns(el: HTMLInputElement): HTMLInputElement[][] {
-  const all = siblings(el), laid = laidOut(el), clear = textBoxVisible(el), shown = (i: HTMLInputElement) => laidOut(i) === laid
+  const near = siblings(el), own = near.filter((i) => i.getRootNode() === el.getRootNode()), all = own.filter((i) => i.maxLength === 1).length > 1 ? own : near
+  const laid = laidOut(el), clear = textBoxVisible(el), shown = (i: HTMLInputElement) => laidOut(i) === laid
   const later = (i: HTMLInputElement) => !isVisible(i) && getComputedStyle(i).visibility !== "hidden"
   const ways = [(i: HTMLInputElement) => shown(i) && textBoxVisible(i) === clear && !i.matches(":disabled"), (i: HTMLInputElement) => shown(i) && textBoxVisible(i) === clear, shown, (i: HTMLInputElement) => shown(i) || later(i)]
   return ways.map((fits) => {
@@ -156,14 +158,19 @@ async function typeOneEach(boxes: HTMLInputElement[], text: string): Promise<Act
     for (const root of own ? [own, holder] : [holder]) walkWithShadow(root, (i) => { if (i.tagName === "INPUT") found.push(i as HTMLInputElement) })
     return found
   }
-  const { type } = boxes[0], before = inside(), places = boxes.map((box) => before.indexOf(box))
+  const names = (i: HTMLInputElement) => [getAccessibleName(i), i.name].map((name) => name.replace(/\p{Nd}+/gu, ""))
+  const before = inside(), places = boxes.map((box) => before.indexOf(box)), was = boxes.map((box) => ({ type: box.type, names: names(box) }))
+  // It takes one character as before, or has its label or its field name, or has neither as before.
+  const again = (it: HTMLInputElement, { type, names: had }: typeof was[0]) => it.type === type && (it.maxLength === 1 || names(it).some((name, n) => name && name === had[n]) || !(names(it).join("") || had.join("")))
   const find = () => {
     if (!holder.isConnected || boxes.every((box) => box.isConnected)) return
     const now = inside()
     if (now.length !== before.length) return
-    const next = boxes.map((box, k) => box.isConnected || now[places[k]].type !== type ? box : now[places[k]])
+    const there = places.map((at) => now[at]), next = boxes.map((box, k) => box.isConnected || !again(there[k], was[k]) ? box : there[k])
     // Other fields in their place hold something else.
     if (!next.slice(0, typed).some(wrong)) boxes = next
+    // A new box does not know that its digit is secret.
+    there.forEach((it, k) => { if (it === boxes[k] || (k < typed && shows(it, k))) markSensitive(it) })
   }
   const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!
   const put = async (el: HTMLInputElement, value: string) => {
@@ -180,7 +187,7 @@ async function typeOneEach(boxes: HTMLInputElement[], text: string): Promise<Act
     else cleared++
     find()
   }
-  const stopped = (why: string): ActionResult => ({ success: false, ...(typed || cleared ? {} : { delivered: false }), error: `${why}; ${typed ? `${typed} of ${text.length} characters were typed. Read the page and clear the boxes before another try` : cleared ? "old characters were cleared, and no character was typed. Read the page before another try" : "nothing was typed"}` })
+  const stopped = (why: string): ActionResult => ({ success: false, ...(typed ? {} : { delivered: false }), error: `${why}; ${typed ? `${typed} of ${text.length} characters were typed. Read the page and clear the boxes before another try` : cleared ? "old characters were cleared, and no character was typed. Read the page before another try" : "nothing was typed"}` })
   const redrawn = "the page drew its boxes anew or took them away", unkept = (some: HTMLInputElement[]) => `the page did not keep one character in each box (${some.filter(right).length} of ${some.length} are right)`
   const single = boxes.every((box) => box.maxLength === 1)
   const ready = (k: number) => boxes[k].isConnected && !boxes[k].matches(":disabled") && (!laid || laidOut(boxes[k]))
@@ -208,7 +215,7 @@ export async function handleInputText(action: Action): Promise<ActionResult> {
   const el = resolveElement(action.index as number | undefined, action.ref as string | undefined) as HTMLElement | null
   if (!el) return staleElementError(action, "typed")
   if (el.tagName === "SELECT") {
-    if (action.sensitive === true) return { success: false, error: "credential delivery requires a text field" }
+    if (action.sensitive === true) return { success: false, delivered: false, error: "credential delivery requires a text field" }
     return handleSelectOption({ ...action, value: action.text })
   }
   // issue #244: a vault delivery marks the field so the monitor masks its value.
@@ -284,7 +291,7 @@ export async function handleInputText(action: Action): Promise<ActionResult> {
     return { success: true, data: { typed: true, elementType: `role=${role}`, method: "textContent" } }
   }
 
-  return { success: false, error: `element is <${tag.toLowerCase()}${isContentEditable ? " contenteditable" : ""}> — unsupported input type` }
+  return { success: false, delivered: false, error: `element is <${tag.toLowerCase()}${isContentEditable ? " contenteditable" : ""}> — unsupported input type` }
 }
 
 /** Fields in which Enter sends the form. */

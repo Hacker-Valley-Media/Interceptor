@@ -862,7 +862,7 @@ async function targetForAction(action: Record<string, unknown>, actionType: stri
 /** The receiver says that nothing of a value arrived. An answer that leaves it open is not that. */
 const tookNothing = (result: DaemonResult) => {
   const details = result.details as { delivered?: unknown; dispatched?: unknown } | undefined
-  return !result.success && (result.delivered === false || (details?.delivered === 0 && details.dispatched !== true) || /\bnothing (was )?(clicked or )?(typed|sent|delivered)\b/i.test(result.error ?? ""))
+  return !result.success && (result.delivered === false || (details?.delivered === 0 && details.dispatched !== true) || /\bnothing (was )?(clicked or )?(typed|sent|delivered|changed)\b|\btarget is read-only\b/i.test(result.error ?? ""))
 }
 
 type Destination = Awaited<ReturnType<typeof targetForAction>>

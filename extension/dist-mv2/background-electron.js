@@ -2365,9 +2365,10 @@ async function handleOsInputActions(action, tabId) {
       } };
     }
     case "os_type": {
+      const refused = (result) => action.sensitive === true ? { ...result, delivered: false } : result;
       const fg = await requireForegroundTab(tabId, backgroundOk, action.nativeInput);
       if (!fg.ok)
-        return fg.result;
+        return refused(fg.result);
       const frameId = (action.ref || action.index !== undefined) && typeof action.frameId === "number" ? action.frameId : undefined;
       if (action.index !== undefined || action.ref || action.sensitive === true) {
         const focused = await sendToContentScript(tabId, {
@@ -2379,7 +2380,7 @@ async function handleOsInputActions(action, tabId) {
           checkedSite: action.checkedSite
         }, frameId);
         if (!focused.success)
-          return focused;
+          return refused(focused);
         await new Promise((r) => setTimeout(r, 50));
       }
       const watching = fg.background ? await armReceipt(tabId, frameId) : false;
@@ -2464,7 +2465,7 @@ async function handleCaptureStreamActions(action, tabId) {
 }
 
 // extension/src/page-channel.ts
-var prefix = "etqpcarxgg";
+var prefix = "kgbitokntj";
 var CH = {
   net: `${prefix}.n`,
   captureRequest: `${prefix}.br`,

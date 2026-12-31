@@ -495,6 +495,9 @@ export async function runMacosCommand(
     return
   }
 
+  const { warning } = result as { warning?: string }
+  if (warning) console.error(`warning: ${warning}`)
+
   if (action.type === "macos_monitor" && action.raw === true && Array.isArray(result.data)) {
     console.log(result.data.map(event => JSON.stringify(event)).join("\n"))
   } else if (opts.jsonMode) {

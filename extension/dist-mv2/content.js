@@ -11,7 +11,7 @@ var __esm = (fn, res, err) => () => {
 };
 
 // extension/src/page-channel.ts
-var prefix = "etqpcarxgg", CH;
+var prefix = "kgbitokntj", CH;
 var init_page_channel = __esm(() => {
   CH = {
     net: `${prefix}.n`,
@@ -1741,7 +1741,8 @@ function siblings(el) {
   return found;
 }
 function singleRuns(el) {
-  const all = siblings(el), laid = laidOut(el), clear = textBoxVisible(el), shown = (i) => laidOut(i) === laid;
+  const near = siblings(el), own = near.filter((i) => i.getRootNode() === el.getRootNode()), all = own.filter((i) => i.maxLength === 1).length > 1 ? own : near;
+  const laid = laidOut(el), clear = textBoxVisible(el), shown = (i) => laidOut(i) === laid;
   const later = (i) => !isVisible(i) && getComputedStyle(i).visibility !== "hidden";
   const ways = [(i) => shown(i) && textBoxVisible(i) === clear && !i.matches(":disabled"), (i) => shown(i) && textBoxVisible(i) === clear, shown, (i) => shown(i) || later(i)];
   return ways.map((fits) => {
@@ -1834,16 +1835,22 @@ async function typeOneEach(boxes, text) {
       });
     return found;
   };
-  const { type } = boxes[0], before = inside(), places = boxes.map((box) => before.indexOf(box));
+  const names = (i) => [getAccessibleName(i), i.name].map((name) => name.replace(/\p{Nd}+/gu, ""));
+  const before = inside(), places = boxes.map((box) => before.indexOf(box)), was = boxes.map((box) => ({ type: box.type, names: names(box) }));
+  const again = (it, { type, names: had }) => it.type === type && (it.maxLength === 1 || names(it).some((name, n) => name && name === had[n]) || !(names(it).join("") || had.join("")));
   const find = () => {
     if (!holder.isConnected || boxes.every((box) => box.isConnected))
       return;
     const now = inside();
     if (now.length !== before.length)
       return;
-    const next = boxes.map((box, k) => box.isConnected || now[places[k]].type !== type ? box : now[places[k]]);
+    const there = places.map((at) => now[at]), next = boxes.map((box, k) => box.isConnected || !again(there[k], was[k]) ? box : there[k]);
     if (!next.slice(0, typed).some(wrong))
       boxes = next;
+    there.forEach((it, k) => {
+      if (it === boxes[k] || k < typed && shows(it, k))
+        markSensitive(it);
+    });
   };
   const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
   const put = async (el, value) => {
@@ -1863,7 +1870,7 @@ async function typeOneEach(boxes, text) {
       cleared++;
     find();
   };
-  const stopped = (why) => ({ success: false, ...typed || cleared ? {} : { delivered: false }, error: `${why}; ${typed ? `${typed} of ${text.length} characters were typed. Read the page and clear the boxes before another try` : cleared ? "old characters were cleared, and no character was typed. Read the page before another try" : "nothing was typed"}` });
+  const stopped = (why) => ({ success: false, ...typed ? {} : { delivered: false }, error: `${why}; ${typed ? `${typed} of ${text.length} characters were typed. Read the page and clear the boxes before another try` : cleared ? "old characters were cleared, and no character was typed. Read the page before another try" : "nothing was typed"}` });
   const redrawn = "the page drew its boxes anew or took them away", unkept = (some) => `the page did not keep one character in each box (${some.filter(right).length} of ${some.length} are right)`;
   const single = boxes.every((box) => box.maxLength === 1);
   const ready = (k) => boxes[k].isConnected && !boxes[k].matches(":disabled") && (!laid || laidOut(boxes[k]));
@@ -1897,7 +1904,7 @@ async function handleInputText(action) {
     return staleElementError(action, "typed");
   if (el.tagName === "SELECT") {
     if (action.sensitive === true)
-      return { success: false, error: "credential delivery requires a text field" };
+      return { success: false, delivered: false, error: "credential delivery requires a text field" };
     return handleSelectOption({ ...action, value: action.text });
   }
   if (action.sensitive === true || isSensitive(el))
@@ -1963,7 +1970,7 @@ async function handleInputText(action) {
     el.dispatchEvent(new Event("input", { bubbles: true }));
     return { success: true, data: { typed: true, elementType: `role=${role}`, method: "textContent" } };
   }
-  return { success: false, error: `element is <${tag.toLowerCase()}${isContentEditable ? " contenteditable" : ""}> — unsupported input type` };
+  return { success: false, delivered: false, error: `element is <${tag.toLowerCase()}${isContentEditable ? " contenteditable" : ""}> — unsupported input type` };
 }
 var ENTER_SENDS = new Set(["text", "search", "tel", "url", "email", "password", "date", "month", "week", "time", "datetime-local", "number"]);
 function fieldInForm(action) {

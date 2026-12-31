@@ -150,6 +150,14 @@ describe("trusted OS input — foreground guard (issue #166)", () => {
     expect(result.error).toContain("not the OS-focused window")
   })
 
+  test("a secret that os_type refuses before any key says that nothing went out, and other text is answered as before", async () => {
+    installFakeChrome(FOREGROUND_TAB, { ...FOCUSED_WINDOW, focused: false })
+    for (const [more, delivered] of [[{ sensitive: true }, false], [{}, undefined]] as const) {
+      const result = await (await osInput())({ type: "os_type", text: "", ...more }, 41)
+      expect(result).toEqual({ success: false, error: "tab 41 not found", ...(delivered === false ? { delivered } : {}) })
+    }
+  })
+
   test("os_type passes when the tab is foreground (no ref → no content-script focus)", async () => {
     installFakeChrome(FOREGROUND_TAB, FOCUSED_WINDOW)
     const result = await (await osInput())({ type: "os_type", text: "hello" }, 42)

@@ -108,6 +108,17 @@ test("several choices are set exactly, with one input and one change, and all ar
   expect(now()).toEqual(["ny"])
 })
 
+test("a button takes no secret, and says that it got none", async () => {
+  document.body.innerHTML = "<button>Sign in</button>"
+  expect(await vault(document.querySelector("button")!, "invented")).toMatchObject({ success: false, delivered: false })
+})
+
+test("a list takes no secret, and says that it got none", async () => {
+  const { el, ref } = fixture()
+  expect(await handleInputText({ type: "input_text", ref, text: "ca", sensitive: true })).toEqual({ success: false, delivered: false, error: "credential delivery requires a text field" })
+  expect(el.value).toBe("ny")
+})
+
 test("a list that takes one choice refuses several, and a page that puts one back is noticed", async () => {
   const one = fixture()
   const r = await handleSelectOption({ type: "select_options", ref: one.ref, values: ["ca", ""] })
@@ -404,6 +415,8 @@ test("a page that draws its boxes anew where they were gets all digits, and no o
     expect((await vault(first, CODE)).success, left).toBe(true)
     end()
     expect([held("row"), held("more").join("")], left).toEqual([spread, ""])
+    // The new boxes are as secret as the old ones, the last one too.
+    expect([...document.querySelectorAll("#row input")].map(isSensitive), left).toEqual(Array(6).fill(true))
   }
   // Each box in a component of its own.
   document.body.innerHTML = `<div id="row">${"<x-digit></x-digit>".repeat(6)}</div>`
@@ -422,6 +435,52 @@ test("a page that draws its boxes anew where they were gets all digits, and no o
   expect(state).toEqual(spread)
 })
 
+// A page may give them another label, another field name or no limit, at once or a moment later, as long as they can be known again.
+for (const [what, change] of [
+  ["label", (i, k) => i.setAttribute("aria-label", `Code digit ${k + 1}${i.value ? ", filled" : ""}`)], ["field name", (i, k) => { i.removeAttribute("aria-label"); i.name = `otp-${"abcdef"[k]}` }], ["limit", (i) => i.removeAttribute("maxlength")],
+  ["label and no limit, under its field name", (i, k) => { i.removeAttribute("maxlength"); i.setAttribute("aria-label", `Code digit ${k + 1}`) }],
+] as [string, (i: HTMLInputElement, k: number) => void][]) for (const later of [false, true]) test(`boxes that come back with another ${what}${later ? " a moment later" : ""} get all digits`, async () => {
+  let drawn = 0
+  const redraw = (row: HTMLElement) => { if (!row) return; drawn++; const copy = anew(row); copy.querySelectorAll("input").forEach(change); row.replaceChildren(...copy.childNodes); row.querySelectorAll("input").forEach((i, k) => place(i, {}, k)) }
+  // As soon as the page gets a turn: before the next digit, and after the last one before the answer.
+  const { held, first, end } = twoRows("", (row) => { if (later) { const { port1, port2 } = new MessageChannel(); port1.onmessage = () => { redraw(row); port1.close() }; port2.postMessage(null) } else redraw(row) })
+  document.querySelectorAll<HTMLInputElement>("#row input").forEach((i) => { i.name = "code" })
+  expect(await vault(first, CODE)).toMatchObject({ success: true })
+  end()
+  expect(drawn).toBe(6)
+  expect(held("row")).toEqual(spread)
+  expect([...document.querySelectorAll("#row input")].map(isSensitive)).toEqual(Array(6).fill(true))
+})
+
+for (const attrs of ['aria-label="Street"', 'aria-label="Digit 1" maxlength="1" type="tel"']) test(`other fields in the place of the boxes get no digit: ${attrs}`, async () => {
+  const field = (attrs: string) => (row: HTMLElement) => { if ([...row.querySelectorAll("input")].filter((i) => i.value).length === 3) row.innerHTML = `<input ${attrs}>`.repeat(6) }
+  const { held, first, end } = twoRows("", field(attrs))
+  const { success, error } = await vault(first, CODE)
+  end()
+  expect([success, error, held("row").join("")]).toEqual([false, "the page drew its boxes anew or took them away; 3 of 6 characters were typed. Read the page and clear the boxes before another try", ""])
+})
+
+test("boxes that come back under another name get no more digits, and the one they show is masked", async () => {
+  const { held, first, end } = twoRows("", (row) => { const copy = anew(row); copy.querySelectorAll("input").forEach((i) => { i.setAttribute("aria-label", "Filled in"); i.removeAttribute("maxlength") }); row.replaceChildren(...copy.childNodes) })
+  expect((await vault(first, CODE)).success).toBe(false)
+  end()
+  expect(held("row").join("")).toBe(CODE[0])
+  expect([...document.querySelectorAll("#row input")].map(isSensitive)[0]).toBe(true)
+})
+
+test("a code stays in one component: the boxes of the next one belong to something else", async () => {
+  const part = (n: number) => { const host = document.createElement("x-code"); host.attachShadow({ mode: "open" }).append(...Array.from({ length: n }, () => { const i = document.createElement("input"); i.maxLength = 1; return i })); return host }
+  const lay = (...hosts: HTMLElement[]) => { document.body.replaceChildren(...hosts); const all = hosts.flatMap((h) => [...h.shadowRoot!.querySelectorAll("input")]); all.forEach((i, k) => place(i, {}, k)); return all }
+  const two = lay(part(4), part(4))
+  expect(await vault(two[0], CODE)).toMatchObject({ success: false, delivered: false, error: "this box takes one character and is not the first of 6 boxes; nothing was typed" })
+  expect(two.map((i) => i.value).join("")).toBe("")
+  expect((await vault(two[4], "4829")).success).toBe(true)
+  expect(two.map((i) => i.value)).toEqual(["", "", "", "", "4", "8", "2", "9"])
+  const single = lay(...Array.from({ length: 6 }, () => part(1)))
+  expect((await vault(single[0], CODE)).success).toBe(true)
+  expect(single.map((i) => i.value)).toEqual(spread)
+})
+
 test("a page that replaces what is around its boxes, or adds a field there, is not searched: the answer says how far it came", async () => {
   const replaces = (row: HTMLElement) => row.replaceWith(anew(row)), adds = (row: HTMLElement) => row.replaceChildren(document.createElement("input"), ...anew(row).childNodes)
   for (const [draw, left, said] of [
@@ -433,9 +492,11 @@ test("a page that replaces what is around its boxes, or adds a field there, is n
     const { held, first, end } = twoRows(left, draw), walker = document.createTreeWalker
     let walks = 0
     document.createTreeWalker = ((...args: Parameters<typeof walker>) => { if (args[0] === document) walks++; return walker.apply(document, args) }) as typeof walker
-    const { success, error } = await vault(first, CODE)
+    const { success, error, delivered } = await vault(first, CODE)
     document.createTreeWalker = walker
     end()
+    // Clearing what an earlier try left is no delivery of the new code.
+    expect(delivered).toBe(said.startsWith("old") ? false : undefined)
     expect([success, error, held("more").join("")]).toEqual([false, `the page drew its boxes anew or took them away; ${said}`, ""])
     // Only the look for the row at the start.
     expect(walks).toBe(1)
