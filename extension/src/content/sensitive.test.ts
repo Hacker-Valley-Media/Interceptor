@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 try { GlobalRegistrator.register() } catch {}
-import { markSensitive, isSensitive, safeValue, safeText, safeHtml, SECURE_MASK, watchCredentialReveals } from "./sensitive"
+import { leftSite, markSensitive, isSensitive, safeValue, safeText, safeHtml, SECURE_MASK, watchCredentialReveals } from "./sensitive"
 import { getRelevantAttrs } from "./element-tree"
 import { getAccessibleName } from "./a11y-tree"
 import { getOrAssignRef, refRegistry } from "./ref-registry"
@@ -113,6 +113,20 @@ test("trusted credential focus marks its actual target and fails on a stale ref"
   expect((await handleFocus({ type: "focus", focused: true, sensitive: true })).success).toBe(false)
 })
 
+test("a frame that has the focus gets no trusted credential: the field inside it was not checked", async () => {
+  fixture()
+  const frame = document.createElement("iframe")
+  frame.tabIndex = 0
+  document.body.append(frame)
+  frame.focus()
+  expect(document.activeElement).toBe(frame)
+  for (const field of [{ focused: true }, { ref: getOrAssignRef(frame) }]) {
+    expect(await handleFocus({ type: "focus", ...field, sensitive: true })).toMatchObject({ success: false, error: expect.stringContaining("inside a frame; nothing typed") })
+  }
+  expect(isSensitive(frame)).toBe(false)
+  frame.remove()
+})
+
 test("failed credential focus leaves an ordinary field unmarked", async () => {
   fixture()
   const plain = document.querySelector<HTMLInputElement>("#plain")!
@@ -204,4 +218,17 @@ test("a type change on a public help wrapper keeps its label readable", async ()
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(safeText(wrapper)).toBe("Public help label")
   } finally { observer.disconnect() }
+})
+
+test("a page knows whether it is on the site that was checked, in the tab and in a frame", () => {
+  const top = { href: "https://login.site.example:8443/a?b#c", origin: "https://login.site.example:8443", top: true }
+  expect(leftSite(undefined, top)).toBe(false)
+  expect(leftSite("login.site.example", top)).toBe(false)
+  expect(leftSite("site.example", top)).toBe(true)
+  expect(leftSite("login.site.example", { ...top, href: "https://other.example/" })).toBe(true)
+  // A page without a host is known by its whole address, as in the check.
+  expect(leftSite("file:///a/login.html", { href: "file:///a/login.html", origin: "null", top: true })).toBe(false)
+  expect(leftSite("file:///a/login.html", { href: "file:///b.html", origin: "null", top: true })).toBe(true)
+  for (const href of ["about:blank", "about:srcdoc", "https://site.example/frame"]) expect(leftSite("site.example", { href, origin: "https://site.example", top: false }), href).toBe(false)
+  for (const origin of ["https://other.example", "null"]) expect(leftSite("site.example", { href: "about:srcdoc", origin, top: false }), origin).toBe(true)
 })

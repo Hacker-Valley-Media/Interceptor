@@ -35,6 +35,9 @@ export function remainingIosBudget(): number | undefined {
   }
 }
 
+/** Whether the present request has sent anything to the phone. */
+export const iosDispatched = (): boolean => request.getStore()?.dispatched !== false
+
 export function beforeIosDispatch(): void {
   const current = request.getStore()
   if (!current) return

@@ -1,5 +1,5 @@
 // extension/src/page-channel.ts
-var prefix = "ldctfjotsi";
+var prefix = "gscbidtfuv";
 var CH = {
   net: `${prefix}.n`,
   captureRequest: `${prefix}.br`,

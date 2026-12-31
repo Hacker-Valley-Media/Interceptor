@@ -53,6 +53,38 @@ describe("macos secret CLI shape", () => {
     expect(() => parseMacosCommand(["macos", "secret", "rm"])).toThrow("__exit_1")
   })
 
+  test("both names of the command read an equals sign, and refuse what would store another policy than the one asked for", () => {
+    for (const desktop of [false, true]) {
+      const parse = (...words: string[]) => parseMacosCommand(["macos", "secret", ...words], undefined, desktop) as Record<string, unknown>
+      const wanted = { type: "macos_secret", sub: "set", name: "x", gate: "touchid", reuseSeconds: 60, targets: ["browser:a.example", "sudo"], totp: true, stdin: true }
+      expect(parse("set", "x", "--target=browser:a.example", "--target=sudo", "--gate=touchid", "--reuse=60", "--totp", "--stdin")).toEqual(wanted)
+      expect(parse("set", "x", "--target", "browser:a.example,sudo", "--gate", "touchid", "--reuse", "60", "--totp", "--stdin")).toEqual(wanted)
+      expect(parse("register", "x", "--all-surfaces")).toEqual({ type: "macos_secret", sub: "register", name: "x" })
+      expect(parse("unlock", "x", "--for=5m")).toEqual(parse("unlock", "x", "--for", "5m"))
+      // One name, wherever it stands.
+      for (const words of [["--target", "sudo", "x", "--gate", "touchid"], ["--target", "sudo", "--gate", "touchid", "x"], ["--gate=touchid", "x", "--target=sudo"]]) expect(parse("set", ...words)).toEqual(parse("set", "x", "--target", "sudo", "--gate", "touchid"))
+      expect(parse("unlock", "--for", "30m", "x")).toEqual(parse("unlock", "x", "--for", "30m"))
+      expect(() => parse("set", "--stdin", "x", "invented")).toThrow(desktop ? "values must not appear on argv" : "__exit_1")
+      // A copied line with its comment, as zsh hands it over.
+      expect(parse("list", "#", "names,", "gates")).toEqual(parse("list"))
+      expect(parse("register", "x", "--target", "sudo", "#", "paste", "the", "--key")).toEqual(parse("register", "x", "--target", "sudo"))
+      for (const [words, said] of [
+        [["set", "x", "--targets", "browser:a.example"], "secret set does not take --targets"], [["set", "x", "--gates=touchid"], "does not take --gates"],
+        [["set", "x", "--target="], "--target requires a value"], [["set", "x", "--target"], "--target requires a value"], [["set", "x", "--target", ","], "--target requires a value"],
+        [["set", "x", "--target", "--stdin"], "--target requires a value"], [["set", "x", "--gate", "--reuse", "5"], "--gate requires a value"], [["set", "x", "--reuse=soon"], "--reuse requires a whole number of seconds"], [["set", "x", "--reuse", "5m"], "--reuse requires a whole number of seconds"],
+        // A word that belongs to no flag: one dash, a long dash, or a target without its flag.
+        [["set", "x", "--stdin", "browser:invented"], "there is an extra word"], [["set", "--stdin", "x", "--gate", "none", "invented"], "there is an extra word"], [["unlock", "--for", "5m", "x", "invented"], "there is an extra word"], [["set", "x", "--gate", "touchid", "browser:invented"], "there is an extra word"], [["set", "x", "--stdin", "-target", "browser:invented"], "there is an extra word"],
+        [["set", "x", "--stdin", "—target=browser:invented"], "there is an extra word"], [["register", "x", "--totp", "invented"], "there is an extra word"], [["rm", "x", "invented"], "there is an extra word"], [["unlock", "x", "--for", "5m", "invented"], "there is an extra word"], [["reveal", "x", "invented"], "there is an extra word"],
+        [["register", "x", "--stdin"], "secret register does not take --stdin"], [["set", "x", "--value=invented"], "secret set does not take --value"], [["rm", "x", "--force"], "secret rm does not take --force"], [["unlock", "x", "--for="], "--for requires a value"],
+      ] as [string[], string][]) {
+        let error = ""
+        try { parse(...words) } catch (err) { error = (err as Error).message }
+        expect(error, words.join(" ")).toContain(said)
+        expect(error).not.toContain("invented")
+      }
+    }
+  })
+
   test("macos type --secret is by name and refuses literal text", () => {
     expect(parseMacosCommand(["macos", "type", "--secret", "admin"])).toEqual({ type: "macos_type", secret: "admin" })
     expect(parseMacosCommand(["macos", "type", "e4", "--secret", "admin", "--app", "TextEdit"])).toEqual({ type: "macos_type", secret: "admin", ref: "e4", app: "TextEdit" })

@@ -329,7 +329,7 @@ describe("tab groups: group_close is one atomic tabs.remove over the group's own
     const body = closeCase.slice(0, closeCase.indexOf("case ", 10))
     // Ungroup-then-remove, so Chrome deletes the group instead of saving it
     // closed (issue #301); behavior is pinned in tab-group-delete-on-close.test.ts.
-    expect(body).toContain("removeTabsAndEmptiedGroups(ids)")
+    expect(body).toContain("removeTabsAndEmptiedGroups(ids, popups)")
     expect((body.match(/removeTabsAndEmptiedGroups\(/g) || []).length).toBe(1)
     expect(body).not.toContain("chrome.tabs.remove")
     expect(body).not.toContain("chrome.windows.remove")

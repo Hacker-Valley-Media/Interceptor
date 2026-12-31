@@ -61,6 +61,7 @@ export async function handlePageInfo(_action: Action): Promise<ActionResult> {
   return {
     success: true, data: {
       url: location.href,
+      origin: self.origin,
       title: document.title,
       readyState: document.readyState,
       doctype: document.doctype?.name,

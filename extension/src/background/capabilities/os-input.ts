@@ -251,17 +251,19 @@ export async function handleOsInputActions(
     }
 
     case "os_type": {
+      // No key goes out after a refusal here, and a secret that did not go out is not counted.
+      const refused = (result: ActionResult): ActionResult => action.sensitive === true ? { ...result, delivered: false } : result
       const fg = await requireForegroundTab(tabId, backgroundOk, action.nativeInput)
-      if (!fg.ok) return fg.result
+      if (!fg.ok) return refused(fg.result)
       // A framed target lives in its own frame; the top frame has a different
       // element under the same ref or index.
       const frameId = (action.ref || action.index !== undefined) && typeof action.frameId === "number" ? action.frameId : undefined
       if (action.index !== undefined || action.ref || action.sensitive === true) {
         const focused = await sendToContentScript(tabId, {
           type: "focus", index: action.index, ref: action.ref,
-          sensitive: action.sensitive, focused: action.index === undefined && !action.ref
+          sensitive: action.sensitive, focused: action.index === undefined && !action.ref, checkedSite: action.checkedSite
         }, frameId) as ActionResult
-        if (!focused.success) return focused
+        if (!focused.success) return refused(focused)
         await new Promise(r => setTimeout(r, 50))
       }
       const watching = fg.background ? await armReceipt(tabId, frameId) : false

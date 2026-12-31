@@ -22,7 +22,7 @@ import {
   IOS_REGISTER_TYPE, IOS_RUNNER_OPS,
 } from "../../shared/ios-device"
 import { WdaClient } from "./wda-client"
-import { callerExpired, EXPIRED, withIosCaller, type IosCaller } from "./deadline"
+import { callerExpired, EXPIRED, iosDispatched, withIosCaller, type IosCaller } from "./deadline"
 import { RunnerChannel, type IosDeviceChannel, type RunnerSocket, type RunnerResult, type GestureFinger } from "./channel"
 import {
   IosRefRegistry, formatWdaTree, findInTree, frameCenter, type IosElementRef, type WdaSourceNode,
@@ -49,7 +49,7 @@ import { renameSync, writeFileSync } from "node:fs"
 import { isAbsolute } from "node:path"
 import { iosClickRef, validateIosAutomation } from "../../shared/ios-automation"
 
-export type IosResult = { success: boolean; error?: string; data?: unknown }
+export type IosResult = { success: boolean; error?: string; data?: unknown; delivered?: boolean }
 
 /** Daemon-side state of a running (or last) frame stream for one device. */
 export type StreamState = {
@@ -567,7 +567,11 @@ export class IosManager {
   // ── verb dispatch ──────────────────────────────────────────────────────────
 
   async executeVerb(contextId: string, { deadlineMs, monotonicDeadlineMs, ...action }: { type: string; [k: string]: unknown }, caller?: IosCaller): Promise<IosResult> {
-    return withIosCaller(deadlineMs, caller, () => this.dispatchVerb(contextId, action), monotonicDeadlineMs)
+    return withIosCaller(deadlineMs, caller, async () => {
+      const result = await this.dispatchVerb(contextId, action)
+      // The daemon counts what a secret was given to. Here nothing left this Mac.
+      return result.success || action.sensitive !== true || iosDispatched() ? result : { ...result, delivered: false }
+    }, monotonicDeadlineMs)
   }
 
   private async dispatchVerb(contextId: string, action: { type: string; [k: string]: unknown }): Promise<IosResult> {

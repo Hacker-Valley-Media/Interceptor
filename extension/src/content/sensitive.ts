@@ -4,6 +4,17 @@
 const globals = globalThis as unknown as { __interceptor_sensitiveElements?: WeakSet<Element> }
 const sensitiveElements = globals.__interceptor_sensitiveElements ??= new WeakSet<Element>()
 
+/**
+ * A secret goes to the site that was checked for it. The tab can leave that site on the way here, and then this is
+ * another document. A frame without an address of its own has the origin of the page that made it.
+ */
+export function leftSite(checked: unknown, at: { href: string; origin: string; top: boolean } = { href: location.href, origin: self.origin, top: window.top === window }): boolean {
+  if (typeof checked !== "string") return false
+  let host = ""
+  try { host = new URL(at.top ? at.href : at.origin).hostname } catch {}
+  return (host || at.href) !== checked
+}
+
 export function markSensitive(el: Element): void {
   sensitiveElements.add(el)
 }

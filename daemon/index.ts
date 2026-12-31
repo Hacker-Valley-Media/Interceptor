@@ -50,7 +50,7 @@ import { MacroRuns } from "./macro-runs"
 import { actionLogSummary, inboundLogSummary, outboundLogSummary, isSecretBearing, keyForLog } from "./redact"
 import * as secrets from "./secrets"
 import { ARMED_MS, Ceremonies, readPasskey, storedPasskey } from "./passkeys"
-import { isOtpauthUri } from "./totp"
+import { isOtpauthUri, keyWarning } from "./totp"
 import {desktopSecretActionError,desktopSecretResultError} from "../shared/desktop-secret-validation"
 import * as browserCreds from "./browser-creds"
 import { CdpManager, CDP_ACTION_TYPES } from "./cdp/manager"
@@ -292,7 +292,7 @@ function processBridgeBuffer(): void {
   }
 }
 
-function sendToBridge(id: string, action: Record<string, unknown>, cliSocket: { write: (data: Buffer | string) => number }, actionType: string): void {
+function sendToBridge(id: string, action: Record<string, unknown>, cliSocket: { write: (data: Buffer | string) => number }, actionType: string, answered?: Answered): void {
   const payload = JSON.stringify({ id, action })
   const encoded = Buffer.from(payload, "utf-8")
   const header = Buffer.alloc(4)
@@ -315,6 +315,7 @@ function sendToBridge(id: string, action: Record<string, unknown>, cliSocket: { 
   bridgePending.set(id, {
     resolve: (response: string) => {
       clearTimeout(timer)
+      answered?.(JSON.parse(response).result)
       socketWriteFramed(cliSocket, response, responseCapFor(action))
     },
     timer,
@@ -368,19 +369,20 @@ function forwardDelegateToBridge(
 }
 
 // Route a macos_ action to the bridge, connecting first when needed.
-function routeToBridge(id: string, action: Record<string, unknown>, socket: { write: (data: Buffer | string) => number }, actionType: string): void {
+function routeToBridge(id: string, action: Record<string, unknown>, socket: { write: (data: Buffer | string) => number }, actionType: string, answered?: Answered): void {
   if (process.platform !== "darwin") {
-    callDesktopProvider(action).then(result => socketWriteFramed(socket, JSON.stringify({ id, result })))
+    callDesktopProvider(action).then(result => { answered?.({ ...result }); socketWriteFramed(socket, JSON.stringify({ id, result })) })
     return
   }
   if (bridgeSocket) {
-    sendToBridge(id, action, socket, actionType)
+    sendToBridge(id, action, socket, actionType, answered)
     return
   }
   connectBridge().then((connected) => {
     if (connected && bridgeSocket) {
-      sendToBridge(id, action, socket, actionType)
+      sendToBridge(id, action, socket, actionType, answered)
     } else {
+      answered?.({ success: false, delivered: false })
       socketWriteFramed(socket, JSON.stringify({
         id,
         result: { success: false, code: "bridge_unreachable", error: formatBridgeUnavailableError(readBridgeRecoveryLayout(), bridgeLaunchState()) },
@@ -396,6 +398,8 @@ function routeToBridge(id: string, action: Record<string, unknown>, socket: { wr
 // then resolves, then hands the value to exactly one delivery leg.
 
 type DaemonResult = { success: boolean; error?: string; data?: unknown; [k: string]: unknown }
+/** Hears what the receiver of a value says. It is not called when no answer comes. */
+type Answered = (result: DaemonResult | undefined) => void
 type CliRequest = { id?: string; action?: unknown; tabId?: number; contextId?: string; defaultContextId?: string }
 
 /** Ask the bridge and await its result as a promise (same framing as sendToBridge). */
@@ -496,11 +500,12 @@ function extensionCall(action: Record<string, unknown>, contextId?: string, tabI
 }
 
 /** The extension dispatch tail: context validation, timeout, pending entry, send. */
-function dispatchToExtension(id: string, request: CliRequest, socket: Bun.Socket<undefined>, actionType: string, sensitiveText?: string, link?: BrowserLink): void {
+function dispatchToExtension(id: string, request: CliRequest, socket: Bun.Socket<undefined>, actionType: string, sensitiveText?: string, link?: BrowserLink, answered?: Answered): void {
   const routed = applyDefaultContext(request.contextId, request.defaultContextId, [...extensionWsMap.keys()])
   request.contextId = routed.contextId
   const contextValidation = checkRouting(routed.contextId, routed.fromDefault)
   if (!contextValidation.ok) {
+    answered?.({ success: false, delivered: false })
     socketWriteFramed(socket, JSON.stringify({ id, result: { success: false, code: contextValidation.code, error: contextValidation.error } }))
     return
   }
@@ -516,6 +521,7 @@ function dispatchToExtension(id: string, request: CliRequest, socket: Bun.Socket
   pendingRequests.set(id, {
     resolve: (response: string) => {
       clearTimeout(timer)
+      answered?.(JSON.parse(response).result)
       socketWriteFramed(socket, response, responseCapFor(request.action))
     },
     timer,
@@ -645,6 +651,11 @@ function sessionLabel(action: Record<string, unknown>): string | undefined {
   return typeof action.group === "string" && action.group.length > 0 ? action.group : undefined
 }
 
+const keyDoubt = (meta: secrets.SecretMeta, key: string): { warning?: string } => {
+  const warning = meta.kind === "totp" ? keyWarning(key) : ""
+  return warning ? { warning } : {}
+}
+
 async function handleSecretAction(action: Record<string, unknown>, request: CliRequest): Promise<DaemonResult> {
   const neutral = action.type === "desktop_secret"
   if (neutral) {
@@ -698,7 +709,7 @@ async function handleSecretAction(action: Record<string, unknown>, request: CliR
         if (!askedAny && (action.totp === true || isOtpauthUri(d.value)) && secrets.parseTargets(chosen).includes("any")) secrets.assertTotpTargets(undefined)
         const meta = await secrets.storeSecret(vault, name, d.value, { totp: action.totp, gate: d.gate ?? gate, targets: chosen, reuseSeconds: action.reuseSeconds })
         emitEvent("secret_stored", { name, gate: meta.gate, targets: meta.targets, via: "register", backend: vault.backend })
-        return { success: true, data: { stored: true, name, ...(meta.kind ? { kind: meta.kind } : {}), gate: meta.gate, targets: meta.targets, backend: vault.backend } }
+        return { success: true, ...keyDoubt(meta, d.value), data: { stored: true, name, ...(meta.kind ? { kind: meta.kind } : {}), gate: meta.gate, targets: meta.targets, backend: vault.backend } }
       }
       case "set": {
         const name = secrets.assertName(action.name)
@@ -706,7 +717,7 @@ async function handleSecretAction(action: Record<string, unknown>, request: CliR
         const vault = await activeVault()
         const meta = await secrets.storeSecret(vault, name, action.value, { totp: action.totp, gate: action.gate, targets: action.targets, reuseSeconds: action.reuseSeconds })
         emitEvent("secret_stored", { name, gate: meta.gate, targets: meta.targets, via: "set", backend: vault.backend })
-        return { success: true, data: { stored: true, name, ...(meta.kind ? { kind: meta.kind } : {}), gate: meta.gate, targets: meta.targets, backend: vault.backend } }
+        return { success: true, ...keyDoubt(meta, action.value), data: { stored: true, name, ...(meta.kind ? { kind: meta.kind } : {}), gate: meta.gate, targets: meta.targets, backend: vault.backend } }
       }
       case "rm": {
         const name = secrets.assertName(action.name)
@@ -792,8 +803,8 @@ function parseAppsList(data: unknown): Array<{ pid: number; name: string; bundle
     .map(row => ({ pid: row.pid, name: row.name, bundleId: typeof row.bundleId === "string" ? row.bundleId : "" }))
 }
 
-/** Where a delivery lands, for the per-secret allowlist. A browser says itself which page it shows, so `link` is who said it. */
-async function targetForAction(action: Record<string, unknown>, actionType: string, request: CliRequest): Promise<secrets.SecretTarget & { link?: BrowserLink }> {
+/** Where a delivery lands, for the per-secret allowlist. A browser says itself which page it shows in which tab, so `link` is who said it. */
+async function targetForAction(action: Record<string, unknown>, actionType: string, request: CliRequest): Promise<secrets.SecretTarget & { link?: BrowserLink; tab?: number }> {
   switch (actionType) {
     case "macos_sudo": return { kind: "sudo" }
     case "macos_authdialog": return { kind: "macos", id: "com.apple.SecurityAgent" }
@@ -818,23 +829,40 @@ async function targetForAction(action: Record<string, unknown>, actionType: stri
     case "input_text":
     case "find_and_type":
     case "os_type": {
-      // Same tab as the delivery: the group scope rides inside the action, so
+      // Same tab as the delivery: what chooses the tab rides inside the action, so
       // the page_info probe carries it too (else the extension answers for the
-      // active tab, which may sit outside the caller's group).
-      const probe: Record<string, unknown> = { type: "page_info" }
-      for (const k of ["group", "groupSoft", "groupColor"]) if (action[k] !== undefined) probe[k] = action[k]
+      // active tab, which may sit outside the caller's group). A look moves no target.
+      const probe: Record<string, unknown> = { type: "page_info", sensitive: true, keepTarget: true }
+      for (const k of ["group", "groupSoft", "groupColor", "anyTab", "tabId"]) if (action[k] !== undefined) probe[k] = action[k]
       const { contextId } = applyDefaultContext(request.contextId, request.defaultContextId, [...extensionWsMap.keys()])
       const link = browserLink(contextId)
       const info = await extensionCall(probe, contextId, request.tabId)
       const url = (info.data as { url?: unknown } | undefined)?.url
       if (!info.success || typeof url !== "string") throw new Error(`could not read the page URL for the target check: ${info.error ?? "no url"}`)
-      let host = ""
-      try { host = new URL(url).hostname } catch {}
-      return { kind: "browser", id: host || url, link }
+      const older = (data: unknown) => {
+        if ((data as { origin?: unknown } | undefined)?.origin === undefined) throw new Error("the extension in this browser is older than this program, so the target check cannot be made; run 'interceptor reload' or update the extension. Nothing was sent")
+      }
+      // An older extension does not keep a secret out of another agent's group.
+      if (action.anyTab === true) older(info.data)
+      const siteOf = (address: unknown) => { try { return new URL(String(address)).hostname } catch { return "" } }
+      const id = siteOf(url) || url, tab = typeof info.tabId === "number" ? info.tabId : undefined
+      if (!action.frameId) return { kind: "browser", id, link, tab }
+      // A frame without an address of its own (about:blank, srcdoc) has the origin of the page that made it.
+      const inner = await extensionCall({ ...probe, frameId: action.frameId, checkedTab: tab }, contextId, request.tabId)
+      if (!inner.success) throw new Error(`could not read the frame's site for the target check: ${inner.error ?? "no answer"}`)
+      older(inner.data)
+      const frame = siteOf((inner.data as { origin?: unknown }).origin)
+      return { kind: "browser", id, link, tab, ...(frame === id ? {} : { frame }) }
     }
     default:
       return { kind: "ios" }
   }
+}
+
+/** The receiver says that nothing of a value arrived. An answer that leaves it open is not that. */
+const tookNothing = (result: DaemonResult) => {
+  const details = result.details as { delivered?: unknown; dispatched?: unknown } | undefined
+  return !result.success && (result.delivered === false || (details?.delivered === 0 && details.dispatched !== true) || /\bnothing (was )?(clicked or )?(typed|sent|delivered|changed)\b|\btarget is read-only\b/i.test(result.error ?? ""))
 }
 
 type Destination = Awaited<ReturnType<typeof targetForAction>>
@@ -849,7 +877,8 @@ function holdDestination(target: Destination, look: () => Promise<Destination>) 
   const beforeRelease = async () => {
     await beforeRead()
     const now = await look()
-    if (now.kind !== target.kind || now.id !== target.id) throw new secrets.SecretError("target_denied", `the destination changed from ${secrets.describeTarget(target)} to ${secrets.describeTarget(now)}; nothing was sent`)
+    if (now.tab !== target.tab) throw new secrets.SecretError("target_denied", `the destination changed from tab ${target.tab} to tab ${now.tab}; nothing was sent`)
+    if (now.kind !== target.kind || now.id !== target.id || now.frame !== target.frame) throw new secrets.SecretError("target_denied", `the destination changed from ${secrets.describeTarget(target)} to ${secrets.describeTarget(now)}; nothing was sent`)
     await beforeRead()
   }
   return { beforeRead, beforeRelease }
@@ -890,12 +919,18 @@ async function deliverWithSecret(id: string, action: Record<string, unknown>, re
   catch (err) { reply({ success: false, error: (err as Error).message,code:(err as {code?:string}).code }); return }
 
   const { link } = target
+  let answered: Answered
   const bound=macDialogBinding?.beforeRead??nativeBinding?.beforeRead??iosBeforeRead
   let value: string
   try {
     const res = await secrets.resolveSecret(await activeVault(), name, target, { gate: gateViaBridge, session, doubt: link && doubtAbout(link), ...(bound ? { beforeRead: bound, afterWait: bound } : holdDestination(target, () => targetForAction(action, actionType, request))) })
     value = res.value
     emitEvent("secret_release", { requestId: id, name, target: secrets.describeTarget(target), action: actionType, outcome: "released", gated: res.gated })
+    answered = (result) => {
+      if (!result || !tookNothing(result)) return
+      res.refused()
+      emitEvent("secret_release", { requestId: id, name, target: secrets.describeTarget(target), action: actionType, outcome: "refused" })
+    }
   } catch (err) {
     const e = err as secrets.SecretError
     emitEvent("secret_release", { requestId: id, name, target: secrets.describeTarget(target), action: actionType, outcome: "denied", code: e.code })
@@ -903,7 +938,7 @@ async function deliverWithSecret(id: string, action: Record<string, unknown>, re
     return
   }
 
-  await deliverResolvedValue(id, action, request, socket, actionType, value, ["secret"], link)
+  await deliverResolvedValue(id, action, request, socket, actionType, value, ["secret"], target, answered)
 }
 
 /**
@@ -913,45 +948,47 @@ async function deliverWithSecret(id: string, action: Record<string, unknown>, re
  * source markers to remove from the outgoing action (e.g. "secret",
  * "browserLogin").
  */
-async function deliverResolvedValue(id: string, action: Record<string, unknown>, request: CliRequest, socket: Bun.Socket<undefined>, actionType: string, value: string, stripFields: string[], link?: BrowserLink): Promise<void> {
+async function deliverResolvedValue(id: string, action: Record<string, unknown>, request: CliRequest, socket: Bun.Socket<undefined>, actionType: string, value: string, stripFields: string[], { link, tab, kind, id: site, frame }: Destination, answered?: Answered): Promise<void> {
   const reply = (result: DaemonResult) => socketWriteFramed(socket, JSON.stringify({ id, result }))
-  const delivered: Record<string, unknown> = { ...action, sensitive: true }
+  // The extension finds the tab as for any other text. It has to be the one that was checked, and the page in it has to be
+  // on the site that was checked, or nothing is typed.
+  const delivered: Record<string, unknown> = { ...action, sensitive: true, ...(tab !== undefined ? { checkedTab: tab } : {}), ...(kind === "browser" ? { checkedSite: frame ?? site } : {}) }
   for (const f of stripFields) delete delivered[f]
   switch (actionType) {
     case 'desktop_type':
       delivered.text=value
-      routeToBridge(id,delivered,socket,actionType)
+      routeToBridge(id,delivered,socket,actionType,answered)
       return
     case "macos_type":
     case "macos_authdialog":
     case "desktop_authdialog":
       delivered.text = value
-      routeToBridge(id, delivered, socket, actionType)
+      routeToBridge(id, delivered, socket, actionType, answered)
       return
     case "input_text":
       delivered.text = value
-      dispatchToExtension(id, { ...request, action: delivered }, socket, actionType, undefined, link)
+      dispatchToExtension(id, { ...request, action: delivered }, socket, actionType, undefined, link, answered)
       return
     case "find_and_type":
       delivered.inputText = value
-      dispatchToExtension(id, { ...request, action: delivered }, socket, actionType, undefined, link)
+      dispatchToExtension(id, { ...request, action: delivered }, socket, actionType, undefined, link, answered)
       return
     case "os_type":
       // The extension only focuses the target; the text is posted by the
       // daemon from the pending entry, so the value never leaves this process.
-      dispatchToExtension(id, { ...request, action: delivered }, socket, actionType, value, link)
+      dispatchToExtension(id, { ...request, action: delivered }, socket, actionType, value, link, answered)
       return
     case "ios_type":
     case "ios_keys":
       delivered.text = value
       iosManager.executeVerb(request.contextId ?? "", delivered as { type: string; [k: string]: unknown }, socket)
-        .then(reply)
+        .then((result) => { answered?.(result); reply(result) })
         .catch((err) => reply({ success: false, error: `ios verb failed: ${(err as Error).message}` }))
       return
     case "ios_unlock":
       delivered.passcode = value
       iosManager.executeVerb(request.contextId ?? "", delivered as { type: string; [k: string]: unknown }, socket)
-        .then(reply)
+        .then((result) => { answered?.(result); reply(result) })
         .catch((err) => reply({ success: false, error: `ios verb failed: ${(err as Error).message}` }))
       return
     case "macos_sudo":
@@ -979,6 +1016,9 @@ async function handlePasskeyAction(id: string, action: Record<string, unknown>, 
     return extensionCall(inner, contextId, request.tabId)
   }
   const arm = async (link: BrowserLink | undefined, fields: { name: string; host: string; mode: "enroll" | "use"; passkey?: ReturnType<typeof readPasskey> }) => {
+    // Asked again here: two commands can come this far together.
+    const busy = passkeys.busy(contextId, fields.name)
+    if (busy) return { success: false, error: busy }
     const ceremony = passkeys.start({ contextId, ...fields })
     const attached = await extensionCall({ type: "passkey_attach", token: ceremony.token, ms: ARMED_MS }, link ? link.contextId : contextId, undefined, undefined, undefined, link)
     if (!attached.success) passkeys.end(contextId)
@@ -1000,18 +1040,29 @@ async function handlePasskeyAction(id: string, action: Record<string, unknown>, 
     const name = secrets.assertName(action.name)
     if (sub === "save") {
       const made = request.contextId ? passkeys.get(request.contextId) : passkeys.enrolling(name)
-      if (made?.mode !== "enroll" || made.name !== name) return { success: false, error: `no passkey is being enrolled as '${name}'; run 'interceptor passkey enroll ${name}' first` }
+      // The name of the enrollment can go to another secret meanwhile. With the browser named, the passkey is saved under a new one.
+      const renamed = !!request.contextId && !!made?.passkey && made.name in secrets.loadMeta().secrets
+      const several = made ? [] : passkeys.enrollments(name).map((c) => c.contextId)
+      if (!request.contextId && several.length > 1) return { success: false, error: `more than one browser is enrolling a passkey as '${name}' (${several.join(", ")}); say which one: interceptor passkey save ${name} --context <browser>` }
+      if (made?.mode !== "enroll" || (made.name !== name && !renamed)) return { success: false, error: `no passkey is being enrolled as '${name}'; run 'interceptor passkey enroll ${name}' first` }
       if (!made.passkey) return { success: false, error: `the page has not created a passkey${made.outcome === "expired" ? " in time; enroll again" : "; click its create-passkey control, then save again"}${made.refused ? ` (${made.refused})` : ""}` }
-      if (secrets.loadMeta().secrets[name]) return taken(name)
       const vault = await activeVault()
-      const meta = await secrets.storeSecret(vault, name, storedPasskey(made.passkey), { passkey: true, gate: action.gate, targets: [`browser:${made.passkey.rpId}`] })
-      passkeys.end(made.contextId)
+      let meta: secrets.SecretMeta
+      try { meta = await secrets.storeSecret(vault, name, storedPasskey(made.passkey), { passkey: true, fresh: true, gate: action.gate, targets: [`browser:${made.passkey.rpId}`] }) }
+      catch (err) {
+        if ((err as secrets.SecretError).code !== "name_taken") throw err
+        return { success: false, error: `a secret named '${name}' already exists. The new passkey is still here: save it with 'interceptor passkey save <another name> --context ${made.contextId ?? "<browser>"}'` }
+      }
+      // Another one may have begun in this browser while the vault was writing.
+      if (passkeys.get(made.contextId) === made) passkeys.end(made.contextId)
       emitEvent("secret_stored", { name, gate: meta.gate, targets: meta.targets, via: "passkey", backend: vault.backend })
       return { success: true, data: { stored: true, name, kind: meta.kind, gate: meta.gate, targets: meta.targets, backend: vault.backend } }
     }
     if (sub !== "enroll" && sub !== "use") return { success: false, error: `unknown passkey verb '${sub}' (enroll|save|use|done)` }
     const host = await page()
     // Before any approval prompt: a person should not approve a ceremony that cannot start.
+    const busy = passkeys.busy(contextId, name)
+    if (busy) return { success: false, error: busy }
     const ready = await check(sub === "enroll")
     if (!ready.success) return ready
     if (sub === "enroll") {
@@ -1019,8 +1070,9 @@ async function handlePasskeyAction(id: string, action: Record<string, unknown>, 
       const armed = await arm(host.link, { name, host: host.id, mode: "enroll" })
       return armed.success ? { success: true, data: { ready: true, name, seconds, next: `click the page's create-passkey control, wait for the site to confirm it, then run 'interceptor passkey save ${name}'` } } : armed
     }
-    const { value, gated } = await secrets.resolveSecret(await activeVault(), name, host, { gate: gateViaBridge, session: sessionLabel(action), passkey: true, doubt: host.link && doubtAbout(host.link), ...holdDestination(host, page) })
+    const { value, gated, refused } = await secrets.resolveSecret(await activeVault(), name, host, { gate: gateViaBridge, session: sessionLabel(action), passkey: true, doubt: host.link && doubtAbout(host.link), ...holdDestination(host, page) })
     const armed = await arm(host.link, { name, host: host.id, mode: "use", passkey: readPasskey(value) })
+    if (!armed.success) refused()
     emitEvent("secret_release", { requestId: id, name, target: secrets.describeTarget(host), action: "passkey", outcome: armed.success ? "armed" : "failed", gated })
     return armed.success ? { success: true, data: { ready: true, name, seconds, next: "click the page's passkey sign-in control" } } : armed
   } catch (err) {
@@ -1063,9 +1115,10 @@ async function deliverWithBrowserLogin(id: string, action: Record<string, unknow
     pageHost = (target.id ?? "").toLowerCase()
   } catch (err) { reply({ success: false, error: (err as Error).message }); return }
 
-  if (!browserCreds.hostMatches(pageHost, host)) {
+  const wrong = [pageHost, target.frame].find((it) => it !== undefined && !browserCreds.hostMatches(it, host))
+  if (wrong !== undefined) {
     emitEvent("browser_login", { requestId: id, host, pageHost, field, browser: browserKey, action: actionType, outcome: "denied", code: "host_mismatch" })
-    reply({ success: false, error: `--browser-login host '${host}' does not match the current page host '${pageHost}'`, code: "host_mismatch" })
+    reply({ success: false, error: `--browser-login host '${host}' does not match the current ${wrong === pageHost ? "page" : "frame"} host '${wrong}'`, code: "host_mismatch" })
     return
   }
 
@@ -1117,7 +1170,7 @@ async function deliverWithBrowserLogin(id: string, action: Record<string, unknow
   }
 
   emitEvent("browser_login", { requestId: id, host, pageHost, field, browser: resolvedBrowser, action: actionType, outcome: "released" })
-  await deliverResolvedValue(id, action, request, socket, actionType, value, ["browserLogin"], link)
+  await deliverResolvedValue(id, action, request, socket, actionType, value, ["browserLogin"], target)
 }
 
 // Start bridge connection on daemon startup

@@ -166,7 +166,8 @@ async function main() {
   // error. Screenshot still honors --no-ws as an escape hatch.
   // issue #244: a secret-bearing action resolves inside the daemon's IPC handler,
   // so it never takes the WebSocket lane.
-  const carriesSecret = args.includes("--secret") || (["macos", "desktop"].includes(args[0]) && (args[1] === "secret" || args[1] === "sudo" || args[1] === "authdialog"))
+  const [first, second] = buildFilteredArgs(args)
+  const carriesSecret = args.some((arg) => /^--(secret|browser-login)(=|$)/.test(arg)) || first === "passkey" || (["macos", "desktop"].includes(first) && ["secret", "sudo", "authdialog"].includes(second))
   const useWs = !carriesSecret && (globalArgs.includes("--ws") || isSaveCmd || (isScreenshotCmd && !globalArgs.includes("--no-ws")))
   const anyTab = globalArgs.includes("--any-tab")
   // `macro record start --tab front` names the tab someone is looking at, not an id.

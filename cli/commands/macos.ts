@@ -29,6 +29,7 @@ import {
   renderMonitorTaskQualitySummary,
 } from "../../shared/monitor-tasks"
 import { runCdpCommand } from "./cdp"
+import { FLAG_INVENTORY } from "../normalize"
 import { screenshotOut } from "./screenshot"
 import { runNativeCommand } from "./native"
 import {desktopEventKitActionError,DESKTOP_CALENDAR_FIELDS,DESKTOP_REMINDERS_FIELDS} from "../../shared/desktop-eventkit-validation"
@@ -493,6 +494,9 @@ export async function runMacosCommand(
     console.log(value)
     return
   }
+
+  const { warning } = result as { warning?: string }
+  if (warning) console.error(`warning: ${warning}`)
 
   if (action.type === "macos_monitor" && action.raw === true && Array.isArray(result.data)) {
     console.log(result.data.map(event => JSON.stringify(event)).join("\n"))
@@ -2560,6 +2564,7 @@ export function parseMacosCommand(filtered: string[], extensionPrefixes?: Set<st
     // issue #244: the secret vault. Values never appear on argv: `register`
     // opens the bridge's native box, `set` reads stdin or a hidden prompt.
     case "secret": {
+      filtered = secretWords(filtered)
       if (desktop) {
         const verb = filtered[2]
         const storing = verb === "set" || verb === "register"
@@ -2973,6 +2978,35 @@ function compoundPositionals(args: string[], flags: Set<string>, booleans: Set<s
     if (args[++i] === undefined || args[i].startsWith("--")) throw new Error(`${flag} requires a value`)
   }
   return collectPositionals(args.filter(value => !booleans.has(value)), 2, flags)
+}
+
+/**
+ * The words of a secret verb with its name first and `--target=x` as `--target x`. A flag that the verb does not take, or one without
+ * its value, is refused here: dropped, it would store the secret under a policy that nobody asked for.
+ */
+function secretWords(words: string[]): string[] {
+  const verb = words[2], storing = verb === "set" || verb === "register"
+  const valued = storing ? ["--target", "--gate", "--reuse"] : verb === "unlock" ? ["--for"] : []
+  const names: number[] = [], out: string[] = []
+  for (let i = 3; i < words.length; i++) {
+    const word = words[i], eq = word.indexOf("="), flag = eq === -1 ? word : word.slice(0, eq)
+    // A line copied from the help with its comment: zsh hands the comment over when a person types it.
+    if (word === "#") break
+    if (!word.startsWith("--")) {
+      // Not shown: it can be the value. A value right after the name has words of its own in the caller.
+      if (names.length && !(storing && names.length === 1 && names[0] === i - 1)) throw new Error(`secret ${verb} takes one name and flags that begin with --; there is an extra word. Nothing was changed`)
+      names.push(i)
+      continue
+    }
+    if ((storing && word === "--totp") || (verb === "set" && word === "--stdin")) { out.push(word); continue }
+    if (FLAG_INVENTORY.globalBoolean.has(word)) continue
+    if (!valued.includes(flag)) throw new Error(`secret ${verb} does not take ${flag}`)
+    const value = eq === -1 ? words[++i] : word.slice(eq + 1)
+    if (!value?.replace(/[\s,]/g, "") || value.startsWith("--")) throw new Error(`${flag} requires a value`)
+    if (flag === "--reuse" && !/^\d+$/.test(value)) throw new Error("--reuse requires a whole number of seconds")
+    out.push(flag, value)
+  }
+  return [...words.slice(0, 3), ...names.map((i) => words[i]), ...out]
 }
 
 function flagVal(args: string[], flag: string): string | undefined {

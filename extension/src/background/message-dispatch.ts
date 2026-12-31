@@ -70,6 +70,15 @@ export async function managedTabGateError(
   }
 }
 
+/** A tab that is in a group, or a popup of one, and not in the caller's. */
+export async function foreignGroupError(tabId: number, label: string): Promise<string | null> {
+  if (!hasTabGroupApi()) return null
+  await readoptNamedGroups()
+  if (!(await managedTabGateError(tabId, label, true))) return null
+  return transferringTabOwner(tabId) || await isTabInAnyManagedGroup(tabId).catch(() => true)
+    ? `tab ${tabId} is in another group than '${label}', and --any-tab does not take a secret there; nothing was typed. Pass the owning group` : null
+}
+
 /**
  * A soft session group with no tab of its own falls back
  * to the tab the user is viewing. A read may still use it (and says so);
@@ -220,7 +229,7 @@ export async function handleDaemonMessage(msg: {
   const fail = (error: string): void => {
     clearTimeout(requestTimer)
     pendingRequests.delete(msg.id!)
-    sendToHost({ id: msg.id, result: { success: false, error } }, respondViaWs)
+    sendToHost({ id: msg.id, result: { success: false, error, ...(action.sensitive === true ? { delivered: false } : {}) } }, respondViaWs)
   }
 
   // per-request group scope rides inside the action payload.
@@ -362,6 +371,18 @@ export async function handleDaemonMessage(msg: {
         fail(softFallbackRefusal ?? membershipError)
         return
       }
+    }
+  }
+
+  if (tabId && action.sensitive === true) {
+    // With a secret, --any-tab reaches the person's tabs, and not the group of another agent.
+    const outside = action.anyTab === true && groupLabel && !groupSoft ? await foreignGroupError(tabId, groupLabel) : null
+    // The page was read in one tab. A tab that was chosen anew since then may be another.
+    const moved = typeof action.checkedTab === "number" && action.checkedTab !== tabId
+      ? `the page was checked in tab ${action.checkedTab}, and the text would go to tab ${tabId}; nothing was typed. Name the tab with --tab` : null
+    if (outside ?? moved) {
+      fail((outside ?? moved)!)
+      return
     }
   }
 

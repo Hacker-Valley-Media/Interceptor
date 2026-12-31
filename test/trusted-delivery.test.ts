@@ -164,7 +164,8 @@ describe("wiring", () => {
   test("act prints a refusal's hint and treats a refusal as nothing sent", () => {
     const act = read("cli/commands/compound.ts")
     expect(act).toContain("data: actionResult!.data,")
-    expect(gate.match(/delivered: false/g)!.length).toBe(4)
+    // Four refusals of their own, and every refusal of a secret in os_type.
+    expect(gate.match(/delivered: false/g)!.length).toBe(5)
   })
 
   test("wait_stable keeps its clock in the background, and batch still reaches it", () => {
