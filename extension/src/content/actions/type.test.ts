@@ -455,17 +455,28 @@ for (const [what, change, before] of [
 })
 
 test("a page that draws its boxes anew when one gets the focus gets the digits in the new ones, or the answer says that it got none", async () => {
-  for (const [last, want] of [["", spread], ["<input>", []]] as [string, string[]][]) {
+  const none = (): void => {}
+  for (const [last, want, change] of [["", spread, none], ["<input>", [], none], ["", [], (i) => { i.disabled = true }], ["", [], (i) => { i.style.display = "none" }]] as [string, string[], (i: HTMLInputElement) => void][]) {
     const { held, first, end } = twoRows("", () => {}), row = document.querySelector<HTMLElement>("#row")!
     let events = 0
     row.addEventListener("input", () => { events++ })
-    const onFocus = (e: Event) => { if (!row.contains(e.target as Node)) return; row.replaceChildren(...anew(row).childNodes); row.insertAdjacentHTML("beforeend", last); row.querySelectorAll("input").forEach((i, k) => place(i, {}, k)) }
+    const onFocus = (e: Event) => { if (!row.contains(e.target as Node)) return; row.replaceChildren(...anew(row).childNodes); row.insertAdjacentHTML("beforeend", last); row.querySelectorAll("input").forEach((i, k) => place(i, {}, k)); change(row.querySelector("input")!) }
     document.addEventListener("focusin", onFocus)
     const answer = await vault(first, CODE)
     document.removeEventListener("focusin", onFocus)
     end()
     if (want.length) expect([answer.success, held("row")]).toEqual([true, want])
     else expect([answer, held("row").join(""), events]).toEqual([{ success: false, delivered: false, error: "the page drew its boxes anew or took them away; nothing was typed" }, "", 0])
+  }
+})
+
+test("new inputs that are not known again are masked too when they show the code, with an invisible mark beside each digit", async () => {
+  // As many as before, and one more that has all of it.
+  for (const more of [[], [CODE]]) {
+    const { first, end } = twoRows("", (row) => { const all = [...row.querySelectorAll("input")]; if (!all.every((i) => i.value)) return; row.replaceChildren(...[...all.map((i) => i.value + "\u200b"), ...more].map((value, k) => { const other = document.createElement("input"); other.setAttribute("aria-label", `Part ${"abcdefg"[k]}`); other.value = value; return other })) })
+    await vault(first, CODE)
+    end()
+    expect([...document.querySelectorAll("#row input")].map(isSensitive)).toEqual(Array(6 + more.length).fill(true))
   }
 })
 

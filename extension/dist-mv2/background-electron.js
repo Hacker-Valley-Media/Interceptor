@@ -2465,7 +2465,7 @@ async function handleCaptureStreamActions(action, tabId) {
 }
 
 // extension/src/page-channel.ts
-var prefix = "ahuoryypjq";
+var prefix = "gscbidtfuv";
 var CH = {
   net: `${prefix}.n`,
   captureRequest: `${prefix}.br`,

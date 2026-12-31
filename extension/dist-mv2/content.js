@@ -11,7 +11,7 @@ var __esm = (fn, res, err) => () => {
 };
 
 // extension/src/page-channel.ts
-var prefix = "ahuoryypjq", CH;
+var prefix = "gscbidtfuv", CH;
 var init_page_channel = __esm(() => {
   CH = {
     net: `${prefix}.n`,
@@ -1842,15 +1842,20 @@ async function typeOneEach(boxes, text) {
     if (!holder.isConnected || boxes.every((box) => box.isConnected))
       return;
     const now = inside();
-    for (const it of now)
-      if (it.value && !before.includes(it) && text.slice(0, typed).includes(it.value))
+    for (const it of now) {
+      const shown = left(it).join("");
+      if (shown && !before.includes(it) && text.slice(0, typed).includes(shown))
         markSensitive(it);
+    }
     if (now.length !== before.length)
       return;
     const there = places.map((at) => now[at]), next = boxes.map((box, k) => box.isConnected || !again(there[k], was[k]) ? box : there[k]);
     if (!next.slice(0, typed).some(wrong))
       boxes = next;
-    boxes.forEach(markSensitive);
+    there.forEach((it, k) => {
+      if (it === boxes[k] || k < typed && shows(it, k))
+        markSensitive(it);
+    });
   };
   const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
   const put = async (k, value) => {
@@ -1861,8 +1866,11 @@ async function typeOneEach(boxes, text) {
       for (const name of ["focus", "focusin"])
         el.dispatchEvent(new FocusEvent(name, { bubbles: name === "focusin", composed: true }));
     find();
-    if (!(el = boxes[k]).isConnected)
-      return false;
+    if (!el.isConnected) {
+      if (!ready(k))
+        return false;
+      el = boxes[k];
+    }
     setValue.call(el, value);
     el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
     el.dispatchEvent(new Event("change", { bubbles: true }));

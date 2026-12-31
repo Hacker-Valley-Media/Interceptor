@@ -167,15 +167,18 @@ async function typeOneEach(boxes: HTMLInputElement[], text: string): Promise<Act
     if (!holder.isConnected || boxes.every((box) => box.isConnected)) return
     const now = inside()
     // A new input does not know that what it shows of the code is secret, a box or not.
-    for (const it of now) if (it.value && !before.includes(it) && text.slice(0, typed).includes(it.value)) markSensitive(it)
+    for (const it of now) {
+      const shown = left(it).join("")
+      if (shown && !before.includes(it) && text.slice(0, typed).includes(shown)) markSensitive(it)
+    }
     if (now.length !== before.length) return
     const there = places.map((at) => now[at]), next = boxes.map((box, k) => box.isConnected || !again(there[k], was[k]) ? box : there[k])
     // Other fields in their place hold something else.
     if (!next.slice(0, typed).some(wrong)) boxes = next
-    boxes.forEach(markSensitive)
+    there.forEach((it, k) => { if (it === boxes[k] || (k < typed && shows(it, k))) markSensitive(it) })
   }
   const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!
-  /** False when the page took the box away as it got the focus, and nothing was typed. */
+  /** False when the page took the box away as it got the focus, or drew one that cannot be filled. Nothing was typed then. */
   const put = async (k: number, value: string): Promise<boolean> => {
     let el = boxes[k]
     markSensitive(el)
@@ -183,7 +186,10 @@ async function typeOneEach(boxes: HTMLInputElement[], text: string): Promise<Act
     // Chrome sends no focus events in a tab that is not in front, and some components learn from them which box is meant.
     if (!document.hasFocus()) for (const name of ["focus", "focusin"]) el.dispatchEvent(new FocusEvent(name, { bubbles: name === "focusin", composed: true }))
     find()
-    if (!(el = boxes[k]).isConnected) return false
+    if (!el.isConnected) {
+      if (!ready(k)) return false
+      el = boxes[k]
+    }
     setValue.call(el, value)
     el.dispatchEvent(new Event("input", { bubbles: true, composed: true }))
     el.dispatchEvent(new Event("change", { bubbles: true }))
