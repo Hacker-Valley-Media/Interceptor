@@ -11,7 +11,7 @@ var __esm = (fn, res, err) => () => {
 };
 
 // extension/src/page-channel.ts
-var prefix = "kgbitokntj", CH;
+var prefix = "jdhixsivqx", CH;
 var init_page_channel = __esm(() => {
   CH = {
     net: `${prefix}.n`,
@@ -1835,7 +1835,7 @@ async function typeOneEach(boxes, text) {
       });
     return found;
   };
-  const names = (i) => [getAccessibleName(i), i.name].map((name) => name.replace(/\p{Nd}+/gu, ""));
+  const names = (i) => [getAccessibleName(i), i.name].map((name) => name.replace(/\p{Nd}+/gu, "") || name);
   const before = inside(), places = boxes.map((box) => before.indexOf(box)), was = boxes.map((box) => ({ type: box.type, names: names(box) }));
   const again = (it, { type, names: had }) => it.type === type && (it.maxLength === 1 || names(it).some((name, n) => name && name === had[n]) || !(names(it).join("") || had.join("")));
   const find = () => {

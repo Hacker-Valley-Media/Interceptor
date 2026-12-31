@@ -158,7 +158,8 @@ async function typeOneEach(boxes: HTMLInputElement[], text: string): Promise<Act
     for (const root of own ? [own, holder] : [holder]) walkWithShadow(root, (i) => { if (i.tagName === "INPUT") found.push(i as HTMLInputElement) })
     return found
   }
-  const names = (i: HTMLInputElement) => [getAccessibleName(i), i.name].map((name) => name.replace(/\p{Nd}+/gu, ""))
+  // Numbers are left out, except from a name that is nothing else.
+  const names = (i: HTMLInputElement) => [getAccessibleName(i), i.name].map((name) => name.replace(/\p{Nd}+/gu, "") || name)
   const before = inside(), places = boxes.map((box) => before.indexOf(box)), was = boxes.map((box) => ({ type: box.type, names: names(box) }))
   // It takes one character as before, or has its label or its field name, or has neither as before.
   const again = (it: HTMLInputElement, { type, names: had }: typeof was[0]) => it.type === type && (it.maxLength === 1 || names(it).some((name, n) => name && name === had[n]) || !(names(it).join("") || had.join("")))

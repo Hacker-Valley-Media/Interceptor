@@ -436,15 +436,17 @@ test("a page that draws its boxes anew where they were gets all digits, and no o
 })
 
 // A page may give them another label, another field name or no limit, at once or a moment later, as long as they can be known again.
-for (const [what, change] of [
+for (const [what, change, before] of [
   ["label", (i, k) => i.setAttribute("aria-label", `Code digit ${k + 1}${i.value ? ", filled" : ""}`)], ["field name", (i, k) => { i.removeAttribute("aria-label"); i.name = `otp-${"abcdef"[k]}` }], ["limit", (i) => i.removeAttribute("maxlength")],
   ["label and no limit, under its field name", (i, k) => { i.removeAttribute("maxlength"); i.setAttribute("aria-label", `Code digit ${k + 1}`) }],
-] as [string, (i: HTMLInputElement, k: number) => void][]) for (const later of [false, true]) test(`boxes that come back with another ${what}${later ? " a moment later" : ""} get all digits`, async () => {
+  ["field name and no limit, under a label that is only a number", (i, k) => { i.removeAttribute("maxlength"); i.name = `code-${"abcdef"[k]}` }, (i, k) => { i.setAttribute("aria-label", String(k + 1)); i.name = `otp-${k + 1}` }],
+  ["label and no limit, under a field name that is only a number", (i, k) => { i.removeAttribute("maxlength"); i.setAttribute("aria-label", `Code ${"abcdef"[k]}`) }, (i, k) => { i.name = String(k + 1) }],
+] as [string, (i: HTMLInputElement, k: number) => void, ((i: HTMLInputElement, k: number) => void)?][]) for (const later of [false, true]) test(`boxes that come back with another ${what}${later ? " a moment later" : ""} get all digits`, async () => {
   let drawn = 0
   const redraw = (row: HTMLElement) => { if (!row) return; drawn++; const copy = anew(row); copy.querySelectorAll("input").forEach(change); row.replaceChildren(...copy.childNodes); row.querySelectorAll("input").forEach((i, k) => place(i, {}, k)) }
   // As soon as the page gets a turn: before the next digit, and after the last one before the answer.
   const { held, first, end } = twoRows("", (row) => { if (later) { const { port1, port2 } = new MessageChannel(); port1.onmessage = () => { redraw(row); port1.close() }; port2.postMessage(null) } else redraw(row) })
-  document.querySelectorAll<HTMLInputElement>("#row input").forEach((i) => { i.name = "code" })
+  document.querySelectorAll<HTMLInputElement>("#row input").forEach(before ?? ((i) => { i.name = "code" }))
   expect(await vault(first, CODE)).toMatchObject({ success: true })
   end()
   expect(drawn).toBe(6)
