@@ -53,8 +53,9 @@ export async function secretBed() {
   const bridge = createServer(socket => { socket.on("error", () => {}); socket.on("data", frames(({ id, action }) => { void answer(action).then(result => socket.write(frame({ id, result }))) })) })
   await new Promise<void>(resolve => bridge.listen(join(root, "interceptor-bridge.sock"), resolve))
   writeFileSync(join(root, "interceptor-bridge.pid"), String(process.pid))
-  // The login keychain is the daemon's second vault; here it is always empty.
-  const boot = `process.argv.push("--standalone");Object.defineProperty(Bun,"secrets",{value:{set:async()=>{},get:async()=>null,delete:async()=>false}});await import(${JSON.stringify(DAEMON)})`
+  // The login keychain is the daemon's second vault; here it is always empty. And there is no phone: the first answer of the real
+  // simctl or devicectl can take longer than a test may.
+  const boot = `process.argv.push("--standalone");const spawn=Bun.spawn;Bun.spawn=(a,...more)=>spawn(a[0]==="/usr/bin/xcrun"?["/usr/bin/false"]:a,...more);Object.defineProperty(Bun,"secrets",{value:{set:async()=>{},get:async()=>null,delete:async()=>false}});await import(${JSON.stringify(DAEMON)})`
   const env: Record<string, string | undefined> = { ...process.env, HOME: root, INTERCEPTOR_TEMP: root, INTERCEPTOR_BRIDGE_RUNTIME_DIR: root, INTERCEPTOR_WS_PORT: String(port), INTERCEPTOR_IPC_PORT: String(freePort()), INTERCEPTOR_DATA_DIR: root, INTERCEPTOR_CONFIG: join(root, "config.json"), INTERCEPTOR_SECRETS_META: join(root, "secrets.json"), INTERCEPTOR_EVENTS_PATH: join(root, "events.jsonl") }
   const daemon = Bun.spawn([process.execPath, "-e", boot], { stdin: "ignore", stdout: "ignore", stderr: "ignore", env })
   const token = (): string => JSON.parse(readFileSync(join(root, "interceptor.lock"), "utf8")).shutdownToken
