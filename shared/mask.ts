@@ -11,6 +11,8 @@ const SECRET_PARAM = new RegExp(`${NAME}|auth(?!or)|\\b(?:key|code|sig|sid|pass|
 const SECRET_PLACE = /reset|invit|token|magic|verif|confirm|activat|hook|auth|login|signin|session|share|unsubscribe/i
 /** Too long and too mixed to be a word. Ids with dashes (UUIDs) and page names pass. */
 const RANDOM = /(?<![A-Za-z0-9])(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z0-9]{20,}|(?<![\w-])(?=[\w-]*\d)(?=[\w-]*[a-z])(?=[\w-]*[A-Z])[\w-]{20,}/
+/** A UUID passes as a page id, but after a secret place it is the key itself, so it is hidden there. */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const KNOWN_KEY = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)|\b(?:eyJ[\w-]{8,}\.[\w.-]+|sk[-_][\w-]{16,}|gh[a-z]_\w{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|xox[a-z]-[\w-]{10,}|A[KS]IA[A-Z0-9]{16}|AIza[\w-]{30,}|ya29\.[\w-]{10,})/g
 const ADDRESS = /(?:\b[a-z][\w+.-]{0,20}:\/\/|(?<![\w:/.])\/)[^\s"'<>\\]+/gi
 // JSON inside a JSON string writes a quote in the value as \\\" and a backslash as \\\\.
@@ -32,7 +34,7 @@ export function maskUrl(url: string): string {
   const cut = url.search(/[?#]/)
   let secretPlace = false
   const path = (cut < 0 ? url : url.slice(0, cut)).replace(/\/\/[^/]*@/, `//${MASK}@`).split("/").map(part => {
-    if (secretPlace && RANDOM.test(part)) return MASK
+    if (secretPlace && (RANDOM.test(part) || UUID.test(part))) return MASK
     secretPlace ||= SECRET_PLACE.test(part)
     return part
   }).join("/")
