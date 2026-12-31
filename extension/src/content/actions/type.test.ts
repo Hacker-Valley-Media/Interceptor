@@ -454,6 +454,28 @@ for (const [what, change, before] of [
   expect([...document.querySelectorAll("#row input")].map(isSensitive)).toEqual(Array(6).fill(true))
 })
 
+test("a page that draws its boxes anew when one gets the focus gets the digits in the new ones, or the answer says that it got none", async () => {
+  for (const [last, want] of [["", spread], ["<input>", []]] as [string, string[]][]) {
+    const { held, first, end } = twoRows("", () => {}), row = document.querySelector<HTMLElement>("#row")!
+    let events = 0
+    row.addEventListener("input", () => { events++ })
+    const onFocus = (e: Event) => { if (!row.contains(e.target as Node)) return; row.replaceChildren(...anew(row).childNodes); row.insertAdjacentHTML("beforeend", last); row.querySelectorAll("input").forEach((i, k) => place(i, {}, k)) }
+    document.addEventListener("focusin", onFocus)
+    const answer = await vault(first, CODE)
+    document.removeEventListener("focusin", onFocus)
+    end()
+    if (want.length) expect([answer.success, held("row")]).toEqual([true, want])
+    else expect([answer, held("row").join(""), events]).toEqual([{ success: false, delivered: false, error: "the page drew its boxes anew or took them away; nothing was typed" }, "", 0])
+  }
+})
+
+test("what new inputs show of the code is masked, also when there is one more of them, which has all of it", async () => {
+  const { first, end } = twoRows("", (row) => { if ([...row.querySelectorAll("input")].every((i) => i.value)) { row.replaceChildren(...anew(row).childNodes); row.insertAdjacentHTML("beforeend", '<input id="all"><input id="note">'); row.querySelector<HTMLInputElement>("#all")!.value = CODE; row.querySelector<HTMLInputElement>("#note")!.value = "hello" } })
+  expect((await vault(first, CODE)).success).toBe(true)
+  end()
+  expect([...document.querySelectorAll("#row input")].map(isSensitive)).toEqual([...Array(7).fill(true), false])
+})
+
 for (const attrs of ['aria-label="Street"', 'aria-label="Digit 1" maxlength="1" type="tel"']) test(`other fields in the place of the boxes get no digit: ${attrs}`, async () => {
   const field = (attrs: string) => (row: HTMLElement) => { if ([...row.querySelectorAll("input")].filter((i) => i.value).length === 3) row.innerHTML = `<input ${attrs}>`.repeat(6) }
   const { held, first, end } = twoRows("", field(attrs))

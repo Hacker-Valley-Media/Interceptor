@@ -166,19 +166,24 @@ async function typeOneEach(boxes: HTMLInputElement[], text: string): Promise<Act
   const find = () => {
     if (!holder.isConnected || boxes.every((box) => box.isConnected)) return
     const now = inside()
+    // A new input does not know that what it shows of the code is secret, a box or not.
+    for (const it of now) if (it.value && !before.includes(it) && text.slice(0, typed).includes(it.value)) markSensitive(it)
     if (now.length !== before.length) return
     const there = places.map((at) => now[at]), next = boxes.map((box, k) => box.isConnected || !again(there[k], was[k]) ? box : there[k])
     // Other fields in their place hold something else.
     if (!next.slice(0, typed).some(wrong)) boxes = next
-    // A new box does not know that its digit is secret.
-    there.forEach((it, k) => { if (it === boxes[k] || (k < typed && shows(it, k))) markSensitive(it) })
+    boxes.forEach(markSensitive)
   }
   const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!
-  const put = async (el: HTMLInputElement, value: string) => {
+  /** False when the page took the box away as it got the focus, and nothing was typed. */
+  const put = async (k: number, value: string): Promise<boolean> => {
+    let el = boxes[k]
     markSensitive(el)
     el.focus()
     // Chrome sends no focus events in a tab that is not in front, and some components learn from them which box is meant.
     if (!document.hasFocus()) for (const name of ["focus", "focusin"]) el.dispatchEvent(new FocusEvent(name, { bubbles: name === "focusin", composed: true }))
+    find()
+    if (!(el = boxes[k]).isConnected) return false
     setValue.call(el, value)
     el.dispatchEvent(new Event("input", { bubbles: true, composed: true }))
     el.dispatchEvent(new Event("change", { bubbles: true }))
@@ -187,17 +192,18 @@ async function typeOneEach(boxes: HTMLInputElement[], text: string): Promise<Act
     if (value) typed++
     else cleared++
     find()
+    return true
   }
   const stopped = (why: string): ActionResult => ({ success: false, ...(typed ? {} : { delivered: false }), error: `${why}; ${typed ? `${typed} of ${text.length} characters were typed. Read the page and clear the boxes before another try` : cleared ? "old characters were cleared, and no character was typed. Read the page before another try" : "nothing was typed"}` })
   const redrawn = "the page drew its boxes anew or took them away", unkept = (some: HTMLInputElement[]) => `the page did not keep one character in each box (${some.filter(right).length} of ${some.length} are right)`
   const single = boxes.every((box) => box.maxLength === 1)
   const ready = (k: number) => boxes[k].isConnected && !boxes[k].matches(":disabled") && (!laid || laidOut(boxes[k]))
   // What an earlier try left goes first, and only that: some components count an emptied empty box as a character.
-  for (const k of boxes.keys()) if (boxes[k].value && ready(k)) await put(boxes[k], "")
+  for (const k of boxes.keys()) if (boxes[k].value && ready(k)) await put(k, "")
   for (const k of [...text].keys()) {
     for (const end = Date.now() + 2000; !ready(k) && holder.isConnected && Date.now() < end; find()) await waitForMutation(100)
     if (!ready(k)) return stopped(boxes[k].isConnected ? `box ${k + 1} of ${boxes.length} is locked` : redrawn)
-    await put(boxes[k], text[k])
+    if (!(await put(k, text[k]))) return stopped(redrawn)
     if (typed === text.length) break
     // A page may take a digit out of its box, or show it a moment later. Where the boxes do not say that they take one
     // character each, a box that stays empty says that they are none.

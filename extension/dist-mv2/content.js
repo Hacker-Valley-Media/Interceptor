@@ -11,7 +11,7 @@ var __esm = (fn, res, err) => () => {
 };
 
 // extension/src/page-channel.ts
-var prefix = "jdhixsivqx", CH;
+var prefix = "ahuoryypjq", CH;
 var init_page_channel = __esm(() => {
   CH = {
     net: `${prefix}.n`,
@@ -1842,23 +1842,27 @@ async function typeOneEach(boxes, text) {
     if (!holder.isConnected || boxes.every((box) => box.isConnected))
       return;
     const now = inside();
+    for (const it of now)
+      if (it.value && !before.includes(it) && text.slice(0, typed).includes(it.value))
+        markSensitive(it);
     if (now.length !== before.length)
       return;
     const there = places.map((at) => now[at]), next = boxes.map((box, k) => box.isConnected || !again(there[k], was[k]) ? box : there[k]);
     if (!next.slice(0, typed).some(wrong))
       boxes = next;
-    there.forEach((it, k) => {
-      if (it === boxes[k] || k < typed && shows(it, k))
-        markSensitive(it);
-    });
+    boxes.forEach(markSensitive);
   };
   const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
-  const put = async (el, value) => {
+  const put = async (k, value) => {
+    let el = boxes[k];
     markSensitive(el);
     el.focus();
     if (!document.hasFocus())
       for (const name of ["focus", "focusin"])
         el.dispatchEvent(new FocusEvent(name, { bubbles: name === "focusin", composed: true }));
+    find();
+    if (!(el = boxes[k]).isConnected)
+      return false;
     setValue.call(el, value);
     el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
     el.dispatchEvent(new Event("change", { bubbles: true }));
@@ -1869,6 +1873,7 @@ async function typeOneEach(boxes, text) {
     else
       cleared++;
     find();
+    return true;
   };
   const stopped = (why) => ({ success: false, ...typed ? {} : { delivered: false }, error: `${why}; ${typed ? `${typed} of ${text.length} characters were typed. Read the page and clear the boxes before another try` : cleared ? "old characters were cleared, and no character was typed. Read the page before another try" : "nothing was typed"}` });
   const redrawn = "the page drew its boxes anew or took them away", unkept = (some) => `the page did not keep one character in each box (${some.filter(right).length} of ${some.length} are right)`;
@@ -1876,13 +1881,14 @@ async function typeOneEach(boxes, text) {
   const ready = (k) => boxes[k].isConnected && !boxes[k].matches(":disabled") && (!laid || laidOut(boxes[k]));
   for (const k of boxes.keys())
     if (boxes[k].value && ready(k))
-      await put(boxes[k], "");
+      await put(k, "");
   for (const k of [...text].keys()) {
     for (const end = Date.now() + 2000;!ready(k) && holder.isConnected && Date.now() < end; find())
       await waitForMutation(100);
     if (!ready(k))
       return stopped(boxes[k].isConnected ? `box ${k + 1} of ${boxes.length} is locked` : redrawn);
-    await put(boxes[k], text[k]);
+    if (!await put(k, text[k]))
+      return stopped(redrawn);
     if (typed === text.length)
       break;
     const kept = boxes.slice(0, typed);
